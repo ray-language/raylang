@@ -1174,7 +1174,11 @@ final class RayMenu {
             anchor.post(new Runnable() { // con el ancla ya colocada
                 @Override
                 public void run() {
-                    popup.show();
+                    try {
+                        popup.show();
+                    } catch (RuntimeException e) { // la ventana se iba: sin menú, pero sin caída
+                        android.util.Log.w("ray", "ui: popup_menu: " + e);
+                    }
                 }
             });
             RayBridge.requestResult(id, "", null);
@@ -1444,7 +1448,9 @@ final class RayNav {
             if (bar.getContext().getTheme().resolveAttribute(android.R.attr.homeAsUpIndicator, tv, true) && tv.resourceId != 0) {
                 bar.setNavigationIcon(tv.resourceId);
             }
-            bar.setNavigationContentDescription("Back");
+            // «Navigate up», en el idioma del sistema (el texto es del framework, no público).
+            int up = android.content.res.Resources.getSystem().getIdentifier("action_bar_up_description", "string", "android");
+            bar.setNavigationContentDescription(up != 0 ? a.getString(up) : "Back");
         } else {
             bar.setNavigationIcon(null);
         }
@@ -1503,7 +1509,7 @@ final class RayNav {
                     return true;
                 }
             });
-            MenuItem item = menu.add(Menu.NONE, SEARCH_ID, SEARCH_ID, "Search"); // el orden: la última
+            MenuItem item = menu.add(Menu.NONE, SEARCH_ID, SEARCH_ID, a.getString(android.R.string.search_go)); // el orden: la última
             item.setIcon(android.R.drawable.ic_menu_search);
             if (android.os.Build.VERSION.SDK_INT >= 26) { // la lupa del framework es gris y con relieve
                 item.setIconTintList(android.content.res.ColorStateList.valueOf(tint));

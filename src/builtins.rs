@@ -1987,7 +1987,7 @@ fn ui_window_op(h: i64, op: &str, arg: &str) -> Result<(), String> {
     }
     // Los eventos del shell móvil llegan con `window = 0`: el runtime la resuelve (o la rechaza
     // en escritorio), como en `eval_js`.
-    if h == 0 && matches!(op, "tab_bar" | "tab_bar_hidden" | "nav_bar" | "nav_bar_hidden" | "nav_bar_remove" | "share") {
+    if h == 0 && ray_runtime::ui::accepts_shell_window(op) {
         return ray_runtime::ui::window_op(0, op, arg);
     }
     let win = match registry().lock().unwrap().open.get(&h) {

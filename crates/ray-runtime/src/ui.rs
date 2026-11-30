@@ -3032,6 +3032,7 @@ fn decode_tabs(arg: &str) -> Result<(String, Vec<TabItemSpec>), String> {
         if item.tag.is_empty() {
             return Err("ui: a tab needs a tag".to_string());
         }
+        wire_tag_check(&item.tag)?;
         if items.iter().any(|it| it.tag == item.tag) {
             return Err(format!("ui: two tabs share the tag '{}'", item.tag));
         }
@@ -3051,6 +3052,30 @@ fn decode_tabs(arg: &str) -> Result<(String, Vec<TabItemSpec>), String> {
     Ok((selected, items))
 }
 
+/// Un texto que viaja al shell móvil dentro de un registro: sin los separadores de sección
+/// (U+001D), de registro (U+001E) y de campo (U+001F), ni NUL.
+#[cfg_attr(not(any(target_os = "ios", target_os = "android", feature = "ui-shell")), allow(dead_code))]
+fn wire_clean(s: &str) -> String {
+    s.replace(['\u{1d}', '\u{1e}', '\u{1f}', '\0'], "")
+}
+
+/// Un tag es identidad: vuelve en el evento tal cual. Si llevara un separador del protocolo
+/// del shell, `wire_clean` lo cambiaría después de validarlo (y dos tags distintos podrían
+/// acabar iguales): se rechaza.
+fn wire_tag_check(tag: &str) -> Result<(), String> {
+    if tag.contains(['\u{1d}', '\u{1e}', '\u{1f}', '\0']) {
+        return Err("ui: a tag cannot contain the control characters U+0000 or U+001D to U+001F".to_string());
+    }
+    Ok(())
+}
+
+/// Las operaciones de ventana que aceptan `0` como «la ventana del shell móvil» (la que traen
+/// sus eventos). Lo consultan los dos motores antes de mirar su registro de handles: una sola
+/// lista. `popup_menu` también lo acepta, por su propio camino.
+pub fn accepts_shell_window(op: &str) -> bool {
+    matches!(op, "tab_bar" | "tab_bar_hidden" | "nav_bar" | "nav_bar_hidden" | "nav_bar_remove" | "share")
+}
+
 /// La barra como la recibe el shell: registros separados por U+001E y campos por U+001F (que se
 /// quitan de los textos), el tag seleccionado primero. Vacío = quitar la barra. Así el shell
 /// parte el texto sin deshacer escapes.
@@ -3058,7 +3083,7 @@ fn tabs_wire(selected: &str, items: &[TabItemSpec]) -> String {
     if items.is_empty() {
         return String::new();
     }
-    let clean = |s: &str| s.replace(['\u{1e}', '\u{1f}', '\0'], "");
+    let clean = wire_clean;
     let mut out = clean(selected);
     for it in items {
         out.push('\u{1e}');
@@ -3369,7 +3394,7 @@ fn parent_native(parent: i64) -> Option<usize> {
 /// registro por botón (campos por U+001F, registros por U+001E).
 #[cfg_attr(not(any(target_os = "ios", target_os = "android")), allow(dead_code))]
 fn message_wire(title: &str, text: &str, style: &str, buttons: &[String]) -> String {
-    let clean = |s: &str| s.replace(['\u{1e}', '\u{1f}', '\0'], "");
+    let clean = wire_clean;
     let mut out = [clean(title), clean(text), clean(style)].join("\u{1f}");
     for b in buttons {
         out.push('\u{1e}');
@@ -3398,7 +3423,7 @@ fn popup_wire(point: (i64, i64), items: &[MenuItemSpec]) -> String {
 /// de campo y de sección (U+001D) se quitan de los textos.
 #[cfg_attr(not(any(target_os = "ios", target_os = "android", feature = "ui-shell")), allow(dead_code))]
 fn items_wire(items: &[MenuItemSpec], depth: usize, out: &mut String) {
-    let clean = |s: &str| s.replace(['\u{1d}', '\u{1e}', '\u{1f}', '\0'], "");
+    let clean = wire_clean;
     for it in items {
         let kind = if it.is_separator() { "s" } else if it.submenu { "m" } else { "i" };
         out.push('\u{1e}');
@@ -3446,13 +3471,20 @@ fn decode_nav(arg: &str) -> Result<NavBarSpec, String> {
         trailing: decode_items(&items[leading_lines..])?,
     };
     let mut role = false;
+    let mut tags = Ok(());
     for side in [&spec.leading, &spec.trailing] {
         MenuItemSpec::each(side, &mut |it| role |= it.edit_role().is_some());
+        MenuItemSpec::each(side, &mut |it| {
+            if tags.is_ok() {
+                tags = wire_tag_check(&it.tag);
+            }
+        });
         // Un botón de la barra es un item o un submenú (botón con menú); un separador suelto no.
         if side.iter().any(|it| it.is_separator()) {
             return Err("ui: a nav bar button cannot be a separator".to_string());
         }
     }
+    tags?;
     if role {
         return Err("ui: the role:* items are not available in a nav bar".to_string());
     }
@@ -3470,7 +3502,7 @@ const MAX_NAV_BUTTONS: usize = 4;
 /// los de la derecha (`items_wire`).
 #[cfg_attr(not(any(target_os = "ios", target_os = "android", feature = "ui-shell")), allow(dead_code))]
 fn nav_wire(spec: &NavBarSpec) -> String {
-    let clean = |s: &str| s.replace(['\u{1d}', '\u{1e}', '\u{1f}', '\0'], "");
+    let clean = wire_clean;
     let mut out = [clean(&spec.title), (spec.large_title as u8).to_string(), (spec.back as u8).to_string(), (spec.search.is_some() as u8).to_string(), clean(spec.search.as_deref().unwrap_or(""))].join("\u{1f}");
     for side in [&spec.leading, &spec.trailing] {
         out.push('\u{1d}');
@@ -3557,7 +3589,14 @@ pub fn popup_menu(id: i64, items: &[String]) -> Result<(), String> {
                 return Err("ui: this app shell has no native menus (regenerate it with `ray bundle --ios` / `--android`, raylang 1.27.120 or newer)".to_string());
             }
             let mut role = false;
-            MenuItemSpec::each(&decoded, &mut |it| role |= it.edit_role().is_some());
+            let mut tags = Ok(());
+            MenuItemSpec::each(&decoded, &mut |it| {
+                role |= it.edit_role().is_some();
+                if tags.is_ok() {
+                    tags = wire_tag_check(&it.tag);
+                }
+            });
+            tags?;
             if role {
                 return Err("ui: the role:* items are not available in a menu on mobile".to_string());
             }
@@ -3630,7 +3669,8 @@ pub fn focus_window(id: i64) -> Result<(), String> {
 /// D1 (hot reload móvil): deja la UI como al arrancar el proceso, para que el SIGUIENTE
 /// programa (la librería de desarrollo reinicia en el mismo proceso) empiece limpio: cierra las
 /// ventanas de escritorio, olvida las filas del shell móvil y de mesa SIN avisar al shell (su
-/// webview sigue en pantalla y el `ui.open` del programa nuevo lo recarga — sin parpadeo), vacía
+/// webview sigue en pantalla y el `ui.open` del programa nuevo lo recarga — sin parpadeo; las
+/// barras nativas y la apariencia pedida sí se retiran), vacía
 /// la cola de eventos (un `closed` del programa viejo no debe llegarle al nuevo) y los menús de
 /// mesa. Los montajes (`mount_dir`/`mount_bytes`) se conservan: los declara el programa al
 /// arrancar y los re-declara igual.
@@ -3650,6 +3690,18 @@ pub fn reset_for_restart() {
             windows().lock().unwrap().remove(&id);
         } else {
             close_window(id);
+        }
+    }
+    // ray-elements #519: las piezas nativas del shell sí se retiran (el webview no): una barra
+    // del programa anterior taparía la página del nuevo y le mandaría eventos con sus tags.
+    // Con plazo corto: esto corre al reiniciar, y un shell que no contesta no debe pararlo.
+    #[cfg(any(target_os = "ios", target_os = "android", feature = "ui-shell"))]
+    if shell::active() && !headless() {
+        let brief = Some(std::time::Duration::from_secs(2));
+        for (cap, op, arg) in [(shell::CAP_TAB_BAR, "tab_bar", ""), (shell::CAP_NAV_BAR, "nav_bar_remove", ""), (shell::CAP_APPEARANCE, "appearance", "system")] {
+            if shell::has_capability(cap) {
+                let _ = shell::request_within(op, arg, brief);
+            }
         }
     }
     {

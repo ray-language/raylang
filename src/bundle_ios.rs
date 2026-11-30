@@ -832,7 +832,8 @@ static void rayApplyNavBar(NSString *spec) {
     if ([field(2) isEqualToString:@"1"]) {
         UIBarButtonItem *back = [[UIBarButtonItem alloc] initWithImage:[UIImage systemImageNamed:@"chevron.backward"]
                                                                  style:UIBarButtonItemStylePlain target:rayNavTarget action:@selector(back:)];
-        back.accessibilityLabel = @"Back";
+        // «Atrás» en el idioma del sistema: el texto de UIKit para su propio botón.
+        back.accessibilityLabel = [[NSBundle bundleForClass:UINavigationBar.class] localizedStringForKey:@"Back" value:@"Back" table:nil];
         [left addObject:back];
     }
     [left addObjectsFromArray:rayNavButtons(sections.count > 1 ? sections[1] : @"", tags)];
@@ -905,6 +906,24 @@ static void rayAnswerOpenMessages(void) {
     }
 }
 
+// La alerta se presenta sobre lo que haya encima (un menú abierto, la búsqueda activa); si eso
+// se cierra, se la lleva sin llamar a ningún botón. Se vigila: vista dos veces seguidas sin
+// presentador y sin respuesta, contesta con el botón de cancelar.
+static void rayWatchMessage(long long id, __weak UIAlertController *alert, int gone) {
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.5 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+      NSNumber *cancel = rayOpenMessages[@(id)];
+      if (cancel == nil) { return; } // ya contestó
+      UIAlertController *shown = alert;
+      BOOL missing = shown == nil || (shown.presentingViewController == nil && !shown.isBeingPresented);
+      if (missing && gone >= 1) {
+          [rayOpenMessages removeObjectForKey:@(id)];
+          ray_ui_request_result(id, cancel.stringValue.UTF8String, NULL);
+          return;
+      }
+      rayWatchMessage(id, shown, missing ? gone + 1 : 0);
+    });
+}
+
 static void rayMessage(long long id, NSString *spec) {
     UIViewController *top = rayWebView.window.rootViewController;
     while (top.presentedViewController != nil) { top = top.presentedViewController; }
@@ -934,7 +953,9 @@ static void rayMessage(long long id, NSString *spec) {
     if (alert.presentingViewController == nil) { // UIKit no la aceptó: nadie pulsará un botón
         [rayOpenMessages removeObjectForKey:@(id)];
         ray_ui_request_result(id, NULL, "ui: the system could not show the message");
+        return;
     }
+    rayWatchMessage(id, alert, 0);
 }
 
 // ── ray-elements #519: la hoja de compartir del SISTEMA (`ui.share`) ───────────────────────────
@@ -2212,6 +2233,7 @@ mod tests {
             "if (@available(iOS 16.0, *)) { // en iOS 15 ya va bajo el título",
             "rayAnswerOpenMessages(); // las alertas mueren con la escena: que el programa no las espere",
             "rayWhenSettled(0, ^{ rayMessage(id, a); });",
+            "rayWatchMessage(id, alert, 0);",
             "dispatch_async(dispatch_get_main_queue(), ^{ rayWhenSettled(0, ^{\n      if (rayPickDelegate != nil) {",
             "rayLastTabs = [rayTabTags[i] stringByAppendingString:[rayLastTabs substringFromIndex:rest.location]];",
             "rayMenuAnchor = [RayMenuAnchor buttonWithType:UIButtonTypeCustom];",

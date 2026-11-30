@@ -2196,3 +2196,32 @@ fn main() {
         }
     }
 }
+
+/// ray-elements #519: `ui.share` — en headless deja su traza (el texto entero, con sus saltos, y
+/// los archivos); sin nada que compartir o con la ventana cerrada es `Err`, en VM e intérprete.
+#[test]
+fn share_traces_headless_and_needs_something_to_share() {
+    let base = tmp("share");
+    std::fs::write(
+        base.join("prog.ray"),
+        r#"import std/ui;
+fn main() {
+    let w = ui.open("t", "about:blank", 300, 200).unwrap();
+    print(ui.share(w, "two\nlines https://example.com/n/42", []));
+    print(ui.share(w, "", ["/a/report.pdf", "/b c/pic.png"]));
+    print(ui.share(w, "", []));
+    let _ = close(w);
+    print(ui.share(w, "x", []));
+}
+"#,
+    )
+    .unwrap();
+    for engine in [&["run", "prog.ray"][..], &["run", "--interp", "prog.ray"][..]] {
+        let out = Command::new(env!("CARGO_BIN_EXE_ray")).args(engine).current_dir(&base).env("RAY_UI_BACKEND", "headless").env("RAY_UI_TRACE", "1").output().unwrap();
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(String::from_utf8_lossy(&out.stdout), "Result.Ok(0)\nResult.Ok(0)\nResult.Err(ui: share needs a text or a file)\nResult.Err(ui: not an open window)\n", "{engine:?}\n{err}");
+        for line in ["[ui] share 1 text \"two\\nlines https://example.com/n/42\" files []\n", "[ui] share 1 text \"\" files [/a/report.pdf, /b c/pic.png]\n"] {
+            assert!(err.contains(line), "{engine:?}: falta {line:?} en\n{err}");
+        }
+    }
+}

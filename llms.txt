@@ -723,6 +723,8 @@ page, up to 5 tabs with `badge`/`enabled` fields; icon = `sf:<name>`, a mounted 
 or a file path, several joined by `|` and the first the platform understands wins; a tap arrives as the event `"tab"` with the tag and the page shows
 the section; call again to update, `[]` removes it; its height is added to `env(safe-area-inset-bottom)` (iPhone) or `-top` (iPad);
 `ui.hide_tab_bar(h, bool)`; `Err` on desktop/an old shell/Android without the opt-in → show your own bar in the page),
+`ui.share(h, text, files: [string])` (iOS/Android: the system share sheet for a text or link — files on iOS only for
+now; `Ok` once shown, the outcome is not reported; `Err` on desktop → offer `ui.clipboard_write`),
 `ui.reduce_transparency() -> bool` (the system's "reduce transparency" preference on macOS, iOS and Windows, `false`
 elsewhere; WebKit has no `prefers-reduced-transparency`, so tell the page yourself; a change arrives as the event
 `"reduce_transparency"` with tag `"true"`/`"false"`), `ui.haptic(kind)`

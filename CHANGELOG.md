@@ -34,6 +34,11 @@ Todas las versiones notables de raylang. El formato sigue el espíritu de
   último es el de cancelar: es el que iOS destaca y el que contestan el botón atrás de Android o
   un toque fuera. El estilo (`"warning"`, `"error"`) no cambia nada en móvil. Con el shell
   regenerado; uno anterior sigue devolviendo `Err`.
+- **`std/ui` — `share`: la hoja de compartir del sistema en iOS y Android** (ray-elements #519).
+  `ui.share(h, "Mira esta nota: https://…", [])` abre la hoja de compartir para enviar un texto
+  o un enlace a otra app (Mensajes, Mail, AirDrop, «Copiar»…). Devuelve `Ok` al mostrarse; lo
+  que el usuario haga después no se informa. Archivos, solo en iOS por ahora. En escritorio es
+  `Err`: ahí va un «copiar al portapapeles».
 - **Un icono que no sirve en la plataforma queda dicho en el log.** Una pestaña o un item con
   `icon` pero sin ninguna forma utilizable ahí (solo `sf:` en Android, por ejemplo) salía sin
   icono en silencio.

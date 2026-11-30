@@ -958,6 +958,10 @@ public final class RayBridge {
                 RayDialog.apply(Long.parseLong(id), arg);
                 return;
             }
+            if (op.equals("share")) { // #519: ui.share
+                RayShare.apply(Long.parseLong(id), arg);
+                return;
+            }
             if (op.equals("popup_menu")) { // #519: ui.popup_menu_at
                 RayMenu.apply(Long.parseLong(id), arg);
                 return;
@@ -1209,6 +1213,40 @@ final class RayDialog {
     }
 
     private RayDialog() {}
+}
+"#;
+
+/// ray-elements #519: la hoja de compartir del sistema (`ui.share`) — el selector de
+/// `ACTION_SEND`. Solo texto y enlaces: compartir archivos exige un `FileProvider` en el
+/// manifiesto, que el shell todavía no declara. Siempre en el proyecto.
+const RAY_SHARE_JAVA: &str = r#"package org.raylang.shell;
+
+import android.content.Intent;
+
+final class RayShare {
+    // Una petición `share` de RayBridge.onRequest, en el main thread. `spec`: el texto y luego
+    // un registro por archivo (U+001E).
+    static void apply(long id, String spec) {
+        MainActivity a = MainActivity.rayCurrent;
+        if (a == null) {
+            RayBridge.requestResult(id, null, "ui: no activity to show the share sheet");
+            return;
+        }
+        String[] records = spec.split("\u001e", -1);
+        if (records.length > 1) {
+            RayBridge.requestResult(id, null, "ui: sharing files is not available on Android yet (text and links only)");
+            return;
+        }
+        try {
+            Intent send = new Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, records[0]);
+            a.startActivity(Intent.createChooser(send, null));
+            RayBridge.requestResult(id, "", null);
+        } catch (RuntimeException e) {
+            RayBridge.requestResult(id, null, "ui: share: " + e);
+        }
+    }
+
+    private RayShare() {}
 }
 "#;
 
@@ -3235,9 +3273,9 @@ pub fn write_project(
     }
     // Con Material el shell declara la capacidad 2 (barra de pestañas) y atiende sus peticiones.
     let (tabs_caps, tabs_request, tabs_restore) = if material {
-        ("capabilities(15); // ray://app (1) + barra de pestañas (2) + menú contextual (4) + diálogos (8)", "if (op.startsWith(\"tab_bar\")) { RayTabs.apply(Long.parseLong(id), op, arg); return; } // #519", "RayTabs.restore(); // #519: la barra que había")
+        ("capabilities(31); // ray://app (1) + barra de pestañas (2) + menú contextual (4) + diálogos (8) + compartir (16)", "if (op.startsWith(\"tab_bar\")) { RayTabs.apply(Long.parseLong(id), op, arg); return; } // #519", "RayTabs.restore(); // #519: la barra que había")
     } else {
-        ("capabilities(13); // ray://app (1) + menú contextual (4) + diálogos de mensaje (8)", "", "")
+        ("capabilities(29); // ray://app (1) + menú contextual (4) + diálogos de mensaje (8) + compartir (16)", "", "")
     };
     write("app/src/main/AndroidManifest.xml", &android_manifest(icon, background_audio, url_scheme, exact_alarms, alarm, record_audio))?;
     write("app/src/main/res/xml/network_security_config.xml", NETWORK_SECURITY_XML)?;
@@ -3281,6 +3319,7 @@ pub fn write_project(
     write("app/src/main/java/org/raylang/shell/RayIcons.java", RAY_ICONS_JAVA)?;
     write("app/src/main/java/org/raylang/shell/RayMenu.java", RAY_MENU_JAVA)?;
     write("app/src/main/java/org/raylang/shell/RayDialog.java", RAY_DIALOG_JAVA)?;
+    write("app/src/main/java/org/raylang/shell/RayShare.java", RAY_SHARE_JAVA)?;
     // M442 (IDEAS §121): std/notify — siempre (MainActivity y RayBridge las referencian); la
     // constante decide las alarmas exactas.
     let exact = if exact_alarms { "true" } else { "false" };
@@ -3466,7 +3505,7 @@ mod tests {
             assert!(tabs.contains(needle), "{needle}");
         }
         let bridge = read(&format!("{java}/RayBridge.java"));
-        assert!(bridge.contains("capabilities(15);") && bridge.contains("if (op.startsWith(\"tab_bar\")) { RayTabs.apply(Long.parseLong(id), op, arg); return; }"), "{bridge}");
+        assert!(bridge.contains("capabilities(31);") && bridge.contains("if (op.startsWith(\"tab_bar\")) { RayTabs.apply(Long.parseLong(id), op, arg); return; }"), "{bridge}");
         let main = read(&format!("{java}/MainActivity.java"));
         assert!(main.find("rayCurrent = this;").unwrap() < main.find("RayTabs.restore();").unwrap(), "la barra renace con la Activity ya publicada");
         // Sin el opt-in, sobre el MISMO directorio.
@@ -3475,7 +3514,9 @@ mod tests {
         let gradle = read("app/build.gradle");
         assert!(!gradle.contains("material") && !gradle.contains("minifyEnabled"), "{gradle}");
         let (bridge, main) = (read(&format!("{java}/RayBridge.java")), read(&format!("{java}/MainActivity.java")));
-        assert!(bridge.contains("capabilities(13);") && !bridge.contains("RayTabs") && !main.contains("RayTabs"));
+        assert!(bridge.contains("capabilities(29);") && !bridge.contains("RayTabs") && !main.contains("RayTabs"));
+        // Compartir (`ui.share`): el selector de ACTION_SEND, en el shell base.
+        assert!(bridge.contains("if (op.equals(\"share\")) {") && read(&format!("{java}/RayShare.java")).contains("a.startActivity(Intent.createChooser(send, null));"));
         // Los diálogos de mensaje (ray-remote #507): AlertDialog del framework, en el shell base.
         let dialog = read(&format!("{java}/RayDialog.java"));
         assert!(bridge.contains("if (op.equals(\"message\")) {") && dialog.contains("RayBridge.requestResult(id, String.valueOf(count - 1), null);") && !dialog.contains("material"));

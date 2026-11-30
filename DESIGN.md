@@ -23065,3 +23065,30 @@ atrás → el último, aceptar → 0. iOS 26.5 en simulador: la alerta se ve (Li
 respuestas llegan bien, contestadas por programa (cerrar la alerta y llamar al manejador de la
 acción, que es lo que hace UIKit al tocar), no con un dedo.
 
+## 499. `ui.share`, y por qué no hay hoja de acciones (ray-elements #519, nov 2026)
+
+**Compartir.** `ui.share(h, text, files)` abre la hoja de compartir del sistema:
+`UIActivityViewController` en iOS, el selector de `ACTION_SEND` en Android. Firma acordada con
+el usuario.
+
+- Devuelve al mostrarse y no hay evento con el desenlace: iOS lo dice y Android no, y no se
+  promete lo que solo cumple una plataforma.
+- Un `text` que es solo una URL `http(s)` se entrega como `NSURL`, para que las apps de destino
+  lo traten como enlace.
+- En el iPad la hoja es un popover y UIKit exige un ancla o termina la app: el pie de la página.
+- **Archivos, solo en iOS por ahora.** En Android un archivo se comparte como `content://`, y
+  eso exige un `FileProvider` declarado en el manifiesto de todos los shells; queda como segundo
+  paso y hasta entonces es un `Err` que lo dice.
+- Viaja por `__ui_window(h, "share", …)`: el número de archivos, una ruta por línea y el texto
+  detrás, entero (puede llevar saltos de línea). Capacidad 16 del shell (`CAP_SHARE`).
+- En escritorio, `Err`: macOS tiene su selector (`NSSharingServicePicker`) y podría añadirse.
+
+**La hoja de acciones no se hace** (decisión del usuario). El hallazgo la pedía, pero quedó
+cubierta: elegir entre acciones es `ui.popup_menu_at` (§497), que además admite iconos, marcas
+y submenús; confirmar es `ui.confirm`/`ui.message` (§498); y en iOS 26 la hoja de acciones ya se
+presenta anclada a un punto, como un menú. Sería una tercera API para lo mismo.
+
+**Verificado:** la hoja se abre en iPhone e iPad (iOS 26.5, simulador) y en Android 15
+(emulador), con el texto de la prueba; los `Err` de «nada que compartir» y de archivo ilegible
+(iOS) o no disponible (Android). No se llegó a enviar nada a otra app.
+

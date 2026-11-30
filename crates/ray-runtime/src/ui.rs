@@ -3059,7 +3059,7 @@ fn tab_bar_op(id: i64, op: &str, arg: &str) -> Result<(), String> {
     } else {
         "0".to_string()
     };
-    if !windows().lock().unwrap().get(&id).is_some_and(|w| !w.closed) {
+    if windows().lock().unwrap().get(&id).is_none_or(|w| w.closed) {
         return Err("ui: not an open window".to_string());
     }
     if headless() {

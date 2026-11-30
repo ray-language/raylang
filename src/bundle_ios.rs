@@ -479,8 +479,14 @@ static NSData *rayMountedBytes(NSString *url) {
 // la ruta de un archivo. Una imagen propia es una plantilla (cuenta su transparencia; el color
 // lo pone el sistema) y se dibuja a 25 pt de alto, tenga los píxeles que tenga.
 static UIImage *rayNativeIcon(NSString *icon, NSString *what) {
+    // Las imágenes ya leídas y escaladas: cada `nav_bar` y cada menú las pide todas otra vez,
+    // en el hilo principal.
+    static NSCache<NSString *, UIImage *> *cache;
+    if (cache == nil) { cache = [NSCache new]; }
     for (NSString *form in [icon componentsSeparatedByString:@"|"]) {
         if (form.length == 0) { continue; }
+        UIImage *cached = [cache objectForKey:form];
+        if (cached != nil) { return cached; }
         if ([form hasPrefix:@"sf:"]) {
             UIImage *symbol = [UIImage systemImageNamed:[form substringFromIndex:3]];
             if (symbol != nil) { return symbol; }
@@ -490,8 +496,10 @@ static UIImage *rayNativeIcon(NSString *icon, NSString *what) {
         UIImage *raw = data != nil ? [UIImage imageWithData:data] : nil;
         if (raw == nil || raw.size.height <= 0) { continue; }
         CGFloat scale = raw.size.height * raw.scale / rayTabIconHeight;
-        return [[UIImage imageWithCGImage:raw.CGImage scale:scale orientation:raw.imageOrientation]
+        UIImage *image = [[UIImage imageWithCGImage:raw.CGImage scale:scale orientation:raw.imageOrientation]
             imageWithRenderingMode:UIImageRenderingModeAlwaysTemplate];
+        [cache setObject:image forKey:form];
+        return image;
     }
     if (icon.length > 0) { // pedía icono y ninguna forma sirve aquí: que no pase en silencio
         NSLog(@"[ray] ui: no usable icon for a %@ in '%@' (sf:<symbol>, ray://app/<path> or an image file)", what, icon);
@@ -634,6 +642,18 @@ static NSArray<UIMenuElement *> *rayMenuLevel(NSArray<NSString *> *records, NSUI
     return out;
 }
 
+// El ancla del menú: un botón de 1 pt en el punto pedido, que se queda en la página hasta el
+// menú siguiente. No recibe toques (el menú se abre por programa): un toque en ese mismo punto,
+// que es donde el usuario acaba de tocar, es de la página y no reabre el menú anterior.
+@interface RayMenuAnchor : UIButton
+@end
+
+@implementation RayMenuAnchor
+- (BOOL)pointInside:(CGPoint)point withEvent:(UIEvent *)event {
+    return NO;
+}
+@end
+
 // Abre el menú de `spec` (el punto primero, luego los items aplanados). Devuelve el error, o nil.
 static NSString *rayPopupMenu(NSString *spec) {
     if (rayWebView == nil) { return @"ui: no window to show the menu"; }
@@ -642,7 +662,7 @@ static NSString *rayPopupMenu(NSString *spec) {
         NSArray<NSString *> *point = [records[0] componentsSeparatedByString:@"\x1f"];
         if (point.count < 2) { return @"ui: malformed popup position"; }
         [rayMenuAnchor removeFromSuperview];
-        rayMenuAnchor = [UIButton buttonWithType:UIButtonTypeCustom];
+        rayMenuAnchor = [RayMenuAnchor buttonWithType:UIButtonTypeCustom];
         rayMenuAnchor.frame = CGRectMake(point[0].doubleValue, point[1].doubleValue, 1, 1);
         rayMenuAnchor.accessibilityElementsHidden = YES;
         NSUInteger index = 1;
@@ -841,6 +861,24 @@ static void raySetNavBarHidden(BOOL hidden) {
 // Un UIAlertController: `spec` es `título·texto·estilo` y un registro por botón. La respuesta es
 // el índice del botón pulsado. Con dos o más, el último es el de cancelar (el estilo que iOS
 // destaca), como pide `ui.message`: «put Cancel last». iOS no pone icono: el estilo no cambia nada.
+// Presentar algo mientras otra cosa se abre o se cierra (un menú, un selector, otra alerta) no
+// funciona: UIKit lo descarta sin avisar, y `ui.message` esperaría para siempre. Típico: el
+// usuario elige «Borrar» en un menú y el programa pide confirmación en el acto. Se espera a
+// que la transición acabe (hasta unos 3 s).
+static void rayWhenSettled(int attempt, void (^block)(void)) {
+    BOOL busy = NO;
+    for (UIViewController *c = rayWebView.window.rootViewController; c != nil && !busy; c = c.presentedViewController) {
+        busy = c.isBeingDismissed || c.isBeingPresented;
+    }
+    if (busy && attempt < 30) {
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.1 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+          rayWhenSettled(attempt + 1, block);
+        });
+        return;
+    }
+    block();
+}
+
 static NSMutableDictionary<NSNumber *, NSNumber *> *rayOpenMessages; // id → índice de cancelar
 
 // La escena se va con alertas en pantalla: cada una contesta con su último botón (el de
@@ -880,6 +918,10 @@ static void rayMessage(long long id, NSString *spec) {
     if (rayOpenMessages == nil) { rayOpenMessages = [NSMutableDictionary new]; }
     rayOpenMessages[@(id)] = @(count > 0 ? count - 1 : 0);
     [top presentViewController:alert animated:YES completion:nil];
+    if (alert.presentingViewController == nil) { // UIKit no la aceptó: nadie pulsará un botón
+        [rayOpenMessages removeObjectForKey:@(id)];
+        ray_ui_request_result(id, NULL, "ui: the system could not show the message");
+    }
 }
 
 // ── ray-elements #519: la hoja de compartir del SISTEMA (`ui.share`) ───────────────────────────
@@ -926,7 +968,7 @@ static void ray_request(long long id, const char *op, const char *arg) {
         return;
     }
     if ([o isEqualToString:@"message"]) { // contesta cuando el usuario pulsa un botón
-        dispatch_async(dispatch_get_main_queue(), ^{ rayMessage(id, a); });
+        dispatch_async(dispatch_get_main_queue(), ^{ rayWhenSettled(0, ^{ rayMessage(id, a); }); });
         return;
     }
     if ([o isEqualToString:@"appearance"]) { // ui.set_appearance: claro/oscuro de las piezas nativas
@@ -953,15 +995,19 @@ static void ray_request(long long id, const char *op, const char *arg) {
     }
     if ([o isEqualToString:@"share"]) {
         dispatch_async(dispatch_get_main_queue(), ^{
-          NSString *err = rayShare(a);
-          ray_ui_request_result(id, "", err.UTF8String);
+          rayWhenSettled(0, ^{
+            NSString *err = rayShare(a);
+            ray_ui_request_result(id, "", err.UTF8String);
+          });
         });
         return;
     }
     if ([o isEqualToString:@"popup_menu"]) {
         dispatch_async(dispatch_get_main_queue(), ^{
-          NSString *err = rayPopupMenu(a);
-          ray_ui_request_result(id, "", err.UTF8String);
+          rayWhenSettled(0, ^{
+            NSString *err = rayPopupMenu(a);
+            ray_ui_request_result(id, "", err.UTF8String);
+          });
         });
         return;
     }
@@ -2147,6 +2193,8 @@ mod tests {
             // que mueren con la escena contestan.
             "if (@available(iOS 16.0, *)) { // en iOS 15 ya va bajo el título",
             "rayAnswerOpenMessages(); // las alertas mueren con la escena: que el programa no las espere",
+            "rayWhenSettled(0, ^{ rayMessage(id, a); });",
+            "rayMenuAnchor = [RayMenuAnchor buttonWithType:UIButtonTypeCustom];",
             // La hoja de compartir (`ui.share`); en el iPad es un popover y necesita su ancla.
             "if ([o isEqualToString:@\"share\"]) {",
             "sheet.popoverPresentationController.sourceView = rayWebView;",

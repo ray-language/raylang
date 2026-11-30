@@ -284,6 +284,7 @@ public class MainActivity extends Activity {
     private android.view.View rayBottomBar;
     private android.view.View rayTopBar;
     private android.view.View rayAnchor;
+    private boolean rayNight; // el modo con el que se pintó lo nativo (rayApplyTheme)
 
     // #519: pone `bar` sobre el WebView (o la quita con null). No toca los insets: la barra de
     // estado ya la reserva el marco.
@@ -356,6 +357,7 @@ public class MainActivity extends Activity {
     @SuppressWarnings("deprecation")
     private void rayApplyTheme(Configuration cfg) {
         boolean night = (cfg.uiMode & Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES;
+        rayNight = night;
         android.view.View decor = getWindow().getDecorView();
         // El fondo de la ventana (lo que se ve tras las barras del sistema con targetSdk 35) se
         // instanció con el tema del arranque y no sigue al cambio de modo: se vuelve a resolver
@@ -393,7 +395,14 @@ public class MainActivity extends Activity {
     @Override
     public void onConfigurationChanged(Configuration newConfig) {
         super.onConfigurationChanged(newConfig);
+        boolean was = rayNight;
         rayApplyTheme(newConfig);
+        if (was != rayNight) {
+            // Las barras nativas se construyeron con los colores del modo anterior, y la
+            // Activity no se recrea (`uiMode` en configChanges): se rehacen con el tema de ahora.
+            RayNav.restore();
+            /*RAY_TABS_RESTORE*/
+        }
     }
 
     @Override
@@ -551,7 +560,7 @@ public class MainActivity extends Activity {
     @Override
     public void onDestroy() {
         RayNotify.activityGone();
-        RayDialog.activityGone();
+        RayDialog.activityGone(this);
         super.onDestroy();
     }
     /*RAY_DEV_LINK_METHOD*/
@@ -1158,6 +1167,9 @@ final class RayMenu {
 
     static void fill(Menu menu, String[] records, int[] index, int depth, int[] group,
                              ArrayList<String> tags, MainActivity a, int tint) {
+        // Cada nivel lleva su grupo (un separador abre otro): compartir el contador con los
+        // submenús cambiaría el grupo del padre y Android pintaría una raya que nadie pidió.
+        int mine = ++group[0];
         while (index[0] < records.length) {
             String[] f = records[index[0]].split("\u001f", -1);
             if (f.length < 7 || Integer.parseInt(f[0]) < depth) {
@@ -1165,7 +1177,7 @@ final class RayMenu {
             }
             index[0]++;
             if ("s".equals(f[1])) {
-                group[0]++;
+                mine = ++group[0];
                 continue;
             }
             Drawable icon = RayIcons.load(a, f[4], "menu item");
@@ -1173,7 +1185,7 @@ final class RayMenu {
                 icon.mutate().setTint(tint);
             }
             if ("m".equals(f[1])) {
-                SubMenu sub = menu.addSubMenu(group[0], Menu.NONE, Menu.NONE, f[3]);
+                SubMenu sub = menu.addSubMenu(mine, Menu.NONE, Menu.NONE, f[3]);
                 sub.getItem().setIcon(icon);
                 if (android.os.Build.VERSION.SDK_INT >= 28) {
                     sub.setGroupDividerEnabled(true);
@@ -1182,7 +1194,7 @@ final class RayMenu {
                 continue;
             }
             tags.add(f[2]);
-            MenuItem item = menu.add(group[0], tags.size(), Menu.NONE, f[3]);
+            MenuItem item = menu.add(mine, tags.size(), Menu.NONE, f[3]);
             item.setIcon(icon);
             item.setEnabled(!"0".equals(f[5]));
             if ("1".equals(f[6])) {
@@ -1210,8 +1222,11 @@ final class RayDialog {
     // antes, y cada uno contesta con su último botón. `ui.message` espera sin plazo.
     private static final java.util.ArrayList<AlertDialog> open = new java.util.ArrayList<>();
 
-    static void activityGone() {
+    static void activityGone(android.app.Activity gone) {
         for (AlertDialog d : new java.util.ArrayList<>(open)) {
+            if (d.getOwnerActivity() != gone) {
+                continue; // de otra instancia, que sigue viva
+            }
             try {
                 d.dismiss();
             } catch (RuntimeException e) {
@@ -1264,7 +1279,9 @@ final class RayDialog {
                     }
                 }
             });
-            open.add(b.show());
+            AlertDialog dialog = b.show();
+            dialog.setOwnerActivity(a);
+            open.add(dialog);
         } catch (RuntimeException e) {
             RayBridge.requestResult(id, null, "ui: message: " + e);
         }
@@ -3743,8 +3760,9 @@ mod tests {
         // Revisión 1.27.120: un diálogo no deja colgado al programa si la Activity muere, el
         // ancla del menú cuenta la barra de navegación y la búsqueda sobrevive a un `nav_bar`.
         let main = read(&format!("{java}/MainActivity.java"));
-        assert!(main.contains("RayDialog.activityGone();") && main.contains("+ (rayWeb != null ? rayWeb.getTop() : 0);"));
-        assert!(read(&format!("{java}/RayDialog.java")).contains("open.add(b.show());"));
+        assert!(main.contains("RayDialog.activityGone(this);") && main.contains("+ (rayWeb != null ? rayWeb.getTop() : 0);"));
+        assert!(read(&format!("{java}/RayDialog.java")).contains("dialog.setOwnerActivity(a);"));
+        assert!(main.contains("if (was != rayNight) {") && read(&format!("{java}/RayMenu.java")).contains("int mine = ++group[0];"));
         assert!(read(&format!("{java}/RayNav.java")).contains("if (menu.getItem(i).getItemId() != SEARCH_ID) {"));
         let tabs = read(&format!("{java}/RayTabs.java"));
         for needle in ["new BottomNavigationView(new ContextThemeWrapper(a,", "RayBridge.pushEvent(\"tab\", 0, tags[item.getItemId()]);", "a.raySetBottomBar(bar != null && !hidden ? bar : null);", "item.setIcon(RayIcons.load(a, f.length > 2 ? f[2] : \"\", \"tab\"));"] {
@@ -3753,7 +3771,7 @@ mod tests {
         let bridge = read(&format!("{java}/RayBridge.java"));
         assert!(bridge.contains("capabilities(63);") && bridge.contains("if (op.startsWith(\"tab_bar\")) { RayTabs.apply(Long.parseLong(id), op, arg); return; }"), "{bridge}");
         let main = read(&format!("{java}/MainActivity.java"));
-        assert!(main.find("rayCurrent = this;").unwrap() < main.find("RayTabs.restore();").unwrap(), "la barra renace con la Activity ya publicada");
+        assert!(main.find("rayCurrent = this;").unwrap() < main.rfind("RayTabs.restore();").unwrap(), "la barra renace con la Activity ya publicada");
         // Sin el opt-in, sobre el MISMO directorio.
         write_project(&base, "App", "org.example.app", "1.0.0", 1, "'arm64-v8a'", false, false, false, None, false, false, false, false).unwrap();
         assert!(!base.join(format!("{java}/RayTabs.java")).exists() && !base.join("app/proguard-rules.pro").exists());

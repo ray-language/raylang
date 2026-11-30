@@ -382,6 +382,7 @@ static UITabBarController *rayTabController;
 static RayTabHost *rayTabHost;
 static RayTabs *rayTabsDelegate;
 static NSArray<NSString *> *rayTabTags;
+static NSString *rayTabLook;                // títulos e iconos de la barra viva
 static NSString *rayLastTabs;               // la última barra pedida (reconexión de escena)
 static BOOL rayTabsHidden;
 
@@ -486,6 +487,7 @@ static void rayRemoveTabBar(void) {
     rayTabHost = nil;
     rayTabsDelegate = nil;
     rayTabTags = nil;
+    rayTabLook = nil;
     rayTabsHidden = NO; // una barra nueva nace a la vista
     rayUpdateTabInsets();
 }
@@ -517,7 +519,23 @@ static void rayApplyTabBar(NSString *spec) {
         [root.view addSubview:rayTabHost];
         [rayTabController didMoveToParentViewController:root];
     }
-    if (rayTabController.viewControllers.count != count) { // mismas pantallas mientras se pueda: sin parpadeo
+    // Los títulos y los iconos van puestos ANTES de entregar las pantallas a la barra: UIKit mide
+    // cada botón al crearlo, y cambiarlos después dejaba los títulos cortados («Ho…») y a
+    // distinta altura. Si no cambian (solo la selección, un badge o `enabled`), las pantallas se
+    // conservan y no hay parpadeo.
+    NSMutableArray<NSString *> *tags = [NSMutableArray new];
+    NSMutableArray<NSArray<NSString *> *> *items = [NSMutableArray new];
+    NSMutableString *look = [NSMutableString new];
+    NSUInteger selected = 0;
+    for (NSUInteger i = 0; i < count; i++) {
+        NSArray<NSString *> *f = [records[i + 1] componentsSeparatedByString:@"\x1f"];
+        NSString *(^field)(NSUInteger) = ^NSString *(NSUInteger n) { return n < f.count ? f[n] : @""; };
+        [items addObject:@[field(0), field(1), field(2), field(3), field(4)]];
+        [tags addObject:field(0)];
+        if ([field(0) isEqualToString:records[0]]) { selected = i; }
+        [look appendFormat:@"%@\x1f%@\x1e", field(1), field(2)];
+    }
+    if (![look isEqualToString:rayTabLook]) {
         NSMutableArray<UIViewController *> *pages = [NSMutableArray new];
         for (NSUInteger i = 0; i < count; i++) {
             UIViewController *page = [RayTabPage new];
@@ -526,22 +544,16 @@ static void rayApplyTabBar(NSString *spec) {
             // El scroll de verdad es el de la página: UIKit lo observa para decidir el fondo de
             // la barra (transparente al final del contenido, material cuando hay algo debajo).
             [page setContentScrollView:rayWebView.scrollView forEdge:NSDirectionalRectEdgeBottom];
+            page.tabBarItem = [[UITabBarItem alloc] initWithTitle:items[i][1] image:rayNativeIcon(items[i][2]) tag:(NSInteger)i];
             [pages addObject:page];
         }
         [rayTabController setViewControllers:pages animated:NO];
+        rayTabLook = look;
     }
-    NSMutableArray<NSString *> *tags = [NSMutableArray new];
-    NSUInteger selected = 0;
     for (NSUInteger i = 0; i < count; i++) {
-        NSArray<NSString *> *f = [records[i + 1] componentsSeparatedByString:@"\x1f"];
-        NSString *(^field)(NSUInteger) = ^NSString *(NSUInteger n) { return n < f.count ? f[n] : @""; };
-        [tags addObject:field(0)];
-        if ([field(0) isEqualToString:records[0]]) { selected = i; }
         UITabBarItem *item = rayTabController.viewControllers[i].tabBarItem;
-        item.title = field(1);
-        item.image = rayNativeIcon(field(2));
-        item.badgeValue = field(3).length > 0 ? field(3) : nil;
-        item.enabled = ![field(4) isEqualToString:@"0"];
+        item.badgeValue = items[i][3].length > 0 ? items[i][3] : nil;
+        item.enabled = ![items[i][4] isEqualToString:@"0"];
     }
     rayTabTags = tags;
     rayTabController.selectedIndex = selected;
@@ -664,6 +676,7 @@ static void ray_request(long long id, const char *op, const char *arg) {
     rayWebView = nil; // la vista muere con la escena; el programa sigue
     rayContent = nil;
     rayTabController = nil; // la barra renace con la escena (rayLastTabs)
+    rayTabLook = nil;
     rayTabHost = nil;
 }
 
@@ -1746,6 +1759,8 @@ mod tests {
             "if (hit == nil || hit == self || page == nil || [page isDescendantOfView:hit]) { return nil; }",
             "[page setContentScrollView:rayWebView.scrollView forEdge:NSDirectionalRectEdgeBottom];",
             "for (NSString *form in [icon componentsSeparatedByString:@\"|\"]) {",
+            "page.tabBarItem = [[UITabBarItem alloc] initWithTitle:items[i][1] image:rayNativeIcon(items[i][2]) tag:(NSInteger)i];",
+            "if (![look isEqualToString:rayTabLook]) {",
             "NSData *data = [form hasPrefix:@\"ray://\"] ? rayMountedBytes(form) : [NSData dataWithContentsOfFile:form];",
         ] {
             assert!(SCENE_DELEGATE_M.contains(needle), "{needle}");

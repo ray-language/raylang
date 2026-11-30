@@ -22917,6 +22917,11 @@ entera y se ve a través del material (en iOS 26, el Liquid Glass de verdad). Se
   programa (otra llamada a `tab_bar`) no emite nada.
 - **La escena.** Si iOS desconecta y reconecta la escena, la barra renace con la última
   petición (`rayLastTabs`), como la URL.
+- **Títulos e iconos, antes de entregar las pantallas.** UIKit mide cada botón al crearlo: la
+  primera versión creaba las pantallas vacías y ponía título e icono después, y en iOS 26 los
+  títulos salían cortados («Ho…») y a distinta altura (lo vio el usuario en una captura). Ahora
+  cada pantalla nace con su `UITabBarItem` completo; si título o icono cambian se rehacen las
+  pantallas, y si solo cambia la selección, un badge o `enabled`, se conservan.
 
 **Los iconos.** Un campo de texto con formas separadas por `|`; gana la primera que la
 plataforma entiende: `sf:<nombre>`, `ray://app/<ruta>` o una ruta de archivo. Un solo valor sirve

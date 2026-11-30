@@ -39,6 +39,8 @@ Todas las versiones notables de raylang. El formato sigue el espíritu de
   o un enlace a otra app (Mensajes, Mail, AirDrop, «Copiar»…). Devuelve `Ok` al mostrarse; lo
   que el usuario haga después no se informa. Archivos, solo en iOS por ahora. En escritorio es
   `Err`: ahí va un «copiar al portapapeles».
+- **Documentado cómo trae una herramienta un paquete** (rayhotel #502): una función, y un
+  archivo puente de tres líneas en la app (`ray run tools/x.ray …`). No hay `ray run <dependencia>`.
 - **Un icono que no sirve en la plataforma queda dicho en el log.** Una pestaña o un item con
   `icon` pero sin ninguna forma utilizable ahí (solo `sf:` en Android, por ejemplo) salía sin
   icono en silencio.

@@ -5000,7 +5000,7 @@ hechos para iOS. Lo que queda, en el orden del hallazgo, con lo que cada uno com
 | Pieza | Qué falta | Impacto |
 |---|---|---|
 | **Barra de pestañas en Android** | `NavigationBarView` de Material 3 no está en el framework de Android: hay que añadir `com.google.android.material` al shell de Gradle (hoy sin dependencias de UI). Alternativa: vistas del framework a mano, que es otra imitación | DECISIÓN del usuario: dependencia nueva en todos los shells de Android, o solo con un `[android]` opt-in |
-| Iconos | Hoy `sf:<nombre>` o una ruta de archivo. Falta el icono como recurso montado (`ui.mount_bytes`) y los nombres de Material Symbols | aditivo |
+| Iconos | Hechos: `sf:<nombre>`, `ray://app/<ruta>` y ruta de archivo, con `\|` entre formas. Los mismos para el menú nativo en móvil. Los nombres de Material Symbols no: exigirían empaquetar la fuente | — |
 | Minimizar al hacer scroll (iOS 26) | `tabBarMinimizeBehavior`; el scroll de la página ya está enlazado a la barra | aditivo, una opción |
 | **Barra de navegación** | `UINavigationBar` / `TopAppBar`: título, botones y «atrás». Empuja el inset de ARRIBA: mismo camino que la barra de pestañas | aditivo |
 | **Hojas inferiores** | `UISheetPresentationController` con otra página dentro: es una SEGUNDA webview en móvil, donde hoy hay una sola (`window == 0`) | toca el modelo de ventanas del shell; diseñar antes |

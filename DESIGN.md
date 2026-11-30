@@ -22918,6 +22918,13 @@ entera y se ve a través del material (en iOS 26, el Liquid Glass de verdad). Se
 - **La escena.** Si iOS desconecta y reconecta la escena, la barra renace con la última
   petición (`rayLastTabs`), como la URL.
 
+**Los iconos.** Un campo de texto con formas separadas por `|`; gana la primera que la
+plataforma entiende: `sf:<nombre>`, `ray://app/<ruta>` o una ruta de archivo. Un solo valor sirve
+así para iOS (el símbolo) y para Android (la imagen) sin campos por plataforma. La forma
+`ray://app/…` sale del resolvedor que el shell ya enlaza para servir la página, que es donde
+están los recursos embebidos de una app empaquetada. Una imagen propia es una plantilla PNG y se
+dibuja a 25 pt de alto: ninguna de las dos plataformas carga SVG en ejecución sin librerías.
+
 **La API.** `ui.tab_bar(h, items, selected)` crea, actualiza y (con `[]`) quita; `ui.hide_tab_bar`
 la oculta sin perderla. Una sola función idempotente en vez de las tres del hallazgo
 (`tab_bar`/`set_tab_bar`/`hide_tab_bar`): cambiar un badge o la selección es volver a declarar

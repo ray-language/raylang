@@ -435,10 +435,45 @@ static void rayUpdateTabInsets(void) {
 }
 @end
 
-static UIImage *rayTabIcon(NSString *icon) {
-    if ([icon hasPrefix:@"sf:"]) { return [UIImage systemImageNamed:[icon substringFromIndex:3]]; }
-    if (icon.length == 0) { return nil; }
-    return [[UIImage imageWithContentsOfFile:icon] imageWithRenderingMode:UIImageRenderingModeAlwaysTemplate];
+// El alto, en puntos, al que se dibuja una imagen propia en la barra (el de un SF Symbol).
+static const CGFloat rayTabIconHeight = 25;
+
+// Los bytes de `ray://app/…`, del mismo resolvedor que sirve la página (montajes y embebidos).
+static NSData *rayMountedBytes(NSString *url) {
+    long long h = ray_ui_scheme_open(url.UTF8String, "GET", NULL, NULL);
+    if (h == 0) { return nil; }
+    NSMutableData *data = nil;
+    if (ray_ui_scheme_status(h) == 200) {
+        data = [NSMutableData new];
+        const long long cap = 64 * 1024;
+        unsigned char *buf = malloc(cap);
+        for (long long n; (n = ray_ui_scheme_read(h, buf, cap)) > 0;) { [data appendBytes:buf length:(NSUInteger)n]; }
+        free(buf);
+    }
+    ray_ui_scheme_close(h);
+    return data;
+}
+
+// El icono de un control nativo. `icon` lista formas separadas por `|` y gana la primera que
+// este sistema entiende: `sf:<nombre>` (SF Symbol), `ray://app/<ruta>` (un recurso montado) o
+// la ruta de un archivo. Una imagen propia es una plantilla (cuenta su transparencia; el color
+// lo pone el sistema) y se dibuja a 25 pt de alto, tenga los píxeles que tenga.
+static UIImage *rayNativeIcon(NSString *icon) {
+    for (NSString *form in [icon componentsSeparatedByString:@"|"]) {
+        if (form.length == 0) { continue; }
+        if ([form hasPrefix:@"sf:"]) {
+            UIImage *symbol = [UIImage systemImageNamed:[form substringFromIndex:3]];
+            if (symbol != nil) { return symbol; }
+            continue;
+        }
+        NSData *data = [form hasPrefix:@"ray://"] ? rayMountedBytes(form) : [NSData dataWithContentsOfFile:form];
+        UIImage *raw = data != nil ? [UIImage imageWithData:data] : nil;
+        if (raw == nil || raw.size.height <= 0) { continue; }
+        CGFloat scale = raw.size.height * raw.scale / rayTabIconHeight;
+        return [[UIImage imageWithCGImage:raw.CGImage scale:scale orientation:raw.imageOrientation]
+            imageWithRenderingMode:UIImageRenderingModeAlwaysTemplate];
+    }
+    return nil;
 }
 
 static void rayRemoveTabBar(void) {
@@ -504,7 +539,7 @@ static void rayApplyTabBar(NSString *spec) {
         if ([field(0) isEqualToString:records[0]]) { selected = i; }
         UITabBarItem *item = rayTabController.viewControllers[i].tabBarItem;
         item.title = field(1);
-        item.image = rayTabIcon(field(2));
+        item.image = rayNativeIcon(field(2));
         item.badgeValue = field(3).length > 0 ? field(3) : nil;
         item.enabled = ![field(4) isEqualToString:@"0"];
     }
@@ -1710,6 +1745,8 @@ mod tests {
             "rayContent.additionalSafeAreaInsets = extra;",
             "if (hit == nil || hit == self || page == nil || [page isDescendantOfView:hit]) { return nil; }",
             "[page setContentScrollView:rayWebView.scrollView forEdge:NSDirectionalRectEdgeBottom];",
+            "for (NSString *form in [icon componentsSeparatedByString:@\"|\"]) {",
+            "NSData *data = [form hasPrefix:@\"ray://\"] ? rayMountedBytes(form) : [NSData dataWithContentsOfFile:form];",
         ] {
             assert!(SCENE_DELEGATE_M.contains(needle), "{needle}");
         }

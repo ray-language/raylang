@@ -597,9 +597,19 @@ pub fn popup_menu(h: int, items: [MenuItem]) -> Result<int, string> {
 }
 
 /// A destination of the system tab bar (`tab_bar`). `tag` comes back in the `"tab"` event;
-/// `icon` is `"sf:<name>"` (an SF Symbol, e.g. `"sf:house.fill"`) or the path of an image
-/// file, drawn as a template in the system's colors; `badge` is the short text on the icon
-/// (`"3"`, `""` = none). Build it with `ui.tab(tag, title, icon)` and set the rest as fields.
+/// `badge` is the short text on the icon (`"3"`, `""` = none). Build it with
+/// `ui.tab(tag, title, icon)` and set the rest as fields.
+///
+/// `icon` is one of these forms, or several separated by `|` — the first one the platform
+/// understands wins, so one value serves every system (`"sf:house.fill|ray://app/icons/home.png"`):
+/// - `"sf:<name>"`: an SF Symbol (Apple systems only), e.g. `"sf:house.fill"`;
+/// - `"ray://app/<path>"`: an image the program mounted (`mount_embed`, `mount_bytes`,
+///   `mount_dir`), the way to ship your own icon inside a bundled app;
+/// - the path of an image file.
+///
+/// Your own image is a PNG with transparency used as a TEMPLATE: only its alpha counts, the
+/// system paints it in its colors (selected, unselected, dark mode). It is drawn 25 pt tall
+/// whatever its pixel size; 75 px tall (3×) looks sharp on every screen. No SVG.
 pub struct TabItem {
     tag: string,
     title: string,

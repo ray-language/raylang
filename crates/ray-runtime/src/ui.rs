@@ -1636,11 +1636,30 @@ fn app_appearance_pref() -> &'static Mutex<Option<Appearance>> {
 /// (también el panel About y las ventanas futuras); en Linux el ajuste GTK
 /// `gtk-application-prefer-dark-theme` (que ya es global); en Windows, cada ventana abierta y,
 /// vía `app_appearance_pref`, las que se abran después.
+/// ray-elements #519: la apariencia de las piezas nativas en el shell móvil (iOS: el estilo de
+/// la ventana, que siguen la barra de pestañas, la de navegación, los menús y las alertas). Un
+/// shell anterior, o Android (donde el modo lo fija el sistema), no hacen nada.
+#[cfg(any(target_os = "ios", target_os = "android", feature = "ui-shell"))]
+fn shell_appearance(a: Appearance) {
+    if shell::active() && shell::has_capability(shell::CAP_APPEARANCE) {
+        let mode = match a {
+            Appearance::System => "system",
+            Appearance::Light => "light",
+            Appearance::Dark => "dark",
+        };
+        let _ = shell::request("appearance", mode);
+    }
+}
+
 pub fn app_appearance(mode: &str) -> Result<(), String> {
     let a = Appearance::parse(mode).ok_or_else(|| format!("ui: unknown appearance '{mode}' (system | light | dark)"))?;
     *app_appearance_pref().lock().unwrap() = Some(a);
     if ui_trace() {
         eprintln!("[ui] app appearance {a:?}");
+    }
+    #[cfg(any(target_os = "ios", target_os = "android", feature = "ui-shell"))]
+    if !headless() {
+        shell_appearance(a);
     }
     #[cfg(target_os = "macos")]
     {
@@ -3135,6 +3154,9 @@ pub fn window_op(id: i64, op: &str, arg: &str) -> Result<(), String> {
     if op == "share" {
         return share_op(id, arg);
     }
+    if matches!(op, "nav_bar" | "nav_bar_hidden" | "nav_bar_remove") {
+        return nav_bar_op(id, op, arg);
+    }
     if matches!(op, "tab_bar" | "tab_bar_hidden") {
         return tab_bar_op(id, op, arg);
     }
@@ -3276,7 +3298,15 @@ pub fn window_op(id: i64, op: &str, arg: &str) -> Result<(), String> {
             Ok(())
         }
         #[cfg(any(target_os = "ios", target_os = "android", feature = "ui-shell"))]
-        Win::Shell => Ok(()),
+        Win::Shell => {
+            // #519: en el shell la única orden de ventana con efecto es la apariencia de las
+            // piezas nativas (las barras, los menús y las alertas siguen al sistema si no).
+            if let Some(WindowCmd::Appearance(a)) = cmd {
+                drop(map);
+                shell_appearance(a);
+            }
+            Ok(())
+        }
         #[cfg(target_os = "macos")]
         Win::Mac { window, .. } => {
             let w = *window;
@@ -3361,18 +3391,124 @@ const POPUP_AT: &str = "\u{1}at\t";
 /// `i` (item), `s` (separador) o `m` (abre un submenú con los de profundidad mayor que siguen).
 #[cfg_attr(not(any(target_os = "ios", target_os = "android", feature = "ui-shell")), allow(dead_code))]
 fn popup_wire(point: (i64, i64), items: &[MenuItemSpec]) -> String {
-    fn walk(items: &[MenuItemSpec], depth: usize, out: &mut String) {
-        let clean = |s: &str| s.replace(['\u{1e}', '\u{1f}', '\0'], "");
-        for it in items {
-            let kind = if it.is_separator() { "s" } else if it.submenu { "m" } else { "i" };
-            out.push('\u{1e}');
-            out.push_str(&[depth.to_string(), kind.to_string(), clean(&it.tag), clean(&it.label), clean(&it.icon), (it.enabled as u8).to_string(), (it.checked as u8).to_string()].join("\u{1f}"));
-            walk(&it.children, depth + 1, out);
+    let mut out = format!("{}\u{1f}{}", point.0, point.1);
+    items_wire(items, 0, &mut out);
+    out
+}
+
+/// Los items de un control nativo, en preorden: cada uno precedido de U+001E, con sus campos
+/// `profundidad·clase·tag·título·icono·enabled·checked` (U+001F). Los separadores de registro,
+/// de campo y de sección (U+001D) se quitan de los textos.
+#[cfg_attr(not(any(target_os = "ios", target_os = "android", feature = "ui-shell")), allow(dead_code))]
+fn items_wire(items: &[MenuItemSpec], depth: usize, out: &mut String) {
+    let clean = |s: &str| s.replace(['\u{1d}', '\u{1e}', '\u{1f}', '\0'], "");
+    for it in items {
+        let kind = if it.is_separator() { "s" } else if it.submenu { "m" } else { "i" };
+        out.push('\u{1e}');
+        out.push_str(&[depth.to_string(), kind.to_string(), clean(&it.tag), clean(&it.label), clean(&it.icon), (it.enabled as u8).to_string(), (it.checked as u8).to_string()].join("\u{1f}"));
+        items_wire(&it.children, depth + 1, out);
+    }
+}
+
+/// La barra de navegación (`ui.nav_bar`), ya decodificada.
+#[derive(Debug, Clone)]
+pub struct NavBarSpec {
+    pub title: String,
+    pub large_title: bool,
+    pub back: bool,
+    /// El texto de ayuda del campo de búsqueda; `None` = sin búsqueda.
+    pub search: Option<String>,
+    pub leading: Vec<MenuItemSpec>,
+    pub trailing: Vec<MenuItemSpec>,
+}
+
+/// `std/ui` manda la barra como líneas: el título, `large\tback\tsearch(0/1)`, el texto de la
+/// búsqueda, el número de líneas de los botones de la izquierda, y luego los botones (los de la
+/// izquierda y, detrás, los de la derecha), codificados como los items de un menú.
+fn decode_nav(arg: &str) -> Result<NavBarSpec, String> {
+    let malformed = || "ui: malformed nav_bar request".to_string();
+    let lines: Vec<&str> = arg.split('\n').collect();
+    if lines.len() < 4 {
+        return Err(malformed());
+    }
+    let flags: Vec<&str> = lines[1].split('\t').collect();
+    if flags.len() != 3 {
+        return Err(malformed());
+    }
+    let leading_lines: usize = lines[3].parse().map_err(|_| malformed())?;
+    let items: Vec<String> = lines[4..].iter().filter(|l| !l.is_empty()).map(|l| l.to_string()).collect();
+    if leading_lines > items.len() {
+        return Err(malformed());
+    }
+    let spec = NavBarSpec {
+        title: lines[0].to_string(),
+        large_title: flags[0] == "1",
+        back: flags[1] == "1",
+        search: (flags[2] == "1").then(|| lines[2].to_string()),
+        leading: decode_items(&items[..leading_lines])?,
+        trailing: decode_items(&items[leading_lines..])?,
+    };
+    let mut role = false;
+    for side in [&spec.leading, &spec.trailing] {
+        MenuItemSpec::each(side, &mut |it| role |= it.edit_role().is_some());
+        // Un botón de la barra es un item o un submenú (botón con menú); un separador suelto no.
+        if side.iter().any(|it| it.is_separator()) {
+            return Err("ui: a nav bar button cannot be a separator".to_string());
         }
     }
-    let mut out = format!("{}\u{1f}{}", point.0, point.1);
-    walk(items, 0, &mut out);
+    if role {
+        return Err("ui: the role:* items are not available in a nav bar".to_string());
+    }
+    if spec.leading.len() + spec.trailing.len() > MAX_NAV_BUTTONS {
+        return Err(format!("ui: a nav bar takes up to {MAX_NAV_BUTTONS} buttons, not {}", spec.leading.len() + spec.trailing.len()));
+    }
+    Ok(spec)
+}
+
+/// Lo que cabe en una barra de un teléfono junto al título sin que el sistema lo recorte.
+const MAX_NAV_BUTTONS: usize = 4;
+
+/// La barra como la recibe el shell: tres secciones separadas por U+001D — la cabecera
+/// (`título·large·back·search(0/1)·texto de búsqueda`, U+001F), los botones de la izquierda y
+/// los de la derecha (`items_wire`).
+#[cfg_attr(not(any(target_os = "ios", target_os = "android", feature = "ui-shell")), allow(dead_code))]
+fn nav_wire(spec: &NavBarSpec) -> String {
+    let clean = |s: &str| s.replace(['\u{1d}', '\u{1e}', '\u{1f}', '\0'], "");
+    let mut out = [clean(&spec.title), (spec.large_title as u8).to_string(), (spec.back as u8).to_string(), (spec.search.is_some() as u8).to_string(), clean(spec.search.as_deref().unwrap_or(""))].join("\u{1f}");
+    for side in [&spec.leading, &spec.trailing] {
+        out.push('\u{1d}');
+        items_wire(side, 0, &mut out);
+    }
     out
+}
+
+/// ray-elements #519: la barra de navegación del SISTEMA (`ui.nav_bar`, `ui.hide_nav_bar`,
+/// `ui.remove_nav_bar`). El shell la dibuja (iOS: `UINavigationBar`; Android: `Toolbar`) y
+/// devuelve los toques como eventos: `("nav", 0, tag)` un botón, `("back", 0, "")` el de volver
+/// y `("search", 0, texto)` la búsqueda. En escritorio no existe: `Err`. Headless: traza y `Ok`.
+fn nav_bar_op(id: i64, op: &str, arg: &str) -> Result<(), String> {
+    let wire = match op {
+        "nav_bar" => nav_wire(&decode_nav(arg)?),
+        "nav_bar_hidden" => if arg == "1" { "1" } else { "0" }.to_string(),
+        _ => String::new(),
+    };
+    if windows().lock().unwrap().get(&id).is_none_or(|w| w.closed) {
+        return Err("ui: not an open window".to_string());
+    }
+    if headless() {
+        if ui_trace() {
+            eprintln!("[ui] {op} {id} {}", wire.replace('\u{1d}', " ||").replace('\u{1e}', " | ").replace('\u{1f}', ":"));
+        }
+        return Ok(());
+    }
+    #[cfg(any(target_os = "ios", target_os = "android", feature = "ui-shell"))]
+    if shell::active() {
+        if !shell::has_capability(shell::CAP_NAV_BAR) {
+            return Err("ui: this app shell has no native nav bar (regenerate it with `ray bundle --ios` / `--android`, raylang 1.27.120 or newer)".to_string());
+        }
+        return shell::request(op, &wire).map(|_| ());
+    }
+    Err("ui: a native nav bar is unsupported on this platform (iOS and Android only); show your own in the page".to_string())
 }
 
 pub fn popup_menu(id: i64, items: &[String]) -> Result<(), String> {
@@ -3895,6 +4031,28 @@ mod tab_bar_tests {
             super::popup_wire((12, 340), &items),
             "12\u{1f}340\u{1e}0\u{1f}i\u{1f}a\u{1f}Alpha\u{1f}sf:pencil\u{1f}1\u{1f}1\u{1e}0\u{1f}s\u{1f}\u{1f}-\u{1f}\u{1f}1\u{1f}0\u{1e}0\u{1f}m\u{1f}\u{1f}Move\u{1f}\u{1f}1\u{1f}0\u{1e}1\u{1f}i\u{1f}b\u{1f}Beta\u{1f}\u{1f}0\u{1f}0"
         );
+    }
+
+    /// #519: la barra de navegación — cabecera, botones de cada lado (un submenú es un botón
+    /// con menú) y lo que no puede ser un botón.
+    #[test]
+    fn the_nav_bar_decodes_its_sides_and_reaches_the_shell_in_sections() {
+        let arg = "Notes\n1\t1\t1\nSearch notes\n1\nedit\tEdit\t\t\t1\t0\t0\t0\t\nadd\tNew\t\tsf:plus\t1\t0\t0\t0\t\n\tMore\t\tsf:ellipsis\t1\t0\t0\t1\t\ndel\tDelete\t\t\t0\t0\t1\t0\t";
+        let spec = super::decode_nav(arg).unwrap();
+        assert_eq!((spec.title.as_str(), spec.large_title, spec.back, spec.search.as_deref()), ("Notes", true, true, Some("Search notes")));
+        assert_eq!((spec.leading.len(), spec.trailing.len(), spec.trailing[1].children.len()), (1, 2, 1));
+        assert_eq!(
+            super::nav_wire(&spec),
+            "Notes\u{1f}1\u{1f}1\u{1f}1\u{1f}Search notes\u{1d}\u{1e}0\u{1f}i\u{1f}edit\u{1f}Edit\u{1f}\u{1f}1\u{1f}0\u{1d}\u{1e}0\u{1f}i\u{1f}add\u{1f}New\u{1f}sf:plus\u{1f}1\u{1f}0\u{1e}0\u{1f}m\u{1f}\u{1f}More\u{1f}sf:ellipsis\u{1f}1\u{1f}0\u{1e}1\u{1f}i\u{1f}del\u{1f}Delete\u{1f}\u{1f}0\u{1f}0"
+        );
+        let plain = super::decode_nav("Title\n0\t0\t0\n\n0").unwrap();
+        assert_eq!((plain.search.clone(), plain.leading.len(), plain.trailing.len()), (None, 0, 0));
+        assert_eq!(super::nav_wire(&plain), "Title\u{1f}0\u{1f}0\u{1f}0\u{1f}\u{1d}\u{1d}");
+        assert!(super::decode_nav("T\n0\t0\t0\n\n0\n\t-\t\t\t1\t0\t0\t0\t").unwrap_err().contains("cannot be a separator"));
+        assert!(super::decode_nav("T\n0\t0\t0\n\n0\nrole:copy\t\t\t\t1\t0\t0\t0\t").unwrap_err().contains("role:*"));
+        assert!(super::decode_nav("T\n0\t0").unwrap_err().contains("malformed"));
+        let five: String = (0..5).map(|i| format!("\nb{i}\tB\t\t\t1\t0\t0\t0\t")).collect();
+        assert!(super::decode_nav(&format!("T\n0\t0\t0\n\n0{five}")).unwrap_err().contains("up to 4 buttons"));
     }
 
     /// #519: `ui.share` — los archivos van contados delante y el texto conserva sus saltos.
@@ -9991,6 +10149,12 @@ mod shell {
     /// ray-elements #519: bit 16 = el shell abre la hoja de compartir del sistema (`share`).
     #[cfg_attr(not(any(target_os = "ios", target_os = "android", feature = "ui-shell")), allow(dead_code))]
     pub const CAP_SHARE: i32 = 16;
+    /// ray-elements #519: bit 32 = el shell dibuja la barra de navegación nativa (`nav_bar`).
+    #[cfg_attr(not(any(target_os = "ios", target_os = "android", feature = "ui-shell")), allow(dead_code))]
+    pub const CAP_NAV_BAR: i32 = 32;
+    /// ray-elements #519: bit 64 = el shell aplica `set_appearance` a sus piezas nativas.
+    #[cfg_attr(not(any(target_os = "ios", target_os = "android", feature = "ui-shell")), allow(dead_code))]
+    pub const CAP_APPEARANCE: i32 = 64;
     static CAPS: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(0);
 
     #[unsafe(no_mangle)]

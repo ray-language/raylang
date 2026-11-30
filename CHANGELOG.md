@@ -34,6 +34,16 @@ Todas las versiones notables de raylang. El formato sigue el espíritu de
   último es el de cancelar: es el que iOS destaca y el que contestan el botón atrás de Android o
   un toque fuera. El estilo (`"warning"`, `"error"`) no cambia nada en móvil. Con el shell
   regenerado; uno anterior sigue devolviendo `Err`.
+- **`std/ui` — `nav_bar`: la barra de navegación del sistema en iOS y Android** (ray-elements
+  #519). `ui.nav_bar(h, bar)` muestra la barra real de la plataforma (`UINavigationBar`, la
+  `Toolbar` de Android) con título, título grande (iOS), botón de volver, hasta 4 botones —un
+  `ui.submenu` es un botón que abre su menú— y un campo de búsqueda. Los toques llegan como
+  eventos `"nav"`, `"back"` y `"search"`. `ui.hide_nav_bar` la oculta y `ui.remove_nav_bar` la
+  quita. En iOS lo que tapa se suma a `env(safe-area-inset-top)`.
+- **`ui.set_appearance` llega a las piezas nativas de iOS.** Las barras, los menús y las alertas
+  del sistema siguen el modo claro u oscuro del sistema; con una página de colores fijos, el
+  título de la barra podía salir negro sobre fondo oscuro. `ui.set_appearance(h, "dark")` lo
+  fija. No hacía nada en móvil.
 - **`std/ui` — `share`: la hoja de compartir del sistema en iOS y Android** (ray-elements #519).
   `ui.share(h, "Mira esta nota: https://…", [])` abre la hoja de compartir para enviar un texto
   o un enlace a otra app (Mensajes, Mail, AirDrop, «Copiar»…). Devuelve `Ok` al mostrarse; lo

@@ -5002,9 +5002,9 @@ hechos para iOS. Lo que queda, en el orden del hallazgo, con lo que cada uno com
 | **R8 en todos los shells de Android** | Hoy solo con `[android] material`. Sin Material ahorraría ~1 MB por app (1,36 MB medidos), pero hay que probarlo con std/notify, alarmas y MIDI | cambia el build de release de todas las apps |
 | Iconos | Hechos: `sf:<nombre>`, `ray://app/<ruta>` y ruta de archivo, con `\|` entre formas. Los mismos para el menú nativo en móvil. Los nombres de Material Symbols no: exigirían empaquetar la fuente | — |
 | Minimizar al hacer scroll (iOS 26) | `tabBarMinimizeBehavior`; el scroll de la página ya está enlazado a la barra | aditivo, una opción |
-| **Barra de navegación** | `UINavigationBar` / `TopAppBar`: título, botones y «atrás». Empuja el inset de ARRIBA: mismo camino que la barra de pestañas | aditivo |
+| Navegación dentro de las pestañas (iOS) | `ui.nav_bar` existe (DESIGN §500) como barra aparte. La composición nativa —un controlador de navegación dentro de cada pestaña— daría la búsqueda integrada en la barra inferior de iOS 26 y, en iPad, las pestañas dentro de la barra | reestructura el shell de iOS (las dos barras dejan de ser independientes) |
 | **Hojas inferiores** | `UISheetPresentationController` con otra página dentro: es una SEGUNDA webview en móvil, donde hoy hay una sola (`window == 0`) | toca el modelo de ventanas del shell; diseñar antes |
-| **Búsqueda** | `UISearchController`; el texto llega como evento | aditivo, depende de la barra de navegación |
+| Búsqueda: sugerencias, ámbitos, envío | Hoy solo el campo y el evento con el texto | aditivo |
 | Menú contextual: estilo destructivo y ancla en escritorio | `popup_menu_at` existe (DESIGN §497). Falta el rojo de «Eliminar» (un campo más en `MenuItem`) y que en escritorio se ancle al punto en vez de al puntero | aditivo; el campo obliga a quien construya `MenuItem` con un literal |
 | Compartir archivos en Android | `ui.share` existe (DESIGN §499) con texto y enlaces; los archivos necesitan un `FileProvider` en el manifiesto del shell. La hoja de acciones NO se hace: la cubren `popup_menu_at` y `confirm` | toca el manifiesto de todos los shells de Android |
 

@@ -489,6 +489,7 @@ The same `main` runs in all three places, but the system underneath does not beh
 | Notifications (`std/notify`) | the notification center (in a `.app`) or libnotify | `UNUserNotificationCenter`: permission, scheduled, actions, badge | channels, the Android 13+ permission, scheduled ones that survive a reboot (shell from 1.27.91 on) |
 | Alarms (`std/alarm`) | none (`"unsupported"`) | iOS 26+: AlarmKit, the system alert that breaks through silent mode and Focus (shell from 1.27.94 on); before iOS 26, `"unsupported"` | ring in a loop with the app closed: `setAlarmClock`, a foreground service and an alarm screen over the lock screen (shell from 1.27.93 on) |
 | `ui.tab_bar(h, tabs, selected)` | none (`Err`): the page shows its own bar | the system tab bar (`UITabBarController`, Liquid Glass on iOS 26) over the page; taps arrive as `"tab"` events; shell from 1.27.120 on | the Material 3 NavigationBar below the page, with `[android] material = true` (`Err` without it) |
+| `ui.nav_bar(h, bar)` | none (`Err`): the page shows its own bar | the system navigation bar (`UINavigationBar`): title, large title, back, buttons, buttons with a menu, search; events `"nav"`, `"back"`, `"search"`; shell from 1.27.120 on | the framework `Toolbar` above the page; no large title, every button on the right |
 | `ui.popup_menu_at(h, x, y, items)` | opens at the pointer, like `ui.popup_menu` | the system menu (`UIMenu`, iOS 17.4+; Liquid Glass on iOS 26) anchored to a point of the page; the choice arrives as a `"menu"` event | the framework `PopupMenu` anchored to that point; same event |
 | `ui.message` / `ui.alert` / `ui.confirm` | the native dialog of each desktop | the system alert (`UIAlertController`); the last button is the cancel one; shell from 1.27.120 on | the system `AlertDialog`; back or a tap outside answers the last button |
 | `ui.share(h, text, files)` | none (`Err`): offer "copy" with `ui.clipboard_write` | the system share sheet (`UIActivityViewController`), text, links and files; shell from 1.27.120 on | the system chooser (`ACTION_SEND`), text and links only for now |
@@ -580,5 +581,5 @@ And what is declared in `ray.toml`:
 The same Notes, now also on the **desktop**: macOS, Linux and Windows with native menus, dialogs
 and SQLite, in the [cross-platform app](cross-platform.en.md).
 
-<!-- sync: sha256:d7b147bc48c2 -->
-<!-- sync: sha256:d7b147bc48c2 -->
+<!-- sync: sha256:9c13621d545b -->
+<!-- sync: sha256:9c13621d545b -->

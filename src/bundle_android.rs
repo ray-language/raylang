@@ -289,7 +289,28 @@ public class MainActivity extends Activity {
     private android.widget.LinearLayout rayColumn;
     private android.widget.FrameLayout rayFrame;
     private android.view.View rayBottomBar;
+    private android.view.View rayTopBar;
     private android.view.View rayAnchor;
+
+    // #519: pone `bar` sobre el WebView (o la quita con null). No toca los insets: la barra de
+    // estado ya la reserva el marco.
+    void raySetTopBar(android.view.View bar) {
+        if (rayColumn == null || bar == rayTopBar) {
+            return;
+        }
+        if (rayTopBar != null) {
+            rayColumn.removeView(rayTopBar);
+        }
+        rayTopBar = bar;
+        if (bar != null) {
+            if (bar.getParent() instanceof android.view.ViewGroup) {
+                ((android.view.ViewGroup) bar.getParent()).removeView(bar);
+            }
+            rayColumn.addView(bar, 0, new android.widget.LinearLayout.LayoutParams(
+                android.widget.LinearLayout.LayoutParams.MATCH_PARENT,
+                android.widget.LinearLayout.LayoutParams.WRAP_CONTENT));
+        }
+    }
 
     // #519: una vista de 1 px en el punto (x, y) de la página (px de CSS = dp), para anclar un
     // menú del sistema. Los márgenes cuentan desde el relleno del marco, como el WebView.
@@ -481,6 +502,7 @@ public class MainActivity extends Activity {
         rayApplyTheme(getResources().getConfiguration()); // tras setContentView: ya hay decor view
         RayBridge.attach(web);
         rayCurrent = this;
+        RayNav.restore(); // #519: la barra de navegación que había
         /*RAY_TABS_RESTORE*/
         if (RayBridge.lastUrl != null) {
             web.loadUrl(RayBridge.lastUrl); // recreación: el programa sigue vivo, recargar
@@ -958,6 +980,10 @@ public final class RayBridge {
                 RayDialog.apply(Long.parseLong(id), arg);
                 return;
             }
+            if (op.startsWith("nav_bar")) { // #519: ui.nav_bar
+                RayNav.apply(Long.parseLong(id), op, arg);
+                return;
+            }
             if (op.equals("share")) { // #519: ui.share
                 RayShare.apply(Long.parseLong(id), arg);
                 return;
@@ -1114,7 +1140,7 @@ final class RayMenu {
         }
     }
 
-    private static void fill(Menu menu, String[] records, int[] index, int depth, int[] group,
+    static void fill(Menu menu, String[] records, int[] index, int depth, int[] group,
                              ArrayList<String> tags, MainActivity a, int tint) {
         while (index[0] < records.length) {
             String[] f = records[index[0]].split("\u001f", -1);
@@ -1247,6 +1273,159 @@ final class RayShare {
     }
 
     private RayShare() {}
+}
+"#;
+
+/// ray-elements #519: la barra de navegación del sistema (`ui.nav_bar`) — la `Toolbar` y el
+/// `SearchView` del framework, encima del WebView (en la columna de `MainActivity`). Los toques
+/// vuelven como eventos: ("nav", 0, tag), ("back", 0, "") y ("search", 0, texto). Android no
+/// tiene título grande ni botones a la izquierda: todos van a la derecha, los de `leading`
+/// primero. Siempre en el proyecto: no toca Material.
+const RAY_NAV_JAVA: &str = r#"package org.raylang.shell;
+
+import android.view.Menu;
+import android.view.MenuItem;
+import android.view.View;
+import android.widget.SearchView;
+import android.widget.Toolbar;
+import java.util.ArrayList;
+
+final class RayNav {
+    private static Toolbar bar;
+    private static boolean hidden;
+    private static String last;       // la última barra pedida (la Activity se recrea)
+    private static String lastSearch = "";
+    private static final ArrayList<String> tags = new ArrayList<>();
+
+    // Una petición `nav_bar` / `nav_bar_hidden` / `nav_bar_remove` de RayBridge.onRequest, en el
+    // main thread.
+    static void apply(long id, String op, String arg) {
+        try {
+            if ("nav_bar".equals(op)) {
+                last = arg;
+                show(arg);
+            } else if ("nav_bar_remove".equals(op)) {
+                last = null;
+                bar = null;
+                hidden = false; // una barra nueva nace a la vista
+                sync();
+            } else {
+                hidden = "1".equals(arg);
+                sync();
+            }
+            RayBridge.requestResult(id, "", null);
+        } catch (RuntimeException e) {
+            RayBridge.requestResult(id, null, "ui: nav_bar: " + e);
+        }
+    }
+
+    // La Activity renació: la barra que había.
+    static void restore() {
+        bar = null;
+        if (last != null) {
+            show(last);
+        }
+    }
+
+    private static void sync() {
+        MainActivity a = MainActivity.rayCurrent;
+        if (a != null) {
+            a.raySetTopBar(bar != null && !hidden ? bar : null);
+        }
+    }
+
+    // `spec`: tres secciones separadas por U+001D — la cabecera
+    // (`título·large·back·search(0/1)·texto de búsqueda`, U+001F) y los botones de cada lado
+    // (los items aplanados de RayMenu, cada uno tras U+001E).
+    private static void show(String spec) {
+        final MainActivity a = MainActivity.rayCurrent;
+        if (a == null) {
+            return; // sin Activity todavía: `restore` la aplica al crearse
+        }
+        String[] sections = spec.split("\u001d", -1);
+        String[] head = sections[0].split("\u001f", -1);
+        if (bar == null) {
+            bar = new Toolbar(a);
+            lastSearch = "";
+            bar.setOnMenuItemClickListener(new Toolbar.OnMenuItemClickListener() {
+                @Override
+                public boolean onMenuItemClick(MenuItem item) {
+                    int i = item.getItemId() - 1; // 0 = la cabecera de un submenú o la búsqueda
+                    if (i >= 0 && i < tags.size()) {
+                        RayBridge.pushEvent("nav", 0, tags.get(i));
+                    }
+                    return true;
+                }
+            });
+            bar.setNavigationOnClickListener(new View.OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    RayBridge.pushEvent("back", 0, "");
+                }
+            });
+        }
+        bar.setTitle(head.length > 0 ? head[0] : "");
+        if (head.length > 2 && "1".equals(head[2])) {
+            android.util.TypedValue tv = new android.util.TypedValue();
+            if (bar.getContext().getTheme().resolveAttribute(android.R.attr.homeAsUpIndicator, tv, true) && tv.resourceId != 0) {
+                bar.setNavigationIcon(tv.resourceId);
+            }
+            bar.setNavigationContentDescription("Back");
+        } else {
+            bar.setNavigationIcon(null);
+        }
+        android.util.TypedValue color = new android.util.TypedValue();
+        int tint = a.getTheme().resolveAttribute(android.R.attr.textColorPrimary, color, true) && color.resourceId != 0
+            ? a.getColor(color.resourceId) : 0xff808080;
+        Menu menu = bar.getMenu();
+        menu.clear();
+        tags.clear();
+        ArrayList<String> records = new ArrayList<>();
+        for (int s = 1; s < sections.length; s++) {
+            for (String r : sections[s].split("\u001e", -1)) {
+                if (!r.isEmpty()) {
+                    records.add(r);
+                }
+            }
+        }
+        RayMenu.fill(menu, records.toArray(new String[0]), new int[] {0}, 0, new int[] {0}, tags, a, tint);
+        for (int i = 0; i < menu.size(); i++) { // en la barra, no en el desbordamiento
+            MenuItem item = menu.getItem(i);
+            item.setShowAsAction(item.getIcon() != null ? MenuItem.SHOW_AS_ACTION_ALWAYS
+                : MenuItem.SHOW_AS_ACTION_ALWAYS | MenuItem.SHOW_AS_ACTION_WITH_TEXT);
+        }
+        if (head.length > 3 && "1".equals(head[3])) {
+            SearchView search = new SearchView(bar.getContext());
+            search.setQueryHint(head.length > 4 ? head[4] : "");
+            search.setOnQueryTextListener(new SearchView.OnQueryTextListener() {
+                @Override
+                public boolean onQueryTextChange(String text) {
+                    if (!text.equals(lastSearch)) { // solo un texto distinto del último
+                        lastSearch = text;
+                        RayBridge.pushEvent("search", 0, text);
+                    }
+                    return true;
+                }
+
+                @Override
+                public boolean onQueryTextSubmit(String text) {
+                    return true;
+                }
+            });
+            MenuItem item = menu.add(Menu.NONE, Menu.NONE, Menu.NONE, "Search");
+            item.setIcon(android.R.drawable.ic_menu_search);
+            if (android.os.Build.VERSION.SDK_INT >= 26) { // la lupa del framework es gris y con relieve
+                item.setIconTintList(android.content.res.ColorStateList.valueOf(tint));
+            }
+            item.setActionView(search);
+            item.setShowAsAction(MenuItem.SHOW_AS_ACTION_ALWAYS | MenuItem.SHOW_AS_ACTION_COLLAPSE_ACTION_VIEW);
+        } else {
+            lastSearch = "";
+        }
+        sync();
+    }
+
+    private RayNav() {}
 }
 "#;
 
@@ -3273,9 +3452,9 @@ pub fn write_project(
     }
     // Con Material el shell declara la capacidad 2 (barra de pestañas) y atiende sus peticiones.
     let (tabs_caps, tabs_request, tabs_restore) = if material {
-        ("capabilities(31); // ray://app (1) + barra de pestañas (2) + menú contextual (4) + diálogos (8) + compartir (16)", "if (op.startsWith(\"tab_bar\")) { RayTabs.apply(Long.parseLong(id), op, arg); return; } // #519", "RayTabs.restore(); // #519: la barra que había")
+        ("capabilities(63); // ray://app (1) + pestañas (2) + menú contextual (4) + diálogos (8) + compartir (16) + navegación (32)", "if (op.startsWith(\"tab_bar\")) { RayTabs.apply(Long.parseLong(id), op, arg); return; } // #519", "RayTabs.restore(); // #519: la barra que había")
     } else {
-        ("capabilities(29); // ray://app (1) + menú contextual (4) + diálogos de mensaje (8) + compartir (16)", "", "")
+        ("capabilities(61); // ray://app (1) + menú contextual (4) + diálogos (8) + compartir (16) + navegación (32)", "", "")
     };
     write("app/src/main/AndroidManifest.xml", &android_manifest(icon, background_audio, url_scheme, exact_alarms, alarm, record_audio))?;
     write("app/src/main/res/xml/network_security_config.xml", NETWORK_SECURITY_XML)?;
@@ -3320,6 +3499,7 @@ pub fn write_project(
     write("app/src/main/java/org/raylang/shell/RayMenu.java", RAY_MENU_JAVA)?;
     write("app/src/main/java/org/raylang/shell/RayDialog.java", RAY_DIALOG_JAVA)?;
     write("app/src/main/java/org/raylang/shell/RayShare.java", RAY_SHARE_JAVA)?;
+    write("app/src/main/java/org/raylang/shell/RayNav.java", RAY_NAV_JAVA)?;
     // M442 (IDEAS §121): std/notify — siempre (MainActivity y RayBridge las referencian); la
     // constante decide las alarmas exactas.
     let exact = if exact_alarms { "true" } else { "false" };
@@ -3505,7 +3685,7 @@ mod tests {
             assert!(tabs.contains(needle), "{needle}");
         }
         let bridge = read(&format!("{java}/RayBridge.java"));
-        assert!(bridge.contains("capabilities(31);") && bridge.contains("if (op.startsWith(\"tab_bar\")) { RayTabs.apply(Long.parseLong(id), op, arg); return; }"), "{bridge}");
+        assert!(bridge.contains("capabilities(63);") && bridge.contains("if (op.startsWith(\"tab_bar\")) { RayTabs.apply(Long.parseLong(id), op, arg); return; }"), "{bridge}");
         let main = read(&format!("{java}/MainActivity.java"));
         assert!(main.find("rayCurrent = this;").unwrap() < main.find("RayTabs.restore();").unwrap(), "la barra renace con la Activity ya publicada");
         // Sin el opt-in, sobre el MISMO directorio.
@@ -3514,7 +3694,13 @@ mod tests {
         let gradle = read("app/build.gradle");
         assert!(!gradle.contains("material") && !gradle.contains("minifyEnabled"), "{gradle}");
         let (bridge, main) = (read(&format!("{java}/RayBridge.java")), read(&format!("{java}/MainActivity.java")));
-        assert!(bridge.contains("capabilities(29);") && !bridge.contains("RayTabs") && !main.contains("RayTabs"));
+        assert!(bridge.contains("capabilities(61);") && !bridge.contains("RayTabs") && !main.contains("RayTabs"));
+        // La barra de navegación (`ui.nav_bar`): Toolbar del framework, en el shell base.
+        let nav = read(&format!("{java}/RayNav.java"));
+        assert!(bridge.contains("if (op.startsWith(\"nav_bar\")) {") && main.contains("void raySetTopBar(android.view.View bar)") && main.contains("RayNav.restore();"));
+        for needle in ["RayBridge.pushEvent(\"nav\", 0, tags.get(i));", "RayBridge.pushEvent(\"back\", 0, \"\");", "RayBridge.pushEvent(\"search\", 0, text);", "a.raySetTopBar(bar != null && !hidden ? bar : null);"] {
+            assert!(nav.contains(needle) && !nav.contains("material"), "{needle}");
+        }
         // Compartir (`ui.share`): el selector de ACTION_SEND, en el shell base.
         assert!(bridge.contains("if (op.equals(\"share\")) {") && read(&format!("{java}/RayShare.java")).contains("a.startActivity(Intent.createChooser(send, null));"));
         // Los diálogos de mensaje (ray-remote #507): AlertDialog del framework, en el shell base.

@@ -361,13 +361,17 @@ static void ray_eval(const char *js) {
 // ── ray-elements #519: la barra de pestañas del SISTEMA sobre la página ────────────────────────
 // Un UITabBarController de verdad (su aspecto, su accesibilidad y lo que cada iOS haga de él),
 // superpuesto al webview: sus pantallas están vacías y son transparentes, la página sigue debajo
-// a pantalla completa y solo la barra recibe toques. Lo que la barra tapa se suma a la zona
-// segura de la pantalla de la página (`rayContent`), que es lo que WebKit publica como
-// `env(safe-area-inset-bottom)`. El programa la pide con `ui.tab_bar` (petición `tab_bar`:
+// a pantalla completa y solo la barra recibe toques. Lo que la barra tapa (abajo en el iPhone,
+// arriba en el iPad) se suma a la zona segura de la pantalla de la página (`rayContent`), que es
+// lo que WebKit publica como `env(safe-area-inset-*)`. El programa la pide con `ui.tab_bar` (petición `tab_bar`:
 // registros separados por U+001E, campos por U+001F, el tag seleccionado primero) y la elección
 // del usuario vuelve como evento ("tab", 0, tag).
 @interface RayTabHost : UIView
-@property (weak, nonatomic) UIView *bar; // lo único que recibe toques
+@end
+
+// Una pantalla vacía de la barra: avisa cuando UIKit le cambia la zona segura (giro, barra que
+// cambia de sitio o de tamaño).
+@interface RayTabPage : UIViewController
 @end
 
 @interface RayTabs : NSObject <UITabBarControllerDelegate>
@@ -381,29 +385,38 @@ static NSArray<NSString *> *rayTabTags;
 static NSString *rayLastTabs;               // la última barra pedida (reconexión de escena)
 static BOOL rayTabsHidden;
 
-// Lo que la barra tapa por encima de la zona segura de la pantalla → zona segura de la página.
+// Lo que la barra tapa → zona segura de la página. La medida es la que UIKit da a las pantallas
+// de la barra: su zona segura menos la de la pantalla raíz, esté la barra abajo o arriba.
 static void rayUpdateTabInsets(void) {
     if (rayContent == nil) { return; }
-    CGFloat extra = 0;
-    if (rayTabController != nil && !rayTabsHidden) {
-        UIView *root = rayTabHost.superview;
-        UITabBar *bar = rayTabController.tabBar;
-        CGRect frame = [bar convertRect:bar.bounds toView:root];
-        extra = MAX(0, CGRectGetHeight(root.bounds) - CGRectGetMinY(frame) - root.safeAreaInsets.bottom);
+    UIEdgeInsets extra = UIEdgeInsetsZero;
+    UIViewController *page = rayTabController.selectedViewController;
+    if (page != nil && !rayTabsHidden) {
+        UIEdgeInsets inner = page.view.safeAreaInsets;
+        UIEdgeInsets outer = rayTabHost.superview.safeAreaInsets;
+        extra = UIEdgeInsetsMake(MAX(0, inner.top - outer.top), 0, MAX(0, inner.bottom - outer.bottom), 0);
     }
-    if (fabs(rayContent.additionalSafeAreaInsets.bottom - extra) > 0.5) {
-        rayContent.additionalSafeAreaInsets = UIEdgeInsetsMake(0, 0, extra, 0);
+    UIEdgeInsets now = rayContent.additionalSafeAreaInsets;
+    if (fabs(now.top - extra.top) > 0.5 || fabs(now.bottom - extra.bottom) > 0.5) {
+        rayContent.additionalSafeAreaInsets = extra;
     }
 }
 
 @implementation RayTabHost
+// Los toques son de la página salvo los que caen en la barra: lo que no sea barra es una de las
+// vistas que envuelven a la pantalla vacía (la del controlador, la de transición…).
 - (UIView *)hitTest:(CGPoint)point withEvent:(UIEvent *)event {
     UIView *hit = [super hitTest:point withEvent:event];
-    return (hit != nil && self.bar != nil && [hit isDescendantOfView:self.bar]) ? hit : nil;
+    UIView *page = rayTabController.selectedViewController.view;
+    if (hit == nil || hit == self || page == nil || [page isDescendantOfView:hit]) { return nil; }
+    return hit;
 }
-- (void)layoutSubviews {
-    [super layoutSubviews];
-    dispatch_async(dispatch_get_main_queue(), ^{ rayUpdateTabInsets(); }); // tras el giro
+@end
+
+@implementation RayTabPage
+- (void)viewSafeAreaInsetsDidChange {
+    [super viewSafeAreaInsetsDidChange];
+    rayUpdateTabInsets();
 }
 @end
 
@@ -438,6 +451,7 @@ static void rayRemoveTabBar(void) {
     rayTabHost = nil;
     rayTabsDelegate = nil;
     rayTabTags = nil;
+    rayTabsHidden = NO; // una barra nueva nace a la vista
     rayUpdateTabInsets();
 }
 
@@ -467,12 +481,11 @@ static void rayApplyTabBar(NSString *spec) {
         [rayTabHost addSubview:rayTabController.view];
         [root.view addSubview:rayTabHost];
         [rayTabController didMoveToParentViewController:root];
-        rayTabHost.bar = rayTabController.tabBar;
     }
     if (rayTabController.viewControllers.count != count) { // mismas pantallas mientras se pueda: sin parpadeo
         NSMutableArray<UIViewController *> *pages = [NSMutableArray new];
         for (NSUInteger i = 0; i < count; i++) {
-            UIViewController *page = [UIViewController new];
+            UIViewController *page = [RayTabPage new];
             page.view.backgroundColor = UIColor.clearColor;
             page.view.userInteractionEnabled = NO;
             // El scroll de verdad es el de la página: UIKit lo observa para decidir el fondo de
@@ -1694,7 +1707,8 @@ mod tests {
             "[rayContent.view addSubview:rayWebView];",
             "if (rayLastTabs != nil) { rayApplyTabBar(rayLastTabs); }",
             "ray_ui_push_event(\"tab\", 0, rayTabTags[i].UTF8String);",
-            "rayContent.additionalSafeAreaInsets = UIEdgeInsetsMake(0, 0, extra, 0);",
+            "rayContent.additionalSafeAreaInsets = extra;",
+            "if (hit == nil || hit == self || page == nil || [page isDescendantOfView:hit]) { return nil; }",
             "[page setContentScrollView:rayWebView.scrollView forEdge:NSDirectionalRectEdgeBottom];",
         ] {
             assert!(SCENE_DELEGATE_M.contains(needle), "{needle}");

@@ -11,8 +11,9 @@ Todas las versiones notables de raylang. El formato sigue el espíritu de
   muestra sobre la página la barra real de la plataforma, un `UITabBarController` con su
   aspecto (Liquid Glass en iOS 26), su accesibilidad y lo que cada iOS haga de ella. La página
   sigue siendo la fuente de verdad: al tocar una pestaña llega un evento `"tab"` con su `tag`.
-  Lo que la barra tapa se suma a `env(safe-area-inset-bottom)`, así que una página que ya
-  reserva esa zona no cambia. Hasta 5 pestañas, con `badge` y `enabled`; llamarla otra vez la
+  Lo que la barra tapa se suma a la zona segura que lee la página (`env(safe-area-inset-bottom)`
+  en el iPhone; `env(safe-area-inset-top)` en el iPad, donde el sistema la pone arriba), así
+  que una página que ya reserva esas zonas no cambia. Hasta 5 pestañas, con `badge` y `enabled`; llamarla otra vez la
   actualiza y con `[]` la quita. Solo iOS, con el shell regenerado (`ray bundle --ios`); en
   Android, en escritorio y con un shell anterior devuelve `Err` y la página muestra la suya.
 

@@ -22895,14 +22895,20 @@ mecanismo común y cinco componentes; el primero, la barra de pestañas, lo ejer
 
 **La barra.** Un `UITabBarController` real, hijo del controlador raíz y superpuesto al webview:
 sus pantallas están vacías y son transparentes, y su vista va dentro de un `RayTabHost` cuyo
-`hitTest` solo deja pasar los toques que caen en la barra. Así la página conserva la pantalla
+`hitTest` devuelve los toques a la página salvo los que caen en la barra (lo que no es barra es
+una de las vistas que envuelven a la pantalla vacía). La primera versión preguntaba «¿es
+descendiente de `tabBar`?» y falló en el iPad: desde iPadOS 18 la barra es otra vista, flotante
+y arriba. Así la página conserva la pantalla
 entera y se ve a través del material (en iOS 26, el Liquid Glass de verdad). Se descartó un
 `UITabBar` suelto: no trae el comportamiento del controlador ni lo que cada iOS le añada.
 
 - **Los insets.** El webview pasó a vivir en una pantalla hija (`rayContent`); lo que la barra
   tapa se pone en su `additionalSafeAreaInsets`, y WebKit lo publica como
-  `env(safe-area-inset-bottom)`. Ponerlo en el controlador raíz habría empujado también la barra.
-  Medido: 83 px con barra (49 + 34 del indicador), 34 sin ella u oculta.
+  `env(safe-area-inset-*)`. Ponerlo en el controlador raíz habría empujado también la barra.
+  La medida no sale del marco de `tabBar` sino de la zona segura que UIKit da a las pantallas de
+  la barra, menos la de la raíz: vale abajo (iPhone) y arriba (iPad), y cada pantalla avisa en
+  `viewSafeAreaInsetsDidChange`. Medido: iPhone, 83 px abajo con barra (49 + 34 del indicador) y
+  34 sin ella u oculta; iPad, 64 px más arriba.
 - **El fondo.** Cada pantalla vacía declara el scroll de la página como su `contentScrollView`:
   UIKit decide con él cuándo la barra es transparente y cuándo lleva material. Sin eso, en
   iOS 15–18 la barra salía transparente sobre el contenido y no se leía.
@@ -22918,9 +22924,11 @@ la oculta sin perderla. Una sola función idempotente en vez de las tres del hal
 la barra, y el shell reutiliza las pantallas si el número de pestañas no cambia. Hasta 5: con
 más, UIKit las agrupa tras una «More» que abre una pantalla suya, que aquí estaría vacía.
 
-**Verificado** en simulador, iOS 17.5 y 26.5: aspecto, selección desde el programa, evento al
-elegir y al repetir, toques fuera de la barra hacia la página, insets al mostrar, ocultar y
-quitar. Los toques se comprobaron con `hitTest` y enviando la acción del botón; no con un dedo.
+**Verificado** en simulador, iPhone con iOS 17.5 y 26.5 e iPad con iPadOS 26.5: aspecto,
+selección desde el programa, toques fuera de la barra hacia la página (una rejilla de `hitTest`
+sobre toda la pantalla), insets al mostrar, ocultar y quitar. El evento al elegir y al repetir
+se comprobó en los dos iPhone enviando la acción del botón, no con un dedo; en el iPad la barra
+es una colección sin botones y solo se comprobó que los toques le llegan.
 
 **Lo que queda** (IDEAS §135): Android (la barra de Material 3 no está en el framework: exige
 la librería Material Components en el shell), el icono como bytes montados, la minimización al

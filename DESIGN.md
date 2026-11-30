@@ -23140,3 +23140,27 @@ Android 15, emulador, build de release, con toques y teclado reales: `back`, `na
 `nav [add]`, `nav [sort]` desde el botón con menú, y `search` letra a letra. En iOS no se abrió
 el menú del botón ni se comprobó cómo se encoge el título grande al hacer scroll.
 
+## 501. Revisión de los controles nativos antes de la 1.27.120 (nov 2026)
+
+Cuatro tandas de revisión sobre el arco §494–§500 dejaron tres reglas que valen para la
+próxima pieza nativa del shell:
+
+- **Una petición que espera al usuario no puede quedarse sin respuesta.** `ui.message` espera
+  sin plazo, y lo que presenta puede desaparecer sin que nadie pulse un botón: la escena se
+  desconecta, la Activity se recrea, el controlador que tenía debajo se cierra y se lo lleva.
+  Cada camino contesta con el botón de cancelar (iOS: `rayAnswerOpenMessages` y la vigilancia
+  de `rayWatchMessage`; Android: `RayDialog.activityGone`). Y presentar durante una transición
+  no funciona en UIKit —la descarta sin avisar—, así que alertas, hoja de compartir, menús y
+  selector de archivos esperan a que acabe (`rayWhenSettled`): el caso corriente es elegir
+  «Borrar» en un menú nativo y pedir confirmación en el acto.
+- **Lo que el shell rehace, lo rehace con el estado del usuario.** Las barras renacen con la
+  escena, con la Activity y —en Android, donde la Activity no se recrea— con el cambio entre
+  modo claro y oscuro. Renacen con la pestaña que el usuario tocó, no con la que pidió el
+  programa, y una búsqueda que se pierde avisa con un `"search"` vacío.
+- **`0` es la ventana del shell.** Sus eventos no conocen el handle del programa; toda
+  operación que se llame al atender uno la acepta (`ui::accepts_shell_window`, una lista para
+  los dos motores).
+
+Quedó sin hacer, a propósito: fundir `tab_bar_op`, `nav_bar_op` y `share_op` en un esqueleto
+común, y sacar el punto de `popup_menu_at` de la lista de items. Son limpiezas, no defectos.
+Los textos de accesibilidad de la barra («Back», «Search») salen del sistema, en su idioma.

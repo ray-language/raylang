@@ -22874,3 +22874,54 @@ que el evento solo existe con una ventana abierta alguna vez.
 **Lo que no se hizo.** El ajuste «Transparente/Tintado» del Liquid Glass (iOS/macOS 26.1) no tiene
 API pública para leerlo; queda fuera. Tampoco se inyecta nada en la página: la app decide cómo
 contárselo (un atributo, una clase), que es lo que elements necesita para elegir.
+
+## 495. Controles nativos sobre la WebView: la barra de pestañas de iOS (ray-elements #519, nov 2026)
+
+**El hallazgo.** elements imita en HTML el «cromo» del sistema (`ray-bottom-nav` copia la barra
+de pestañas de iOS 26, Liquid Glass incluido), y cada versión del sistema deja la imitación
+atrás. Pide lo que ya pasa con menús y diálogos: que el sistema dibuje el control sobre la
+WebView y devuelva la elección como evento, con la página como fuente de verdad. Propone un
+mecanismo común y cinco componentes; el primero, la barra de pestañas, lo ejercita casi entero.
+
+**El mecanismo, que ya existía.** El canal de peticiones con respuesta al shell (M442,
+`ray_ui_set_request_handler` / `ray_ui_request_result`) y `ray_ui_push_event`. Lo nuevo:
+
+- El shell de iOS registra SIEMPRE su atendedor (antes solo con `std/alarm`, que ahora es una
+  rama más) y declara la capacidad 2 (`CAP_TAB_BAR`): un shell anterior da un `Err` que dice
+  cómo regenerarlo, sin esperar una respuesta que no llegará.
+- La barra viaja como texto por `__ui_window(h, "tab_bar", …)`, sin builtin nuevo. El runtime
+  la valida (`decode_tabs`) y se la pasa al shell con separadores U+001E/U+001F, para que el
+  ObjC la parta sin deshacer escapes.
+
+**La barra.** Un `UITabBarController` real, hijo del controlador raíz y superpuesto al webview:
+sus pantallas están vacías y son transparentes, y su vista va dentro de un `RayTabHost` cuyo
+`hitTest` solo deja pasar los toques que caen en la barra. Así la página conserva la pantalla
+entera y se ve a través del material (en iOS 26, el Liquid Glass de verdad). Se descartó un
+`UITabBar` suelto: no trae el comportamiento del controlador ni lo que cada iOS le añada.
+
+- **Los insets.** El webview pasó a vivir en una pantalla hija (`rayContent`); lo que la barra
+  tapa se pone en su `additionalSafeAreaInsets`, y WebKit lo publica como
+  `env(safe-area-inset-bottom)`. Ponerlo en el controlador raíz habría empujado también la barra.
+  Medido: 83 px con barra (49 + 34 del indicador), 34 sin ella u oculta.
+- **El fondo.** Cada pantalla vacía declara el scroll de la página como su `contentScrollView`:
+  UIKit decide con él cuándo la barra es transparente y cuándo lleva material. Sin eso, en
+  iOS 15–18 la barra salía transparente sobre el contenido y no se leía.
+- **Los eventos.** `tabBarController:didSelectViewController:` solo se llama con toques del
+  usuario, también sobre la pestaña ya elegida: `("tab", 0, tag)`. Mover la selección desde el
+  programa (otra llamada a `tab_bar`) no emite nada.
+- **La escena.** Si iOS desconecta y reconecta la escena, la barra renace con la última
+  petición (`rayLastTabs`), como la URL.
+
+**La API.** `ui.tab_bar(h, items, selected)` crea, actualiza y (con `[]`) quita; `ui.hide_tab_bar`
+la oculta sin perderla. Una sola función idempotente en vez de las tres del hallazgo
+(`tab_bar`/`set_tab_bar`/`hide_tab_bar`): cambiar un badge o la selección es volver a declarar
+la barra, y el shell reutiliza las pantallas si el número de pestañas no cambia. Hasta 5: con
+más, UIKit las agrupa tras una «More» que abre una pantalla suya, que aquí estaría vacía.
+
+**Verificado** en simulador, iOS 17.5 y 26.5: aspecto, selección desde el programa, evento al
+elegir y al repetir, toques fuera de la barra hacia la página, insets al mostrar, ocultar y
+quitar. Los toques se comprobaron con `hitTest` y enviando la acción del botón; no con un dedo.
+
+**Lo que queda** (IDEAS §135): Android (la barra de Material 3 no está en el framework: exige
+la librería Material Components en el shell), el icono como bytes montados, la minimización al
+hacer scroll de iOS 26, y los otros cuatro componentes del hallazgo.

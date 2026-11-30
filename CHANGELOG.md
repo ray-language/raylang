@@ -6,6 +6,16 @@ Todas las versiones notables de raylang. El formato sigue el espíritu de
 
 ## Sin publicar
 
+- **`std/ui` — `tab_bar` y `hide_tab_bar`: la barra de pestañas del sistema en iOS**
+  (ray-elements #519). `ui.tab_bar(h, [ui.tab("home", "Home", "sf:house.fill"), …], "home")`
+  muestra sobre la página la barra real de la plataforma, un `UITabBarController` con su
+  aspecto (Liquid Glass en iOS 26), su accesibilidad y lo que cada iOS haga de ella. La página
+  sigue siendo la fuente de verdad: al tocar una pestaña llega un evento `"tab"` con su `tag`.
+  Lo que la barra tapa se suma a `env(safe-area-inset-bottom)`, así que una página que ya
+  reserva esa zona no cambia. Hasta 5 pestañas, con `badge` y `enabled`; llamarla otra vez la
+  actualiza y con `[]` la quita. Solo iOS, con el shell regenerado (`ray bundle --ios`); en
+  Android, en escritorio y con un shell anterior devuelve `Err` y la página muestra la suya.
+
 - **`std/ui` — `reduce_transparency()`** (ray-elements #518). Dice si el usuario pidió menos
   transparencia al sistema: «Reducir transparencia» en macOS e iOS, «Efectos de transparencia»
   apagados en Windows; `false` en Linux y Android. La página no puede saberlo sola dentro del

@@ -298,10 +298,13 @@ static RayPickDelegate *rayPickDelegate = nil;
 }
 @end
 
+static void rayWhenSettled(int attempt, void (^block)(void));
+
 static void ray_pick(long long id, const char *kind, const char *title, int multiple,
                      const char *exts) {
     NSString *e = [NSString stringWithUTF8String:exts ? exts : ""]; // copiar ANTES de despachar
-    dispatch_async(dispatch_get_main_queue(), ^{
+    // Tras elegir «Importar…» en un menú nativo, el menú aún se está cerrando: se espera.
+    dispatch_async(dispatch_get_main_queue(), ^{ rayWhenSettled(0, ^{
       if (rayPickDelegate != nil) {
           ray_ui_pick_result(id, "", "ui: a file picker is already open");
           return;
@@ -325,8 +328,13 @@ static void ray_pick(long long id, const char *kind, const char *title, int mult
       d.pickId = id;
       rayPickDelegate = d;
       picker.delegate = d;
+      while (root.presentedViewController != nil) { root = root.presentedViewController; }
       [root presentViewController:picker animated:YES completion:nil];
-    });
+      if (picker.presentingViewController == nil) { // UIKit no lo aceptó: el delegado no avisará
+          rayPickDelegate = nil;
+          ray_ui_pick_result(id, "", "ui: the system could not show the file picker");
+      }
+    }); });
 }
 
 // M447 (pepa #334): `#rrggbb` → UIColor (nil si no es un color).
@@ -446,6 +454,10 @@ static void rayUpdateTabInsets(void) {
     didSelectViewController:(UIViewController *)viewController {
     NSUInteger i = [controller.viewControllers indexOfObject:viewController];
     if (i != NSNotFound && i < rayTabTags.count) {
+        NSRange rest = [rayLastTabs rangeOfString:@"\x1e"]; // el tag elegido va primero
+        if (rest.location != NSNotFound) {
+            rayLastTabs = [rayTabTags[i] stringByAppendingString:[rayLastTabs substringFromIndex:rest.location]];
+        }
         ray_ui_push_event("tab", 0, rayTabTags[i].UTF8String);
     }
 }
@@ -481,24 +493,25 @@ static NSData *rayMountedBytes(NSString *url) {
 static UIImage *rayNativeIcon(NSString *icon, NSString *what) {
     // Las imágenes ya leídas y escaladas: cada `nav_bar` y cada menú las pide todas otra vez,
     // en el hilo principal.
-    static NSCache<NSString *, UIImage *> *cache;
+    // Vale mientras los bytes sean los mismos: un recurso montado puede cambiar.
+    static NSCache<NSString *, NSArray *> *cache; // forma → [bytes, imagen]
     if (cache == nil) { cache = [NSCache new]; }
     for (NSString *form in [icon componentsSeparatedByString:@"|"]) {
         if (form.length == 0) { continue; }
-        UIImage *cached = [cache objectForKey:form];
-        if (cached != nil) { return cached; }
         if ([form hasPrefix:@"sf:"]) {
             UIImage *symbol = [UIImage systemImageNamed:[form substringFromIndex:3]];
             if (symbol != nil) { return symbol; }
             continue;
         }
         NSData *data = [form hasPrefix:@"ray://"] ? rayMountedBytes(form) : [NSData dataWithContentsOfFile:form];
+        NSArray *cached = [cache objectForKey:form];
+        if (cached != nil && data != nil && [(NSData *)cached[0] isEqualToData:data]) { return cached[1]; }
         UIImage *raw = data != nil ? [UIImage imageWithData:data] : nil;
         if (raw == nil || raw.size.height <= 0) { continue; }
         CGFloat scale = raw.size.height * raw.scale / rayTabIconHeight;
         UIImage *image = [[UIImage imageWithCGImage:raw.CGImage scale:scale orientation:raw.imageOrientation]
             imageWithRenderingMode:UIImageRenderingModeAlwaysTemplate];
-        [cache setObject:image forKey:form];
+        [cache setObject:@[data, image] forKey:form];
         return image;
     }
     if (icon.length > 0) { // pedía icono y ninguna forma sirve aquí: que no pase en silencio
@@ -951,6 +964,7 @@ static NSString *rayShare(NSString *spec) {
     sheet.popoverPresentationController.sourceRect =
         CGRectMake(CGRectGetMidX(rayWebView.bounds), CGRectGetMaxY(rayWebView.bounds) - 1, 1, 1);
     [top presentViewController:sheet animated:YES completion:nil];
+    if (sheet.presentingViewController == nil) { return @"ui: the system could not show the share sheet"; }
     return nil;
 }
 
@@ -1106,6 +1120,10 @@ static void ray_request(long long id, const char *op, const char *arg) {
 
 - (void)sceneDidDisconnect:(UIScene *)scene {
     rayAnswerOpenMessages(); // las alertas mueren con la escena: que el programa no las espere
+    if (rayNavTarget.lastSearch.length > 0) { // el campo renace vacío: que la página lo sepa
+        rayNavTarget.lastSearch = @"";
+        ray_ui_push_event("search", 0, "");
+    }
     rayWebView = nil; // la vista muere con la escena; el programa sigue
     rayContent = nil;
     rayNavController = nil; // las barras renacen con la escena (rayLastNav, rayLastTabs)
@@ -2194,6 +2212,8 @@ mod tests {
             "if (@available(iOS 16.0, *)) { // en iOS 15 ya va bajo el título",
             "rayAnswerOpenMessages(); // las alertas mueren con la escena: que el programa no las espere",
             "rayWhenSettled(0, ^{ rayMessage(id, a); });",
+            "dispatch_async(dispatch_get_main_queue(), ^{ rayWhenSettled(0, ^{\n      if (rayPickDelegate != nil) {",
+            "rayLastTabs = [rayTabTags[i] stringByAppendingString:[rayLastTabs substringFromIndex:rest.location]];",
             "rayMenuAnchor = [RayMenuAnchor buttonWithType:UIButtonTypeCustom];",
             // La hoja de compartir (`ui.share`); en el iPad es un popover y necesita su ancla.
             "if ([o isEqualToString:@\"share\"]) {",

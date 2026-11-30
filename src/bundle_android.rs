@@ -1041,23 +1041,28 @@ import android.graphics.drawable.Drawable;
 import java.io.ByteArrayOutputStream;
 
 final class RayIcons {
-    // Los iconos ya decodificados y escalados, por `spec`: cada `tab_bar` / `nav_bar` (cambiar
-    // un badge, un título) los pide todos otra vez, en el main thread.
-    private static final java.util.HashMap<String, Bitmap> cache = new java.util.HashMap<>();
+    // Los iconos ya decodificados y escalados, por forma: cada `tab_bar` / `nav_bar` (cambiar
+    // un badge, un título) los pide todos otra vez, en el main thread. Valen mientras los bytes
+    // sean los mismos: un recurso montado puede cambiar.
+    private static final java.util.HashMap<String, Object[]> cache = new java.util.HashMap<>();
 
     // `spec` lista formas separadas por `|` y gana la primera que Android entiende:
     // `ray://app/<ruta>` (un recurso montado) o la ruta de un archivo; `sf:` es de Apple y se
     // salta. Si pedía icono y ninguna sirve, queda dicho en el log (`adb logcat -s ray`).
     static Drawable load(Context c, String spec, String what) {
-        Bitmap cached = cache.get(spec);
-        if (cached != null) {
-            return new BitmapDrawable(c.getResources(), cached);
-        }
         for (String form : spec.split("\\|", -1)) {
             if (form.isEmpty() || form.startsWith("sf:")) {
                 continue;
             }
-            Bitmap bmp = form.startsWith("ray://") ? mounted(form) : BitmapFactory.decodeFile(form);
+            byte[] data = form.startsWith("ray://") ? mounted(form) : file(form);
+            if (data == null) {
+                continue;
+            }
+            Object[] cached = cache.get(form);
+            if (cached != null && java.util.Arrays.equals((byte[]) cached[0], data)) {
+                return new BitmapDrawable(c.getResources(), (Bitmap) cached[1]);
+            }
+            Bitmap bmp = BitmapFactory.decodeByteArray(data, 0, data.length);
             if (bmp != null && bmp.getHeight() > 0) {
                 // Al tamaño de icono del sistema (24 dp de alto), tenga los píxeles que tenga:
                 // un menú dibuja el bitmap a su tamaño propio.
@@ -1067,7 +1072,7 @@ final class RayIcons {
                 if (cache.size() >= 64) {
                     cache.clear();
                 }
-                cache.put(spec, scaled);
+                cache.put(form, new Object[] {data, scaled});
                 return new BitmapDrawable(c.getResources(), scaled);
             }
         }
@@ -1079,7 +1084,7 @@ final class RayIcons {
     }
 
     // Los bytes de `ray://app/…`, del mismo resolvedor que sirve la página.
-    private static Bitmap mounted(String url) {
+    private static byte[] mounted(String url) {
         long h = RayBridge.schemeOpen(url, "GET", null, null);
         if (h == 0) {
             return null;
@@ -1092,10 +1097,23 @@ final class RayIcons {
             for (byte[] chunk; (chunk = RayBridge.schemeRead(h)) != null && chunk.length > 0;) {
                 out.write(chunk, 0, chunk.length);
             }
-            byte[] data = out.toByteArray();
-            return BitmapFactory.decodeByteArray(data, 0, data.length);
+            return out.toByteArray();
         } finally {
             RayBridge.schemeClose(h);
+        }
+    }
+
+    // Los bytes de un archivo (null si no se puede leer).
+    private static byte[] file(String path) {
+        try (java.io.FileInputStream in = new java.io.FileInputStream(path)) {
+            ByteArrayOutputStream out = new ByteArrayOutputStream();
+            byte[] buf = new byte[16384];
+            for (int n; (n = in.read(buf)) > 0;) {
+                out.write(buf, 0, n);
+            }
+            return out.toByteArray();
+        } catch (java.io.IOException e) {
+            return null;
         }
     }
 
@@ -1187,6 +1205,7 @@ final class RayMenu {
             if ("m".equals(f[1])) {
                 SubMenu sub = menu.addSubMenu(mine, Menu.NONE, Menu.NONE, f[3]);
                 sub.getItem().setIcon(icon);
+                sub.getItem().setEnabled(!"0".equals(f[5]));
                 if (android.os.Build.VERSION.SDK_INT >= 28) {
                     sub.setGroupDividerEnabled(true);
                 }
@@ -1369,9 +1388,14 @@ final class RayNav {
         }
     }
 
-    // La Activity renació: la barra que había.
+    // La Activity renació, o cambió el modo claro/oscuro: la barra que había. El campo de
+    // búsqueda renace vacío, y la página lo sabe por su evento.
     static void restore() {
         bar = null;
+        if (!lastSearch.isEmpty()) {
+            lastSearch = "";
+            RayBridge.pushEvent("search", 0, "");
+        }
         if (last != null) {
             show(last);
         }
@@ -1571,6 +1595,10 @@ final class RayTabs {
                 @Override
                 public boolean onNavigationItemSelected(MenuItem item) {
                     if (!applying && item.getItemId() < tags.length) {
+                        int rest = last == null ? -1 : last.indexOf(0x1e); // el tag elegido va primero
+                        if (rest >= 0) {
+                            last = tags[item.getItemId()] + last.substring(rest);
+                        }
                         RayBridge.pushEvent("tab", 0, tags[item.getItemId()]);
                     }
                     return true;
@@ -3763,6 +3791,8 @@ mod tests {
         assert!(main.contains("RayDialog.activityGone(this);") && main.contains("+ (rayWeb != null ? rayWeb.getTop() : 0);"));
         assert!(read(&format!("{java}/RayDialog.java")).contains("dialog.setOwnerActivity(a);"));
         assert!(main.contains("if (was != rayNight) {") && read(&format!("{java}/RayMenu.java")).contains("int mine = ++group[0];"));
+        assert!(read(&format!("{java}/RayIcons.java")).contains("java.util.Arrays.equals((byte[]) cached[0], data)"));
+        assert!(read(&format!("{java}/RayTabs.java")).contains("last = tags[item.getItemId()] + last.substring(rest);"));
         assert!(read(&format!("{java}/RayNav.java")).contains("if (menu.getItem(i).getItemId() != SEARCH_ID) {"));
         let tabs = read(&format!("{java}/RayTabs.java"));
         for needle in ["new BottomNavigationView(new ContextThemeWrapper(a,", "RayBridge.pushEvent(\"tab\", 0, tags[item.getItemId()]);", "a.raySetBottomBar(bar != null && !hidden ? bar : null);", "item.setIcon(RayIcons.load(a, f.length > 2 ? f[2] : \"\", \"tab\"));"] {
@@ -3795,7 +3825,7 @@ mod tests {
         assert!(bridge.contains("if (op.equals(\"popup_menu\")) {") && main.contains("android.view.View rayAnchorAt(int x, int y)"));
         let menu = read(&format!("{java}/RayMenu.java"));
         assert!(menu.contains("RayBridge.pushEvent(\"menu\", 0, tags.get(i));") && menu.contains("new PopupMenu(a, anchor)") && !menu.contains("material"));
-        assert!(read(&format!("{java}/RayIcons.java")).contains("form.startsWith(\"ray://\") ? mounted(form) : BitmapFactory.decodeFile(form)"));
+        assert!(read(&format!("{java}/RayIcons.java")).contains("form.startsWith(\"ray://\") ? mounted(form) : file(form)"));
         assert!(!bridge.contains("/*RAY_") && !main.contains("/*RAY_TABS"), "sin marcadores");
         // La columna y la barra inferior son del shell base: no dependen de Material.
         assert!(main.contains("void raySetBottomBar(android.view.View bar)") && main.contains("rayColumn.addView(web,"));

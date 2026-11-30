@@ -1330,7 +1330,7 @@ pub(super) fn emit_runtime_features(out: &mut String, t: &mut Transpiler) {
             "fn __ray_ui_window(h: i64, op: &str, arg: &str) -> Rc<std::cell::RefCell<Vec<Rc<str>>>> {\n",
             // M441: `screens` y `appearance` con h = 0 son de la APP (espejo de builtins::ui_window_value/ui_window_op).
             // M442: `notify_*` son de std/notify (texto de vuelta), igual que en builtins::ui_window_value.
-            "    let known = op.starts_with(\"notify_\") || op.starts_with(\"alarm_\") || op.starts_with(\"recent_\") || matches!(op, \"intercept_quit\" | \"single_instance\" | \"notify\" | \"badge\" | \"request_attention\" | \"media_now_playing\" | \"media_clear\" | \"media_controls\" | \"rename_menu\" | \"set_menu_title\" | \"screens\") || (op == \"appearance\" && h == 0) || matches!(__ray_reg().lock().unwrap().open.get(&h), Some(__RayHandle::Window(_)));\n",
+            "    let known = op.starts_with(\"notify_\") || op.starts_with(\"alarm_\") || op.starts_with(\"recent_\") || matches!(op, \"intercept_quit\" | \"single_instance\" | \"notify\" | \"badge\" | \"request_attention\" | \"media_now_playing\" | \"media_clear\" | \"media_controls\" | \"rename_menu\" | \"set_menu_title\" | \"screens\") || (op == \"appearance\" && h == 0) || (h == 0 && matches!(op, \"tab_bar\" | \"tab_bar_hidden\" | \"nav_bar\" | \"nav_bar_hidden\" | \"nav_bar_remove\" | \"share\")) || matches!(__ray_reg().lock().unwrap().open.get(&h), Some(__RayHandle::Window(_)));\n",
             "    let r = if !known { Err(\"ui: not an open window\".to_string()) } else if op.starts_with(\"notify_\") { ray_runtime::notify::op(op, arg) } else if op.starts_with(\"alarm_\") { ray_runtime::alarm::op(op, arg) } else if op.starts_with(\"recent_\") { ray_runtime::ui::recent_op(op, arg) } else if op == \"screens\" { ray_runtime::ui::screens().map(|l| l.iter().map(|(x, y, w, hh)| format!(\"{x},{y},{w},{hh}\")).collect::<Vec<_>>().join(\";\")) } else if op == \"appearance\" && h == 0 { ray_runtime::ui::app_appearance(arg).map(|_| String::new()) } else if op == \"frame\" { ray_runtime::ui::window_frame(h).map(|(x, y, w, hh)| format!(\"{x},{y},{w},{hh}\")) } else { ray_runtime::ui::window_op(h, op, arg).map(|_| String::new()) };\n",
             "    Rc::new(std::cell::RefCell::new(match r { Ok(v) if v.is_empty() => vec![Rc::<str>::from(\"ok\")], Ok(v) => vec![Rc::<str>::from(\"ok\"), Rc::<str>::from(v.as_str())], Err(e) => vec![Rc::<str>::from(\"err\"), Rc::<str>::from(e.as_str())] }))\n}\n",
             // M229: foco a una ventana abierta.
@@ -1382,7 +1382,7 @@ pub(super) fn emit_runtime_features(out: &mut String, t: &mut Transpiler) {
             "    }))\n}\n",
             // M259: menú contextual.
             "fn __ray_ui_popup_menu(h: i64, items: &Rc<std::cell::RefCell<Vec<Rc<str>>>>) -> Rc<std::cell::RefCell<Vec<Rc<str>>>> {\n",
-            "    let known = matches!(__ray_reg().lock().unwrap().open.get(&h), Some(__RayHandle::Window(_)));\n",
+            "    let known = h == 0 || matches!(__ray_reg().lock().unwrap().open.get(&h), Some(__RayHandle::Window(_)));\n",
             "    let its: Vec<String> = items.borrow().iter().map(|s| s.to_string()).collect();\n",
             "    let r = if known { ray_runtime::ui::popup_menu(h, &its) } else { Err(\"ui: not an open window\".to_string()) };\n",
             "    Rc::new(std::cell::RefCell::new(match r { Ok(()) => vec![Rc::<str>::from(\"ok\")], Err(e) => vec![Rc::<str>::from(\"err\"), Rc::<str>::from(e.as_str())] }))\n}\n",

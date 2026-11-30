@@ -1985,6 +1985,11 @@ fn ui_window_op(h: i64, op: &str, arg: &str) -> Result<(), String> {
     if op == "appearance" && h == 0 {
         return ray_runtime::ui::app_appearance(arg);
     }
+    // Los eventos del shell móvil llegan con `window = 0`: el runtime la resuelve (o la rechaza
+    // en escritorio), como en `eval_js`.
+    if h == 0 && matches!(op, "tab_bar" | "tab_bar_hidden" | "nav_bar" | "nav_bar_hidden" | "nav_bar_remove" | "share") {
+        return ray_runtime::ui::window_op(0, op, arg);
+    }
     let win = match registry().lock().unwrap().open.get(&h) {
         Some(OpenHandle::Window(w)) => w.0,
         _ => return Err("ui: not an open window".to_string()),
@@ -2445,6 +2450,7 @@ pub fn ui_dialog_with(_kind: &str, _title: &str, _dir: &str, _suggested: &str, _
 pub fn ui_popup_menu(h: i64, items: &[String]) -> Result<(), String> {
     let win = match registry().lock().unwrap().open.get(&h) {
         Some(OpenHandle::Window(w)) => w.0,
+        _ if h == 0 => 0, // la ventana del shell móvil: la resuelve el runtime
         _ => return Err("ui: not an open window".to_string()),
     };
     ray_runtime::ui::popup_menu(win, items)

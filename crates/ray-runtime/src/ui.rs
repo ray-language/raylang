@@ -2424,7 +2424,9 @@ fn open_placed(id: i64, title: &str, url: &str, opts: &WindowOptions) -> Result<
 /// M309 (findings #38): los shells iOS/Android entregan los mensajes de la página con `window = 0`
 /// (no conocen el handle del programa), y `ui.reply(0, …)`/`eval_js(0, …)` buscaba la ventana 0:
 /// «not an open window», y la Promise de `window.ray.request` nunca resolvía. `0` es «la ventana
-/// del shell»: la única `Win::Shell` abierta.
+/// del shell»: la única `Win::Shell` abierta. Revisión 1.27.120: vale también para lo que el
+/// programa suele llamar con `e.window` al atender un evento en el teléfono (`popup_menu_at`,
+/// `share`, `tab_bar`, `nav_bar`).
 #[cfg(any(target_os = "ios", target_os = "android", feature = "ui-shell"))]
 fn shell_window_alias(id: i64) -> i64 {
     if id != 0 {
@@ -3070,6 +3072,7 @@ fn tabs_wire(selected: &str, items: &[TabItemSpec]) -> String {
 /// como evento `("tab", 0, tag)`; lo que ocupa llega a la página por `env(safe-area-inset-bottom)`.
 /// En escritorio no existe: `Err`, y la página muestra la suya. Headless: traza y `Ok`.
 fn tab_bar_op(id: i64, op: &str, arg: &str) -> Result<(), String> {
+    let id = shell_window_alias(id);
     let wire = if op == "tab_bar" {
         let (selected, items) = decode_tabs(arg)?;
         tabs_wire(&selected, &items)
@@ -3123,6 +3126,7 @@ fn decode_share(arg: &str) -> Result<(String, Vec<String>), String> {
 /// que el usuario haga después no se informa (Android no lo dice). Al shell viaja el texto y
 /// luego un registro por archivo (U+001E). En escritorio no existe: `Err`. Headless: traza.
 fn share_op(id: i64, arg: &str) -> Result<(), String> {
+    let id = shell_window_alias(id);
     let (text, files) = decode_share(arg)?;
     if windows().lock().unwrap().get(&id).is_none_or(|w| w.closed) {
         return Err("ui: not an open window".to_string());
@@ -3480,6 +3484,7 @@ fn nav_wire(spec: &NavBarSpec) -> String {
 /// devuelve los toques como eventos: `("nav", 0, tag)` un botón, `("back", 0, "")` el de volver
 /// y `("search", 0, texto)` la búsqueda. En escritorio no existe: `Err`. Headless: traza y `Ok`.
 fn nav_bar_op(id: i64, op: &str, arg: &str) -> Result<(), String> {
+    let id = shell_window_alias(id);
     let wire = match op {
         "nav_bar" => nav_wire(&decode_nav(arg)?),
         "nav_bar_hidden" => if arg == "1" { "1" } else { "0" }.to_string(),
@@ -3512,6 +3517,7 @@ fn nav_bar_op(id: i64, op: &str, arg: &str) -> Result<(), String> {
 /// manda un `"message"` y el programa responde con `popup_menu`. `Err` con ventana
 /// cerrada/desconocida o item inválido. Headless: registra los tags + traza.
 pub fn popup_menu(id: i64, items: &[String]) -> Result<(), String> {
+    let id = shell_window_alias(id); // 0 = la ventana del shell móvil, como en `eval_js`
     // ray-elements #519: el punto de `popup_menu_at`, en coordenadas de la página.
     let (point, items) = match items.first().and_then(|first| first.strip_prefix(POPUP_AT)) {
         Some(rest) => {

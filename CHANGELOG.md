@@ -60,6 +60,8 @@ Todas las versiones notables de raylang. El formato sigue el espíritu de
   símbolo en iOS y la imagen en Android). Una imagen propia es un PNG con transparencia que el
   sistema tiñe con sus colores.
 
+- **Dependencias: `curve25519-dalek` 5.0.0 → 5.1.0** (RUSTSEC-2026-0620, que `cargo audit`
+  señalaba). Solo cambia el `Cargo.lock`.
 - **`std/ui` — `reduce_transparency()`** (ray-elements #518). Dice si el usuario pidió menos
   transparencia al sistema: «Reducir transparencia» en macOS e iOS, «Efectos de transparencia»
   apagados en Windows; `false` en Linux y Android. La página no puede saberlo sola dentro del

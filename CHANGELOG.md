@@ -6,6 +6,13 @@ Todas las versiones notables de raylang. El formato sigue el espíritu de
 
 ## Sin publicar
 
+- **`std/ui` — `reduce_transparency()`** (ray-elements #518). Dice si el usuario pidió menos
+  transparencia al sistema: «Reducir transparencia» en macOS e iOS, «Efectos de transparencia»
+  apagados en Windows; `false` en Linux y Android. La página no puede saberlo sola dentro del
+  webview (WebKit no implementa `prefers-reduced-transparency`). Si cambia con la app abierta
+  llega un evento `"reduce_transparency"` con `tag` `"true"` o `"false"`; en iOS el evento
+  necesita regenerar el shell con `ray bundle --ios`.
+
 ## 1.27.119 — 2026-11-28
 
 - **Linux: una app de escritorio termina limpia tras cerrar su última ventana** (ray-sublime

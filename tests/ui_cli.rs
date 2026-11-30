@@ -2225,3 +2225,57 @@ fn main() {
         }
     }
 }
+
+/// ray-elements #519: `ui.nav_bar` / `hide_nav_bar` / `remove_nav_bar` — en headless la barra
+/// deja su traza (cabecera, botones de cada lado, el botón con menú) y lo que no puede ser un
+/// botón es un `Err`, en VM e intérprete.
+#[test]
+fn the_native_nav_bar_traces_headless_and_validates_its_buttons() {
+    let base = tmp("nav_bar");
+    std::fs::write(
+        base.join("prog.ray"),
+        r#"import std/ui;
+fn show(r: Result<int, string>) { match (r) { Result.Ok(_) => print("ok"), Result.Err(e) => print(e) } }
+fn main() {
+    let w = ui.open("t", "about:blank", 300, 200).unwrap();
+    var bar = ui.nav("No\ttes");
+    bar.large_title = true;
+    bar.back = true;
+    var add = ui.item("add", "New", "");
+    add.icon = "sf:plus";
+    bar.leading = [ui.item("edit", "Edit", "")];
+    bar.trailing = [add, ui.submenu("More", [ui.item("del", "Delete", "")])];
+    bar.has_search = true;
+    bar.search = "Search notes";
+    show(ui.nav_bar(w, bar));
+    show(ui.nav_bar(w, ui.nav("Plain")));
+    show(ui.hide_nav_bar(w, true));
+    show(ui.remove_nav_bar(w));
+    var bad = ui.nav("x");
+    bad.trailing = [ui.separator()];
+    show(ui.nav_bar(w, bad));
+    bad.trailing = [ui.item("role:copy", "", "")];
+    show(ui.nav_bar(w, bad));
+    bad.trailing = [ui.item("1", "", ""), ui.item("2", "", ""), ui.item("3", "", ""), ui.item("4", "", ""), ui.item("5", "", "")];
+    show(ui.nav_bar(w, bad));
+    let _ = close(w);
+    show(ui.nav_bar(w, ui.nav("x")));
+}
+"#,
+    )
+    .unwrap();
+    const WANT: &str = "ok\nok\nok\nok\nui: a nav bar button cannot be a separator\nui: the role:* items are not available in a nav bar\nui: a nav bar takes up to 4 buttons, not 5\nui: not an open window\n";
+    for engine in [&["run", "prog.ray"][..], &["run", "--interp", "prog.ray"][..]] {
+        let out = Command::new(env!("CARGO_BIN_EXE_ray")).args(engine).current_dir(&base).env("RAY_UI_BACKEND", "headless").env("RAY_UI_TRACE", "1").output().unwrap();
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(String::from_utf8_lossy(&out.stdout), WANT, "{engine:?}\n{err}");
+        for line in [
+            "[ui] nav_bar 1 No tes:1:1:1:Search notes || | 0:i:edit:Edit::1:0 || | 0:i:add:New:sf:plus:1:0 | 0:m::More::1:0 | 1:i:del:Delete::1:0\n",
+            "[ui] nav_bar 1 Plain:0:0:0: || ||\n",
+            "[ui] nav_bar_hidden 1 1\n",
+            "[ui] nav_bar_remove 1 \n",
+        ] {
+            assert!(err.contains(line), "{engine:?}: falta {line:?} en\n{err}");
+        }
+    }
+}

@@ -23092,3 +23092,51 @@ presenta anclada a un punto, como un menú. Sería una tercera API para lo mismo
 (emulador), con el texto de la prueba; los `Err` de «nada que compartir» y de archivo ilegible
 (iOS) o no disponible (Android). No se llegó a enviar nada a otra app.
 
+## 500. La barra de navegación del sistema: `ui.nav_bar` (ray-elements #519, nov 2026)
+
+**La API** (acordada con el usuario): `ui.nav(title)` da un `NavBar` y el resto son campos
+(`large_title`, `back`, `leading`, `trailing`, `has_search`, `search`); `ui.nav_bar(h, bar)`
+crea o actualiza, `hide_nav_bar` oculta y `remove_nav_bar` quita. Los botones son `MenuItem`:
+con icono lo muestran, sin él su título, y un `ui.submenu` es un botón con menú. Eventos:
+`("nav", 0, tag)`, `("back", 0, "")` y `("search", 0, texto)` en cada cambio. Hasta 4 botones;
+un separador o un `role:*` son `Err`.
+
+**iOS.** Un `UINavigationController` real superpuesto al webview, con el mismo patrón que la
+barra de pestañas (§495): pantalla vacía y transparente, `hitTest` que devuelve los toques a la
+página, y el scroll de la página como `contentScrollView` (borde de arriba) para el título
+grande y el fondo de la barra.
+
+- **Los insets** se calculan juntos para las dos barras (`rayUpdateTabInsets`). Si la de
+  pestañas va arriba (iPad), su alto se le da a la de navegación como zona segura adicional y
+  esta queda debajo: medido, 96 px de base y 262 con las dos y la búsqueda.
+- **La búsqueda va siempre bajo el título** (`UINavigationItemSearchBarPlacementStacked`). iOS 26
+  la baja al pie de la pantalla, y ahí, como esta barra no es hija de la de pestañas, tapaba a
+  la de pestañas. La composición nativa (un controlador de navegación dentro de cada pestaña,
+  con la búsqueda integrada en la barra inferior) exige otra estructura; queda en IDEAS §135.
+- **El botón de volver** es un botón propio con el chevrón del sistema: no hay pila de pantallas
+  que UIKit pueda desapilar, y a dónde lleva «atrás» lo decide la página.
+- **El menú de un botón** reutiliza `rayMenuLevel`, que ahora recibe el evento que emite
+  (`"nav"` aquí, `"menu"` en el contextual).
+- **La búsqueda** llega por `UISearchResultsUpdating`, que UIKit llama también al activar y al
+  cancelar: solo un texto distinto del último produce evento.
+
+**Android.** La `Toolbar` y el `SearchView` del framework, sin Material, encima del WebView en
+la columna de `MainActivity` (`raySetTopBar`). Android no tiene título grande ni botones a la
+izquierda: todos van a la derecha, los de `leading` primero, y el icono de volver es el del
+tema (`homeAsUpIndicator`). Los items se rellenan con el mismo `RayMenu.fill` del menú contextual.
+
+**`set_appearance` en iOS.** Las piezas nativas siguen el modo del sistema; con una página de
+colores fijos, en un iPad en modo claro el título grande salía negro sobre el fondo oscuro de la
+página. `ui.set_appearance` no hacía nada en el shell: ahora fija `overrideUserInterfaceStyle`
+de la ventana (capacidad 64), que siguen barras, menús y alertas — y también el
+`prefers-color-scheme` de la página, como en el escritorio. En Android el modo lo fija el
+sistema y sigue sin efecto.
+
+**Verificado.** iOS, simulador (iPhone 17.5 y 26.5, iPad 26.5): aspecto; insets al poner,
+cambiar, ocultar, mostrar y quitar (iPhone 26.5: 62 px de base, 228 con título grande y
+búsqueda, 116 con título simple); los botones, enviando su acción — `back`, `nav [edit]`,
+`nav [add]`—, y la búsqueda escribiendo en el campo por programa; el modo oscuro en el iPad.
+Android 15, emulador, build de release, con toques y teclado reales: `back`, `nav [edit]`,
+`nav [add]`, `nav [sort]` desde el botón con menú, y `search` letra a letra. En iOS no se abrió
+el menú del botón ni se comprobó cómo se encoge el título grande al hacer scroll.
+

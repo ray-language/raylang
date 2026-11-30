@@ -120,7 +120,7 @@ extern int ray_ui_scheme_status(long long h);
 extern const char *ray_ui_scheme_headers(long long h);
 extern long long ray_ui_scheme_read(long long h, unsigned char *buf, long long cap);
 extern void ray_ui_scheme_close(long long h);
-extern void ray_ui_shell_capabilities(int caps); // 1 = este shell sirve ray://app · 2 = barra de pestañas nativa · 4 = menú contextual nativo · 8 = diálogos de mensaje · 16 = compartir
+extern void ray_ui_shell_capabilities(int caps); // 1 = este shell sirve ray://app · 2 = barra de pestañas nativa · 4 = menú contextual nativo · 8 = diálogos de mensaje · 16 = compartir · 32 = barra de navegación · 64 = apariencia
 // Peticiones del runtime con respuesta (`ui.tab_bar`; con std/alarm, también las `alarm_*`).
 extern void ray_ui_set_request_handler(void (*handler)(long long, const char *, const char *));
 extern void ray_ui_request_result(long long id, const char *value, const char *err);
@@ -377,6 +377,16 @@ static void ray_eval(const char *js) {
 @interface RayTabs : NSObject <UITabBarControllerDelegate>
 @end
 
+// La barra de navegación (más abajo) comparte el cálculo de la zona segura con la de pestañas.
+@interface RayNavHost : UIView
+@end
+@interface RayNavPage : UIViewController
+@end
+static UINavigationController *rayNavController;
+static RayNavHost *rayNavHost;
+static RayNavPage *rayNavPage;
+static BOOL rayNavHidden;
+
 static UIViewController *rayContent;        // la pantalla que contiene el webview
 static UITabBarController *rayTabController;
 static RayTabHost *rayTabHost;
@@ -386,16 +396,25 @@ static NSString *rayTabLook;                // títulos e iconos de la barra viv
 static NSString *rayLastTabs;               // la última barra pedida (reconexión de escena)
 static BOOL rayTabsHidden;
 
-// Lo que la barra tapa → zona segura de la página. La medida es la que UIKit da a las pantallas
-// de la barra: su zona segura menos la de la pantalla raíz, esté la barra abajo o arriba.
+// Lo que las barras tapan → zona segura de la página. La medida es la que UIKit da a las
+// pantallas de cada barra: su zona segura menos la de la pantalla raíz, esté la barra abajo o
+// arriba. Si la de pestañas va arriba (iPad), la de navegación se coloca debajo de ella.
 static void rayUpdateTabInsets(void) {
     if (rayContent == nil) { return; }
     UIEdgeInsets extra = UIEdgeInsetsZero;
+    UIEdgeInsets outer = rayContent.view.superview.safeAreaInsets;
     UIViewController *page = rayTabController.selectedViewController;
     if (page != nil && !rayTabsHidden) {
         UIEdgeInsets inner = page.view.safeAreaInsets;
-        UIEdgeInsets outer = rayTabHost.superview.safeAreaInsets;
         extra = UIEdgeInsetsMake(MAX(0, inner.top - outer.top), 0, MAX(0, inner.bottom - outer.bottom), 0);
+    }
+    if (rayNavController != nil) {
+        if (fabs(rayNavController.additionalSafeAreaInsets.top - extra.top) > 0.5) {
+            rayNavController.additionalSafeAreaInsets = UIEdgeInsetsMake(extra.top, 0, 0, 0);
+        }
+        if (!rayNavHidden) {
+            extra.top = MAX(extra.top, rayNavPage.view.safeAreaInsets.top - outer.top);
+        }
     }
     UIEdgeInsets now = rayContent.additionalSafeAreaInsets;
     if (fabs(now.top - extra.top) > 0.5 || fabs(now.bottom - extra.bottom) > 0.5) {
@@ -579,7 +598,7 @@ static UIButton *rayMenuAnchor;
 
 // Los items de `records[*index…]` con profundidad `depth`, como hijos de un UIMenu. Un
 // separador parte el nivel en grupos, que UIKit dibuja con su línea (menús «inline»).
-static NSArray<UIMenuElement *> *rayMenuLevel(NSArray<NSString *> *records, NSUInteger *index, NSInteger depth) {
+static NSArray<UIMenuElement *> *rayMenuLevel(NSArray<NSString *> *records, NSUInteger *index, NSInteger depth, const char *event) {
     NSMutableArray<NSMutableArray<UIMenuElement *> *> *groups = [NSMutableArray arrayWithObject:[NSMutableArray new]];
     while (*index < records.count) {
         NSArray<NSString *> *f = [records[*index] componentsSeparatedByString:@"\x1f"];
@@ -593,13 +612,13 @@ static NSArray<UIMenuElement *> *rayMenuLevel(NSArray<NSString *> *records, NSUI
         }
         UIImage *image = rayNativeIcon(field(4), @"menu item");
         if ([kind isEqualToString:@"m"]) {
-            NSArray<UIMenuElement *> *children = rayMenuLevel(records, index, depth + 1);
+            NSArray<UIMenuElement *> *children = rayMenuLevel(records, index, depth + 1, event);
             [groups.lastObject addObject:[UIMenu menuWithTitle:field(3) image:image identifier:nil options:0 children:children]];
             continue;
         }
         NSString *tag = field(2);
         UIAction *action = [UIAction actionWithTitle:field(3) image:image identifier:nil handler:^(UIAction *a) {
-          ray_ui_push_event("menu", 0, tag.UTF8String);
+          ray_ui_push_event(event, 0, tag.UTF8String);
         }];
         if ([field(5) isEqualToString:@"0"]) { action.attributes = UIMenuElementAttributesDisabled; }
         if ([field(6) isEqualToString:@"1"]) { action.state = UIMenuElementStateOn; }
@@ -627,13 +646,193 @@ static NSString *rayPopupMenu(NSString *spec) {
         rayMenuAnchor.frame = CGRectMake(point[0].doubleValue, point[1].doubleValue, 1, 1);
         rayMenuAnchor.accessibilityElementsHidden = YES;
         NSUInteger index = 1;
-        rayMenuAnchor.menu = [UIMenu menuWithTitle:@"" children:rayMenuLevel(records, &index, 0)];
+        rayMenuAnchor.menu = [UIMenu menuWithTitle:@"" children:rayMenuLevel(records, &index, 0, "menu")];
         rayMenuAnchor.showsMenuAsPrimaryAction = YES;
         [rayWebView addSubview:rayMenuAnchor];
         [rayMenuAnchor performPrimaryAction];
         return nil;
     }
     return @"ui: a native menu needs iOS 17.4 or newer";
+}
+
+// ── ray-elements #519: la barra de navegación del SISTEMA (`ui.nav_bar`) ───────────────────────
+// Un UINavigationController de verdad, superpuesto al webview como la barra de pestañas: su
+// única pantalla está vacía y es transparente, y solo la barra recibe toques. Lo que tapa se
+// suma a la zona segura de la página (`rayUpdateTabInsets`). El programa la pide con la petición
+// `nav_bar`: tres secciones separadas por U+001D — la cabecera
+// (`título·large·back·search·texto`), los botones de la izquierda y los de la derecha. Los
+// toques vuelven como eventos: ("nav", 0, tag), ("back", 0, "") y ("search", 0, texto).
+@implementation RayNavHost
+- (UIView *)hitTest:(CGPoint)point withEvent:(UIEvent *)event {
+    UIView *hit = [super hitTest:point withEvent:event];
+    UIView *page = rayNavPage.view;
+    if (hit == nil || hit == self || page == nil || [page isDescendantOfView:hit]) { return nil; }
+    return hit;
+}
+@end
+
+@implementation RayNavPage
+- (void)viewSafeAreaInsetsDidChange {
+    [super viewSafeAreaInsetsDidChange];
+    rayUpdateTabInsets();
+}
+@end
+
+@interface RayNav : NSObject <UISearchResultsUpdating>
+@property (copy, nonatomic) NSString *lastSearch;
+@end
+
+static RayNav *rayNavTarget;
+static NSArray<NSString *> *rayNavTags; // el tag de cada botón, por su `tag` numérico
+static NSString *rayLastNav;            // la última barra pedida (reconexión de escena)
+// `ui.set_appearance`: el estilo de la ventana, que siguen todas las piezas nativas (y la página,
+// en su `prefers-color-scheme`, como en el escritorio).
+static UIUserInterfaceStyle rayAppearance = UIUserInterfaceStyleUnspecified;
+
+@implementation RayNav
+- (void)button:(UIBarButtonItem *)sender {
+    if (sender.tag >= 0 && (NSUInteger)sender.tag < rayNavTags.count) {
+        ray_ui_push_event("nav", 0, rayNavTags[(NSUInteger)sender.tag].UTF8String);
+    }
+}
+- (void)back:(id)sender {
+    ray_ui_push_event("back", 0, "");
+}
+// UIKit llama aquí con cada cambio del texto, y también al activar y cancelar la búsqueda: solo
+// un texto distinto del último produce el evento.
+- (void)updateSearchResultsForSearchController:(UISearchController *)controller {
+    NSString *text = controller.searchBar.text ?: @"";
+    if ([text isEqualToString:(self.lastSearch ?: @"")]) { return; }
+    self.lastSearch = text;
+    ray_ui_push_event("search", 0, text.UTF8String);
+}
+@end
+
+// Los botones de un lado de la barra (`section`: los items aplanados, cada uno tras U+001E). Un
+// item con icono lo muestra, sin él muestra su título; un submenú es un botón que abre su menú.
+static NSArray<UIBarButtonItem *> *rayNavButtons(NSString *section, NSMutableArray<NSString *> *tags) {
+    NSMutableArray<NSString *> *records = [NSMutableArray new];
+    for (NSString *r in [section componentsSeparatedByString:@"\x1e"]) {
+        if (r.length > 0) { [records addObject:r]; }
+    }
+    NSMutableArray<UIBarButtonItem *> *out = [NSMutableArray new];
+    NSUInteger index = 0;
+    while (index < records.count) {
+        NSArray<NSString *> *f = [records[index] componentsSeparatedByString:@"\x1f"];
+        NSString *(^field)(NSUInteger) = ^NSString *(NSUInteger n) { return n < f.count ? f[n] : @""; };
+        index++;
+        UIImage *image = rayNativeIcon(field(4), @"nav bar button");
+        UIBarButtonItem *button;
+        if ([field(1) isEqualToString:@"m"]) {
+            UIMenu *menu = [UIMenu menuWithTitle:@"" children:rayMenuLevel(records, &index, 1, "nav")];
+            button = image != nil ? [[UIBarButtonItem alloc] initWithImage:image menu:menu]
+                                  : [[UIBarButtonItem alloc] initWithTitle:field(3) menu:menu];
+        } else {
+            button = image != nil
+                ? [[UIBarButtonItem alloc] initWithImage:image style:UIBarButtonItemStylePlain target:rayNavTarget action:@selector(button:)]
+                : [[UIBarButtonItem alloc] initWithTitle:field(3) style:UIBarButtonItemStylePlain target:rayNavTarget action:@selector(button:)];
+            button.tag = (NSInteger)tags.count;
+            [tags addObject:field(2)];
+        }
+        button.accessibilityLabel = field(3);
+        button.enabled = ![field(5) isEqualToString:@"0"];
+        [out addObject:button];
+    }
+    return out;
+}
+
+static void rayRemoveNavBar(void) {
+    if (rayNavController != nil) {
+        [rayNavController willMoveToParentViewController:nil];
+        [rayNavHost removeFromSuperview];
+        [rayNavController removeFromParentViewController];
+    }
+    rayNavController = nil;
+    rayNavHost = nil;
+    rayNavPage = nil;
+    rayNavTags = nil;
+    rayNavHidden = NO; // una barra nueva nace a la vista
+    rayUpdateTabInsets();
+}
+
+// Crea la barra o la actualiza con `spec` (nil = quitarla). Sin escena todavía, queda guardada
+// y se aplica al conectar.
+static void rayApplyNavBar(NSString *spec) {
+    rayLastNav = spec;
+    UIViewController *root = rayWebView.window.rootViewController;
+    if (root == nil) { return; }
+    if (spec == nil) {
+        rayRemoveNavBar();
+        return;
+    }
+    NSArray<NSString *> *sections = [spec componentsSeparatedByString:@"\x1d"];
+    NSArray<NSString *> *head = [sections[0] componentsSeparatedByString:@"\x1f"];
+    NSString *(^field)(NSUInteger) = ^NSString *(NSUInteger n) { return n < head.count ? head[n] : @""; };
+    if (rayNavController == nil) {
+        if (rayNavTarget == nil) { rayNavTarget = [RayNav new]; }
+        rayNavTarget.lastSearch = @"";
+        rayNavPage = [RayNavPage new];
+        rayNavPage.view.backgroundColor = UIColor.clearColor;
+        rayNavPage.view.userInteractionEnabled = NO;
+        // El scroll de verdad es el de la página: con él UIKit encoge el título grande y decide
+        // el fondo de la barra.
+        [rayNavPage setContentScrollView:rayWebView.scrollView forEdge:NSDirectionalRectEdgeTop];
+        rayNavController = [[UINavigationController alloc] initWithRootViewController:rayNavPage];
+        rayNavController.view.backgroundColor = UIColor.clearColor;
+        rayNavHost = [[RayNavHost alloc] initWithFrame:root.view.bounds];
+        rayNavHost.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+        rayNavHost.hidden = rayNavHidden;
+        [root addChildViewController:rayNavController];
+        rayNavController.view.frame = rayNavHost.bounds;
+        rayNavController.view.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+        [rayNavHost addSubview:rayNavController.view];
+        [root.view addSubview:rayNavHost];
+        [rayNavController didMoveToParentViewController:root];
+    }
+    UINavigationItem *item = rayNavPage.navigationItem;
+    item.title = field(0);
+    BOOL large = [field(1) isEqualToString:@"1"];
+    rayNavController.navigationBar.prefersLargeTitles = large;
+    item.largeTitleDisplayMode = large ? UINavigationItemLargeTitleDisplayModeAlways : UINavigationItemLargeTitleDisplayModeNever;
+    NSMutableArray<NSString *> *tags = [NSMutableArray new];
+    NSMutableArray<UIBarButtonItem *> *left = [NSMutableArray new];
+    if ([field(2) isEqualToString:@"1"]) {
+        UIBarButtonItem *back = [[UIBarButtonItem alloc] initWithImage:[UIImage systemImageNamed:@"chevron.backward"]
+                                                                 style:UIBarButtonItemStylePlain target:rayNavTarget action:@selector(back:)];
+        back.accessibilityLabel = @"Back";
+        [left addObject:back];
+    }
+    [left addObjectsFromArray:rayNavButtons(sections.count > 1 ? sections[1] : @"", tags)];
+    NSArray<UIBarButtonItem *> *right = rayNavButtons(sections.count > 2 ? sections[2] : @"", tags);
+    rayNavTags = tags;
+    item.leftBarButtonItems = left;
+    // UIKit cuenta los de la derecha desde el borde: se invierten para leerlos en el orden pedido.
+    item.rightBarButtonItems = right.reverseObjectEnumerator.allObjects;
+    if ([field(3) isEqualToString:@"1"]) {
+        if (item.searchController == nil) {
+            UISearchController *search = [[UISearchController alloc] initWithSearchResultsController:nil];
+            search.searchResultsUpdater = rayNavTarget;
+            search.obscuresBackgroundDuringPresentation = NO; // los resultados son la página
+            item.searchController = search;
+            item.hidesSearchBarWhenScrolling = NO;
+            // Siempre arriba, bajo el título. iOS 26 la bajaría al pie de la pantalla, donde
+            // esta barra (que no es hija de la de pestañas) taparía a la de pestañas.
+            item.preferredSearchBarPlacement = UINavigationItemSearchBarPlacementStacked;
+        }
+        item.searchController.searchBar.placeholder = field(4).length > 0 ? field(4) : nil;
+    } else {
+        item.searchController = nil;
+        rayNavTarget.lastSearch = @"";
+    }
+    [rayNavHost setNeedsLayout];
+    [rayNavHost layoutIfNeeded];
+    rayUpdateTabInsets();
+}
+
+static void raySetNavBarHidden(BOOL hidden) {
+    rayNavHidden = hidden;
+    rayNavHost.hidden = hidden;
+    rayUpdateTabInsets();
 }
 
 // ── ray-remote #507: el diálogo de mensaje del SISTEMA (`ui.message`, `ui.alert`, `ui.confirm`) ──
@@ -711,6 +910,28 @@ static void ray_request(long long id, const char *op, const char *arg) {
         dispatch_async(dispatch_get_main_queue(), ^{ rayMessage(id, a); });
         return;
     }
+    if ([o isEqualToString:@"appearance"]) { // ui.set_appearance: claro/oscuro de las piezas nativas
+        dispatch_async(dispatch_get_main_queue(), ^{
+          rayAppearance = [a isEqualToString:@"dark"] ? UIUserInterfaceStyleDark
+              : [a isEqualToString:@"light"] ? UIUserInterfaceStyleLight : UIUserInterfaceStyleUnspecified;
+          rayWebView.window.overrideUserInterfaceStyle = rayAppearance;
+          ray_ui_request_result(id, "", NULL);
+        });
+        return;
+    }
+    if ([o hasPrefix:@"nav_bar"]) {
+        dispatch_async(dispatch_get_main_queue(), ^{
+          if ([o isEqualToString:@"nav_bar"]) {
+              rayApplyNavBar(a);
+          } else if ([o isEqualToString:@"nav_bar_remove"]) {
+              rayApplyNavBar(nil);
+          } else {
+              raySetNavBarHidden([a isEqualToString:@"1"]);
+          }
+          ray_ui_request_result(id, "", NULL);
+        });
+        return;
+    }
     if ([o isEqualToString:@"share"]) {
         dispatch_async(dispatch_get_main_queue(), ^{
           NSString *err = rayShare(a);
@@ -782,8 +1003,10 @@ static void ray_request(long long id, const char *op, const char *arg) {
     [rayContent didMoveToParentViewController:vc];
     [rayContent.view addSubview:rayWebView];
     self.window.rootViewController = vc;
+    self.window.overrideUserInterfaceStyle = rayAppearance; // reconexión: la apariencia pedida
     [self.window makeKeyAndVisible];
     if (rayLastTabs != nil) { rayApplyTabBar(rayLastTabs); } // reconexión: la barra que había
+    if (rayLastNav != nil) { rayApplyNavBar(rayLastNav); }
     if (rayLastURL != nil) { // reconexión: el programa ya entregó su URL
         [rayWebView loadRequest:[NSURLRequest requestWithURL:[NSURL URLWithString:rayLastURL]]];
     }
@@ -809,7 +1032,7 @@ static void ray_request(long long id, const char *op, const char *arg) {
       ray_ui_set_handlers(ray_open, ray_eval);
       ray_ui_set_pick_handler(ray_pick); // M382
       ray_ui_set_request_handler(ray_request);
-      ray_ui_shell_capabilities(31);
+      ray_ui_shell_capabilities(127);
       ray_start(); /*RAY_ALARM_STARTED*/
     });
     /*RAY_DEV_LINK_CONNECT*/
@@ -819,7 +1042,10 @@ static void ray_request(long long id, const char *op, const char *arg) {
 - (void)sceneDidDisconnect:(UIScene *)scene {
     rayWebView = nil; // la vista muere con la escena; el programa sigue
     rayContent = nil;
-    rayTabController = nil; // la barra renace con la escena (rayLastTabs)
+    rayNavController = nil; // las barras renacen con la escena (rayLastNav, rayLastTabs)
+    rayNavHost = nil;
+    rayNavPage = nil;
+    rayTabController = nil;
     rayTabLook = nil;
     rayTabHost = nil;
 }
@@ -1891,11 +2117,12 @@ mod tests {
         assert!(SCENE_DELEGATE_M.contains("stopURLSchemeTask:"));
         // pepa #328: el viewport mide la pantalla entera; las zonas seguras son de la página.
         assert!(SCENE_DELEGATE_M.contains("rayWebView.scrollView.contentInsetAdjustmentBehavior = UIScrollViewContentInsetAdjustmentNever;"));
-        assert!(SCENE_DELEGATE_M.contains("ray_ui_shell_capabilities(31);\n      ray_start();"), "capabilities before ray_start");
+        assert!(SCENE_DELEGATE_M.contains("ray_ui_shell_capabilities(127);\n      ray_start();"), "capabilities before ray_start");
         // ray-elements #519: la barra de pestañas del sistema — el atendedor se registra antes de
         // arrancar, el webview vive en su pantalla hija y la barra renace con la escena.
         for needle in [
-            "ray_ui_set_request_handler(ray_request);\n      ray_ui_shell_capabilities(31);",
+            "ray_ui_set_request_handler(ray_request);\n      ray_ui_shell_capabilities(127);",
+            "rayWebView.window.overrideUserInterfaceStyle = rayAppearance;",
             // La hoja de compartir (`ui.share`); en el iPad es un popover y necesita su ancla.
             "if ([o isEqualToString:@\"share\"]) {",
             "sheet.popoverPresentationController.sourceView = rayWebView;",
@@ -1912,7 +2139,13 @@ mod tests {
             "page.tabBarItem = [[UITabBarItem alloc] initWithTitle:items[i][1] image:rayNativeIcon(items[i][2], @\"tab\") tag:(NSInteger)i];",
             // El menú contextual del sistema (`ui.popup_menu_at`).
             "[rayMenuAnchor performPrimaryAction];",
-            "ray_ui_push_event(\"menu\", 0, tag.UTF8String);",
+            "ray_ui_push_event(event, 0, tag.UTF8String);",
+            // La barra de navegación (`ui.nav_bar`).
+            "rayNavController = [[UINavigationController alloc] initWithRootViewController:rayNavPage];",
+            "ray_ui_push_event(\"back\", 0, \"\");",
+            "ray_ui_push_event(\"search\", 0, text.UTF8String);",
+            "extra.top = MAX(extra.top, rayNavPage.view.safeAreaInsets.top - outer.top);",
+            "if (rayLastNav != nil) { rayApplyNavBar(rayLastNav); }",
             "if ([o isEqualToString:@\"popup_menu\"]) {",
             "NSLog(@\"[ray] ui: no usable icon for a %@ in '%@'",
             "if (![look isEqualToString:rayTabLook]) {",
@@ -2032,7 +2265,7 @@ mod tests {
         write_project(&base, "App", "org.example.app", "1.0.0", &Signing::default(), ShellOptions::default(), &[]).unwrap();
         assert!(!base.join("Shell/RayAlarm.swift").exists());
         let scene = std::fs::read_to_string(base.join("Shell/SceneDelegate.m")).unwrap();
-        assert!(!scene.contains("RayAlarm") && !scene.contains("/*RAY_ALARM") && scene.contains("ray_ui_shell_capabilities(31);\n      ray_start();\n"), "{scene}");
+        assert!(!scene.contains("RayAlarm") && !scene.contains("/*RAY_ALARM") && scene.contains("ray_ui_shell_capabilities(127);\n      ray_start();\n"), "{scene}");
         assert!(!std::fs::read_to_string(base.join("App.xcodeproj/project.pbxproj")).unwrap().contains("swift"));
         assert!(!std::fs::read_to_string(base.join("App.xcconfig")).unwrap().contains("SWIFT_"));
         let _ = std::fs::remove_dir_all(&base);

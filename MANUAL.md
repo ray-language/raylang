@@ -1921,7 +1921,7 @@ Las ventanas, el empaquetado y todo lo que rodea a una app de escritorio o móvi
 |---|---|
 | App para iOS y Android, `ray bundle --ios`/`--android`, recarga en caliente en el teléfono | [App móvil](handbook/mobile.md) |
 | La misma app en macOS, Linux y Windows; menús y diálogos; `ray bundle` | [App multiplataforma](handbook/cross-platform.md) |
-| Controles nativos en el teléfono: `ui.tab_bar`, `ui.nav_bar`, `ui.popup_menu_at`, `ui.share`, los diálogos de `ui.message` y `[android] material` | [App móvil](handbook/mobile.md) |
+| Controles nativos en el teléfono: `ui.tab_bar`/`hide_tab_bar`, `ui.nav_bar`/`hide_nav_bar`/`remove_nav_bar`, `ui.popup_menu_at`, `ui.share`, los diálogos de `ui.message`, `[android] material`; y `ui.reduce_transparency` (también en escritorio) | [App móvil](handbook/mobile.md) |
 | `std/ui` entero: el puente con la página, `ray://app`, menús, diálogos, tipos de ventana, eventos | [Ventanas a fondo](handbook/windows.md) |
 | Frontend con Vite (React, Vue, Svelte) y `ray dev` | [App móvil](handbook/mobile.md) y [Sitio con frontend React](handbook/web-react.md) |
 | Firma, notarización, tiendas y auto-actualización (`std/update`, `ray release`) | [Distribuir](handbook/shipping.md) |

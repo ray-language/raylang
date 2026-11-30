@@ -3666,6 +3666,14 @@ pub fn focus_window(id: i64) -> Result<(), String> {
     }
 }
 
+/// Recarga en caliente: al pedir la parada del programa, las peticiones al shell que esperan
+/// al usuario (un `ui.message` en pantalla) fallan en vez de retener al hilo hasta que el
+/// proceso se dé por colgado. Sin shell no hace nada.
+pub fn cancel_shell_requests() {
+    #[cfg(any(target_os = "ios", target_os = "android", feature = "ui-shell"))]
+    shell::cancel_pending();
+}
+
 /// D1 (hot reload móvil): deja la UI como al arrancar el proceso, para que el SIGUIENTE
 /// programa (la librería de desarrollo reinicia en el mismo proceso) empiece limpio: cierra las
 /// ventanas de escritorio, olvida las filas del shell móvil y de mesa SIN avisar al shell (su
@@ -10400,6 +10408,17 @@ mod shell {
         }
     }
 
+    /// Hace fallar las peticiones que esperan respuesta (recarga en caliente: el programa que
+    /// se para puede estar dentro de un `ui.message`, que espera sin plazo).
+    pub(super) fn cancel_pending() {
+        let st = request_state();
+        let mut pending = st.pending.lock().unwrap();
+        for slot in pending.values_mut().filter(|slot| slot.is_none()) {
+            *slot = Some(Err("ui: the program is restarting".to_string()));
+        }
+        st.done.notify_all();
+    }
+
     #[cfg_attr(not(target_os = "android"), allow(dead_code))]
     pub(super) fn request(op: &str, arg: &str) -> Result<String, String> {
         request_within(op, arg, Some(std::time::Duration::from_secs(600)))
@@ -10434,7 +10453,8 @@ mod shell {
             let now = std::time::Instant::now();
             if now >= deadline {
                 pending.remove(&id);
-                return Err(format!("ui: the shell did not answer the '{op}' request in 10 minutes"));
+                let waited = limit.map_or(0, |d| d.as_secs());
+                return Err(format!("ui: the shell did not answer the '{op}' request in {waited} s"));
             }
             pending = st.done.wait_timeout(pending, deadline - now).unwrap().0;
         }

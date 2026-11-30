@@ -793,7 +793,10 @@ static void rayRemoveNavBar(void) {
 static void rayApplyNavBar(NSString *spec) {
     rayLastNav = spec;
     UIViewController *root = rayWebView.window.rootViewController;
-    if (root == nil) { return; }
+    if (root == nil) {
+        if (spec == nil) { rayNavHidden = NO; } // quitada sin escena: la siguiente nace a la vista
+        return;
+    }
     if (spec == nil) {
         rayRemoveNavBar();
         return;
@@ -1141,6 +1144,10 @@ static void ray_request(long long id, const char *op, const char *arg) {
 
 - (void)sceneDidDisconnect:(UIScene *)scene {
     rayAnswerOpenMessages(); // las alertas mueren con la escena: que el programa no las espere
+    if (rayPickDelegate != nil) { // el selector muere con la escena sin avisar a su delegado
+        ray_ui_pick_result(rayPickDelegate.pickId, "", NULL);
+        rayPickDelegate = nil;
+    }
     if (rayNavTarget.lastSearch.length > 0) { // el campo renace vacío: que la página lo sepa
         rayNavTarget.lastSearch = @"";
         ray_ui_push_event("search", 0, "");

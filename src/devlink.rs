@@ -860,6 +860,9 @@ impl Runner {
             return;
         }
         crate::vm::stop::request_stop();
+        // Un `ui.message` en pantalla espera al usuario sin plazo: que no retenga la parada.
+        #[cfg(all(feature = "ui", any(unix, windows), not(target_arch = "wasm32")))]
+        ray_runtime::ui::cancel_shell_requests();
         let deadline = std::time::Instant::now() + STOP_GRACE;
         while !handle.is_finished() {
             if std::time::Instant::now() > deadline {

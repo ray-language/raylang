@@ -1414,6 +1414,9 @@ final class RayNav {
             });
             MenuItem item = menu.add(Menu.NONE, Menu.NONE, Menu.NONE, "Search");
             item.setIcon(android.R.drawable.ic_menu_search);
+            if (android.os.Build.VERSION.SDK_INT >= 26) { // la lupa del framework es gris y con relieve
+                item.setIconTintList(android.content.res.ColorStateList.valueOf(tint));
+            }
             item.setActionView(search);
             item.setShowAsAction(MenuItem.SHOW_AS_ACTION_ALWAYS | MenuItem.SHOW_AS_ACTION_COLLAPSE_ACTION_VIEW);
         } else {

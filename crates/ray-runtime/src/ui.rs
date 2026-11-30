@@ -1632,10 +1632,6 @@ fn app_appearance_pref() -> &'static Mutex<Option<Appearance>> {
     PREF.get_or_init(|| Mutex::new(None))
 }
 
-/// M441: la apariencia de TODA la app (`set_appearance(0, …)`): en macOS `NSApp.appearance`
-/// (también el panel About y las ventanas futuras); en Linux el ajuste GTK
-/// `gtk-application-prefer-dark-theme` (que ya es global); en Windows, cada ventana abierta y,
-/// vía `app_appearance_pref`, las que se abran después.
 /// ray-elements #519: la apariencia de las piezas nativas en el shell móvil (iOS: el estilo de
 /// la ventana, que siguen la barra de pestañas, la de navegación, los menús y las alertas). Un
 /// shell anterior, o Android (donde el modo lo fija el sistema), no hacen nada.
@@ -1651,6 +1647,10 @@ fn shell_appearance(a: Appearance) {
     }
 }
 
+/// M441: la apariencia de TODA la app (`set_appearance(0, …)`): en macOS `NSApp.appearance`
+/// (también el panel About y las ventanas futuras); en Linux el ajuste GTK
+/// `gtk-application-prefer-dark-theme` (que ya es global); en Windows, cada ventana abierta y,
+/// vía `app_appearance_pref`, las que se abran después.
 pub fn app_appearance(mode: &str) -> Result<(), String> {
     let a = Appearance::parse(mode).ok_or_else(|| format!("ui: unknown appearance '{mode}' (system | light | dark)"))?;
     *app_appearance_pref().lock().unwrap() = Some(a);
@@ -3361,13 +3361,6 @@ fn parent_native(parent: i64) -> Option<usize> {
     }
 }
 
-/// M259 (ray-sublime): menú CONTEXTUAL — los `items` (mismo codificado que `menu`) aparecen en la
-/// posición actual del puntero, sobre la ventana `id`. La llamada vuelve en cuanto el menú se
-/// muestra; la elección llega como evento `("menu", id, tag)` — los roles estándar (M255) actúan
-/// en nativo. El menú vive lo que dura abierto: sus tags se registran mientras (para
-/// `set_menu_item`) y se purgan al cerrarse. Patrón típico: la página captura `contextmenu`,
-/// manda un `"message"` y el programa responde con `popup_menu`. `Err` con ventana
-/// cerrada/desconocida o item inválido. Headless: registra los tags + traza.
 /// El diálogo de mensaje como lo recibe el shell móvil: `título·texto·estilo` y luego un
 /// registro por botón (campos por U+001F, registros por U+001E).
 #[cfg_attr(not(any(target_os = "ios", target_os = "android")), allow(dead_code))]
@@ -3511,6 +3504,13 @@ fn nav_bar_op(id: i64, op: &str, arg: &str) -> Result<(), String> {
     Err("ui: a native nav bar is unsupported on this platform (iOS and Android only); show your own in the page".to_string())
 }
 
+/// M259 (ray-sublime): menú CONTEXTUAL — los `items` (mismo codificado que `menu`) aparecen en la
+/// posición actual del puntero, sobre la ventana `id`. La llamada vuelve en cuanto el menú se
+/// muestra; la elección llega como evento `("menu", id, tag)` — los roles estándar (M255) actúan
+/// en nativo. El menú vive lo que dura abierto: sus tags se registran mientras (para
+/// `set_menu_item`) y se purgan al cerrarse. Patrón típico: la página captura `contextmenu`,
+/// manda un `"message"` y el programa responde con `popup_menu`. `Err` con ventana
+/// cerrada/desconocida o item inválido. Headless: registra los tags + traza.
 pub fn popup_menu(id: i64, items: &[String]) -> Result<(), String> {
     // ray-elements #519: el punto de `popup_menu_at`, en coordenadas de la página.
     let (point, items) = match items.first().and_then(|first| first.strip_prefix(POPUP_AT)) {
@@ -4974,9 +4974,6 @@ mod mac {
         }
     }
 
-    /// M445 (pepa #331): `NSHapticFeedbackManager` — el trackpad Force Touch. Impactos →
-    /// `Generic` (0), `selection` → `Alignment` (1), notificaciones → `LevelChange` (2); con
-    /// `NSHapticFeedbackPerformanceTimeNow` (1). Sin hardware háptico el sistema lo ignora.
     /// #518: `NSWorkspace.accessibilityDisplayShouldReduceTransparency` (legible desde cualquier hilo).
     pub(super) fn reduce_transparency() -> bool {
         // SAFETY: mensajes estándar de AppKit; el getter devuelve un BOOL.
@@ -4988,6 +4985,9 @@ mod mac {
         }
     }
 
+    /// M445 (pepa #331): `NSHapticFeedbackManager` — el trackpad Force Touch. Impactos →
+    /// `Generic` (0), `selection` → `Alignment` (1), notificaciones → `LevelChange` (2); con
+    /// `NSHapticFeedbackPerformanceTimeNow` (1). Sin hardware háptico el sistema lo ignora.
     pub(super) fn haptic(kind: &str) {
         let pattern: i64 = match kind {
             "selection" => 1,

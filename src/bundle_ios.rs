@@ -817,7 +817,9 @@ static void rayApplyNavBar(NSString *spec) {
             item.hidesSearchBarWhenScrolling = NO;
             // Siempre arriba, bajo el título. iOS 26 la bajaría al pie de la pantalla, donde
             // esta barra (que no es hija de la de pestañas) taparía a la de pestañas.
-            item.preferredSearchBarPlacement = UINavigationItemSearchBarPlacementStacked;
+            if (@available(iOS 16.0, *)) { // en iOS 15 ya va bajo el título
+                item.preferredSearchBarPlacement = UINavigationItemSearchBarPlacementStacked;
+            }
         }
         item.searchController.searchBar.placeholder = field(4).length > 0 ? field(4) : nil;
     } else {
@@ -839,10 +841,24 @@ static void raySetNavBarHidden(BOOL hidden) {
 // Un UIAlertController: `spec` es `título·texto·estilo` y un registro por botón. La respuesta es
 // el índice del botón pulsado. Con dos o más, el último es el de cancelar (el estilo que iOS
 // destaca), como pide `ui.message`: «put Cancel last». iOS no pone icono: el estilo no cambia nada.
+static NSMutableDictionary<NSNumber *, NSNumber *> *rayOpenMessages; // id → índice de cancelar
+
+// La escena se va con alertas en pantalla: cada una contesta con su último botón (el de
+// cancelar), que es lo que ve el programa cuando el usuario la descarta. Sin esto `ui.message`,
+// que espera sin plazo, dejaría colgado al hilo del programa.
+static void rayAnswerOpenMessages(void) {
+    NSDictionary<NSNumber *, NSNumber *> *open = [rayOpenMessages copy];
+    [rayOpenMessages removeAllObjects];
+    for (NSNumber *key in open) {
+        ray_ui_request_result(key.longLongValue, open[key].stringValue.UTF8String, NULL);
+    }
+}
+
 static void rayMessage(long long id, NSString *spec) {
     UIViewController *top = rayWebView.window.rootViewController;
     while (top.presentedViewController != nil) { top = top.presentedViewController; }
-    if (top == nil) {
+    // Sin ventana, UIKit no presenta nada y tampoco avisa.
+    if (top == nil || top.view.window == nil) {
         ray_ui_request_result(id, NULL, "ui: no window to show the message");
         return;
     }
@@ -857,9 +873,12 @@ static void rayMessage(long long id, NSString *spec) {
     for (NSUInteger i = 0; i < count; i++) {
         UIAlertActionStyle style = (count > 1 && i == count - 1) ? UIAlertActionStyleCancel : UIAlertActionStyleDefault;
         [alert addAction:[UIAlertAction actionWithTitle:records[i + 1] style:style handler:^(UIAlertAction *a) {
+          [rayOpenMessages removeObjectForKey:@(id)];
           ray_ui_request_result(id, [NSString stringWithFormat:@"%lu", (unsigned long)i].UTF8String, NULL);
         }]];
     }
+    if (rayOpenMessages == nil) { rayOpenMessages = [NSMutableDictionary new]; }
+    rayOpenMessages[@(id)] = @(count > 0 ? count - 1 : 0);
     [top presentViewController:alert animated:YES completion:nil];
 }
 
@@ -1040,6 +1059,7 @@ static void ray_request(long long id, const char *op, const char *arg) {
 /*RAY_DEV_LINK_METHOD*/
 
 - (void)sceneDidDisconnect:(UIScene *)scene {
+    rayAnswerOpenMessages(); // las alertas mueren con la escena: que el programa no las espere
     rayWebView = nil; // la vista muere con la escena; el programa sigue
     rayContent = nil;
     rayNavController = nil; // las barras renacen con la escena (rayLastNav, rayLastTabs)
@@ -2123,6 +2143,10 @@ mod tests {
         for needle in [
             "ray_ui_set_request_handler(ray_request);\n      ray_ui_shell_capabilities(127);",
             "rayWebView.window.overrideUserInterfaceStyle = rayAppearance;",
+            // Revisión 1.27.120: API de iOS 16 tras su guarda (el destino es 15) y las alertas
+            // que mueren con la escena contestan.
+            "if (@available(iOS 16.0, *)) { // en iOS 15 ya va bajo el título",
+            "rayAnswerOpenMessages(); // las alertas mueren con la escena: que el programa no las espere",
             // La hoja de compartir (`ui.share`); en el iPad es un popover y necesita su ancla.
             "if ([o isEqualToString:@\"share\"]) {",
             "sheet.popoverPresentationController.sourceView = rayWebView;",

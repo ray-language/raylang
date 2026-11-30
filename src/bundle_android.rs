@@ -278,13 +278,6 @@ public class MainActivity extends Activity {
     // en segundo plano, para que el sistema no mate el proceso (y con él std/audio).
     static final boolean RAY_BACKGROUND_AUDIO = /*RAY_BACKGROUND_AUDIO*/false;
 
-    // rayplay #177: la página sigue al sistema con `prefers-color-scheme`, como en iOS y el
-    // escritorio. Desde la API 33 el WebView lo deriva del atributo `isLightTheme` del tema
-    // (RayTheme: `values/` claro, `values-night/` oscuro) y basta con no recrear la Activity
-    // (`uiMode` en configChanges). En la 29–32 hay que pedirlo con force dark, y SOLO para las
-    // páginas que traen tema oscuro propio: sin oscurecer algorítmicamente las demás.
-    // rayplay #181: los iconos de las barras del sistema (hora, batería, navegación) siguen al
-    // modo — oscuros sobre el fondo claro, claros sobre el oscuro. El tema lo pide al arrancar
     // #519: la columna del WebView y la barra nativa que lleva debajo (null = ninguna).
     private android.widget.LinearLayout rayColumn;
     private android.widget.FrameLayout rayFrame;
@@ -313,7 +306,8 @@ public class MainActivity extends Activity {
     }
 
     // #519: una vista de 1 px en el punto (x, y) de la página (px de CSS = dp), para anclar un
-    // menú del sistema. Los márgenes cuentan desde el relleno del marco, como el WebView.
+    // menú del sistema. Los márgenes cuentan desde el relleno del marco; el WebView empieza
+    // más abajo cuando lleva encima la barra de navegación.
     android.view.View rayAnchorAt(int x, int y) {
         float density = getResources().getDisplayMetrics().density;
         if (rayAnchor == null) {
@@ -321,8 +315,8 @@ public class MainActivity extends Activity {
             rayFrame.addView(rayAnchor);
         }
         android.widget.FrameLayout.LayoutParams lp = new android.widget.FrameLayout.LayoutParams(1, 1);
-        lp.leftMargin = Math.round(x * density);
-        lp.topMargin = Math.round(y * density);
+        lp.leftMargin = Math.round(x * density) + (rayWeb != null ? rayWeb.getLeft() : 0);
+        lp.topMargin = Math.round(y * density) + (rayWeb != null ? rayWeb.getTop() : 0);
         rayAnchor.setLayoutParams(lp);
         return rayAnchor;
     }
@@ -349,6 +343,14 @@ public class MainActivity extends Activity {
         }
     }
 
+
+    // rayplay #177: la página sigue al sistema con `prefers-color-scheme`, como en iOS y el
+    // escritorio. Desde la API 33 el WebView lo deriva del atributo `isLightTheme` del tema
+    // (RayTheme: `values/` claro, `values-night/` oscuro) y basta con no recrear la Activity
+    // (`uiMode` en configChanges). En la 29–32 hay que pedirlo con force dark, y SOLO para las
+    // páginas que traen tema oscuro propio: sin oscurecer algorítmicamente las demás.
+    // rayplay #181: los iconos de las barras del sistema (hora, batería, navegación) siguen al
+    // modo — oscuros sobre el fondo claro, claros sobre el oscuro. El tema lo pide al arrancar
     // (`windowLightStatusBar`), pero como la Activity no se recrea al cambiar de modo hay que
     // reaplicarlo a mano: API 30+ por WindowInsetsController; antes, por los flags de systemUi.
     @SuppressWarnings("deprecation")
@@ -549,6 +551,7 @@ public class MainActivity extends Activity {
     @Override
     public void onDestroy() {
         RayNotify.activityGone();
+        RayDialog.activityGone();
         super.onDestroy();
     }
     /*RAY_DEV_LINK_METHOD*/
@@ -1029,10 +1032,18 @@ import android.graphics.drawable.Drawable;
 import java.io.ByteArrayOutputStream;
 
 final class RayIcons {
+    // Los iconos ya decodificados y escalados, por `spec`: cada `tab_bar` / `nav_bar` (cambiar
+    // un badge, un título) los pide todos otra vez, en el main thread.
+    private static final java.util.HashMap<String, Bitmap> cache = new java.util.HashMap<>();
+
     // `spec` lista formas separadas por `|` y gana la primera que Android entiende:
     // `ray://app/<ruta>` (un recurso montado) o la ruta de un archivo; `sf:` es de Apple y se
     // salta. Si pedía icono y ninguna sirve, queda dicho en el log (`adb logcat -s ray`).
     static Drawable load(Context c, String spec, String what) {
+        Bitmap cached = cache.get(spec);
+        if (cached != null) {
+            return new BitmapDrawable(c.getResources(), cached);
+        }
         for (String form : spec.split("\\|", -1)) {
             if (form.isEmpty() || form.startsWith("sf:")) {
                 continue;
@@ -1043,7 +1054,12 @@ final class RayIcons {
                 // un menú dibuja el bitmap a su tamaño propio.
                 int h = Math.round(24 * c.getResources().getDisplayMetrics().density);
                 int w = Math.max(1, Math.round((float) h * bmp.getWidth() / bmp.getHeight()));
-                return new BitmapDrawable(c.getResources(), Bitmap.createScaledBitmap(bmp, w, h, true));
+                Bitmap scaled = Bitmap.createScaledBitmap(bmp, w, h, true);
+                if (cache.size() >= 64) {
+                    cache.clear();
+                }
+                cache.put(spec, scaled);
+                return new BitmapDrawable(c.getResources(), scaled);
             }
         }
         if (!spec.isEmpty()) {
@@ -1189,6 +1205,21 @@ import android.app.AlertDialog;
 import android.content.DialogInterface;
 
 final class RayDialog {
+    // Los diálogos en pantalla. Una Activity que se destruye (pantalla dividida, idioma, tamaño
+    // de letra…) se lleva su ventana sin avisar al `OnDismissListener`: `activityGone` los cierra
+    // antes, y cada uno contesta con su último botón. `ui.message` espera sin plazo.
+    private static final java.util.ArrayList<AlertDialog> open = new java.util.ArrayList<>();
+
+    static void activityGone() {
+        for (AlertDialog d : new java.util.ArrayList<>(open)) {
+            try {
+                d.dismiss();
+            } catch (RuntimeException e) {
+                // la ventana ya no estaba: el aviso de cierre llega igual
+            }
+        }
+    }
+
     // Una petición `message` de RayBridge.onRequest, en el main thread. `spec`:
     // `título·texto·estilo` (U+001F) y un registro por botón (U+001E), de 1 a 3.
     static void apply(final long id, String spec) {
@@ -1226,13 +1257,14 @@ final class RayDialog {
             b.setOnDismissListener(new DialogInterface.OnDismissListener() {
                 @Override
                 public void onDismiss(DialogInterface d) {
+                    open.remove(d);
                     if (!answered[0]) { // atrás, tocar fuera o la Activity que se va: el último botón
                         answered[0] = true;
                         RayBridge.requestResult(id, String.valueOf(count - 1), null);
                     }
                 }
             });
-            b.show();
+            open.add(b.show());
         } catch (RuntimeException e) {
             RayBridge.requestResult(id, null, "ui: message: " + e);
         }
@@ -1296,6 +1328,7 @@ final class RayNav {
     private static String last;       // la última barra pedida (la Activity se recrea)
     private static String lastSearch = "";
     private static final ArrayList<String> tags = new ArrayList<>();
+    private static final int SEARCH_ID = 60000; // el item de la búsqueda (los botones: 1..n)
 
     // Una petición `nav_bar` / `nav_bar_hidden` / `nav_bar_remove` de RayBridge.onRequest, en el
     // main thread.
@@ -1378,7 +1411,18 @@ final class RayNav {
         int tint = a.getTheme().resolveAttribute(android.R.attr.textColorPrimary, color, true) && color.resourceId != 0
             ? a.getColor(color.resourceId) : 0xff808080;
         Menu menu = bar.getMenu();
-        menu.clear();
+        // Todo menos la búsqueda: quitarla con el campo abierto lo cerraría y borraría el texto
+        // a media escritura (la página suele llamar a `nav_bar` al recibir cada "search").
+        for (boolean again = true; again;) {
+            again = false;
+            for (int i = 0; i < menu.size(); i++) {
+                if (menu.getItem(i).getItemId() != SEARCH_ID) {
+                    menu.removeItem(menu.getItem(i).getItemId());
+                    again = true;
+                    break;
+                }
+            }
+        }
         tags.clear();
         ArrayList<String> records = new ArrayList<>();
         for (int s = 1; s < sections.length; s++) {
@@ -1391,10 +1435,16 @@ final class RayNav {
         RayMenu.fill(menu, records.toArray(new String[0]), new int[] {0}, 0, new int[] {0}, tags, a, tint);
         for (int i = 0; i < menu.size(); i++) { // en la barra, no en el desbordamiento
             MenuItem item = menu.getItem(i);
+            if (item.getItemId() == SEARCH_ID) {
+                continue;
+            }
             item.setShowAsAction(item.getIcon() != null ? MenuItem.SHOW_AS_ACTION_ALWAYS
                 : MenuItem.SHOW_AS_ACTION_ALWAYS | MenuItem.SHOW_AS_ACTION_WITH_TEXT);
         }
-        if (head.length > 3 && "1".equals(head[3])) {
+        MenuItem found = menu.findItem(SEARCH_ID);
+        if (head.length > 3 && "1".equals(head[3]) && found != null) {
+            ((SearchView) found.getActionView()).setQueryHint(head.length > 4 ? head[4] : "");
+        } else if (head.length > 3 && "1".equals(head[3])) {
             SearchView search = new SearchView(bar.getContext());
             search.setQueryHint(head.length > 4 ? head[4] : "");
             search.setOnQueryTextListener(new SearchView.OnQueryTextListener() {
@@ -1412,7 +1462,7 @@ final class RayNav {
                     return true;
                 }
             });
-            MenuItem item = menu.add(Menu.NONE, Menu.NONE, Menu.NONE, "Search");
+            MenuItem item = menu.add(Menu.NONE, SEARCH_ID, SEARCH_ID, "Search"); // el orden: la última
             item.setIcon(android.R.drawable.ic_menu_search);
             if (android.os.Build.VERSION.SDK_INT >= 26) { // la lupa del framework es gris y con relieve
                 item.setIconTintList(android.content.res.ColorStateList.valueOf(tint));
@@ -1420,6 +1470,7 @@ final class RayNav {
             item.setActionView(search);
             item.setShowAsAction(MenuItem.SHOW_AS_ACTION_ALWAYS | MenuItem.SHOW_AS_ACTION_COLLAPSE_ACTION_VIEW);
         } else {
+            menu.removeItem(SEARCH_ID);
             lastSearch = "";
         }
         sync();
@@ -1563,6 +1614,11 @@ final class RayTabs {
 /// Las reglas de R8 del shell (`[android] material`): el runtime nativo llama a las clases del
 /// shell POR NOMBRE (JNI: `RayBridge.onRequest`, `pushEvent`…) y el manifiesto las instancia;
 /// R8 no ve esos usos y las borraría o renombraría.
+/// Con `shrinkResources`, lo que el reductor no ve referenciado se vacía. Los sonidos de
+/// `[android] sounds` se buscan por nombre en ejecución (`getIdentifier`), así que hay que
+/// declararlos a mano: todo `res/raw` se conserva. (Un comentario XML no admite `--`.)
+const RESOURCES_KEEP_XML: &str = "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<!-- Generated by ray bundle. [android] sounds are looked up by name at run time. -->\n<resources xmlns:tools=\"http://schemas.android.com/tools\" tools:keep=\"@raw/*\" />\n";
+
 const PROGUARD_RULES: &str = "# Generated by `ray bundle --android`. The native runtime calls the shell by name (JNI).\n-keep class org.raylang.shell.** { *; }\n";
 
 /// M442 (IDEAS §121): `std/notify` en Android. TODO el trabajo vive aquí, en Java, para que las
@@ -3446,7 +3502,9 @@ pub fn write_project(
     // Regenerar sin el opt-in no debe dejar atrás la clase que ya no compila.
     let _ = std::fs::remove_file(dir.join("app/src/main/java/org/raylang/shell/RayTabs.java"));
     let _ = std::fs::remove_file(dir.join("app/proguard-rules.pro"));
+    let _ = std::fs::remove_file(dir.join("app/src/main/res/raw/ray_keep.xml"));
     if material {
+        write("app/src/main/res/raw/ray_keep.xml", RESOURCES_KEEP_XML)?;
         write("app/src/main/java/org/raylang/shell/RayTabs.java", RAY_TABS_JAVA)?;
         write("app/proguard-rules.pro", PROGUARD_RULES)?;
     }
@@ -3672,7 +3730,7 @@ mod tests {
     /// Regenerar sin el opt-in retira lo que el anterior dejó.
     #[test]
     fn material_is_opt_in_and_brings_the_native_tab_bar() {
-        let base = std::env::temp_dir().join("ray_android_material");
+        let base = std::env::temp_dir().join(format!("ray_android_material_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&base);
         let read = |rel: &str| std::fs::read_to_string(base.join(rel)).unwrap();
         let java = "app/src/main/java/org/raylang/shell";
@@ -3680,6 +3738,14 @@ mod tests {
         let gradle = read("app/build.gradle");
         assert!(gradle.contains("implementation 'com.google.android.material:material:1.12.0'") && gradle.contains("minifyEnabled true") && gradle.contains("'proguard-rules.pro'"), "{gradle}");
         assert!(read("app/proguard-rules.pro").contains("-keep class org.raylang.shell.** { *; }"));
+        // `shrinkResources` vaciaría los sonidos de `[android] sounds`, que se piden por nombre.
+        assert!(read("app/src/main/res/raw/ray_keep.xml").contains("tools:keep=\"@raw/*\""));
+        // Revisión 1.27.120: un diálogo no deja colgado al programa si la Activity muere, el
+        // ancla del menú cuenta la barra de navegación y la búsqueda sobrevive a un `nav_bar`.
+        let main = read(&format!("{java}/MainActivity.java"));
+        assert!(main.contains("RayDialog.activityGone();") && main.contains("+ (rayWeb != null ? rayWeb.getTop() : 0);"));
+        assert!(read(&format!("{java}/RayDialog.java")).contains("open.add(b.show());"));
+        assert!(read(&format!("{java}/RayNav.java")).contains("if (menu.getItem(i).getItemId() != SEARCH_ID) {"));
         let tabs = read(&format!("{java}/RayTabs.java"));
         for needle in ["new BottomNavigationView(new ContextThemeWrapper(a,", "RayBridge.pushEvent(\"tab\", 0, tags[item.getItemId()]);", "a.raySetBottomBar(bar != null && !hidden ? bar : null);", "item.setIcon(RayIcons.load(a, f.length > 2 ? f[2] : \"\", \"tab\"));"] {
             assert!(tabs.contains(needle), "{needle}");
@@ -3691,6 +3757,7 @@ mod tests {
         // Sin el opt-in, sobre el MISMO directorio.
         write_project(&base, "App", "org.example.app", "1.0.0", 1, "'arm64-v8a'", false, false, false, None, false, false, false, false).unwrap();
         assert!(!base.join(format!("{java}/RayTabs.java")).exists() && !base.join("app/proguard-rules.pro").exists());
+        assert!(!base.join("app/src/main/res/raw/ray_keep.xml").exists());
         let gradle = read("app/build.gradle");
         assert!(!gradle.contains("material") && !gradle.contains("minifyEnabled"), "{gradle}");
         let (bridge, main) = (read(&format!("{java}/RayBridge.java")), read(&format!("{java}/MainActivity.java")));

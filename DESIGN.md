@@ -22992,3 +22992,47 @@ reales con `adb shell input tap` (evento al elegir y al repetir), ocultar, mostr
 volver a poner (la página pasa de 512 a 592 px y vuelve), el build de release con R8 instalado y
 en marcha, y el shell sin opt-in (compila, sin `RayTabs`, con su `Err`). No se probó el giro de
 pantalla ni el teclado.
+
+## 497. El menú contextual del sistema en móvil: `ui.popup_menu_at` (ray-elements #519, nov 2026)
+
+**La pregunta** fue cómo tener un menú con Liquid Glass. Se probaron las opciones en el simulador:
+
+| Opción | Resultado |
+|---|---|
+| `UIMenu` abierto por programa | el menú real, Liquid Glass en iOS 26; exige iOS 17.4 |
+| `UIEditMenuInteraction` | es la barra horizontal de copiar/pegar, no un menú de app |
+| Hoja de acciones | sin marcas ni submenús: es otro componente |
+| Menú HTML con el material por CSS (#517) | API privada de WebKit |
+
+**iOS.** UIKit solo presenta un `UIMenu` desde un control. El ancla es un `UIButton` invisible
+de 1 pt, hijo del webview y colocado en el punto pedido, con el menú como acción primaria;
+`performPrimaryAction` (iOS 17.4) lo abre sin toque. Un separador parte el nivel en grupos
+«inline», que es como UIKit dibuja la línea. Antes de 17.4 el shell contesta `Err`.
+
+**Android.** El `PopupMenu` del framework, sin Material: va en el shell base. El ancla es una
+vista de 1 px en el marco, con márgenes en dp (un px de CSS es un dp). Los separadores son
+grupos con `setGroupDividerEnabled` (API 28) y los iconos se fuerzan (API 29) y se tiñen con el
+color del texto, para que una imagen propia sea plantilla también aquí.
+
+**La API.** `ui.popup_menu_at(h, x, y, items)`, con el punto en px de CSS de la ventana gráfica
+(lo que da `getBoundingClientRect()`). Una función nueva y no un cambio de `popup_menu`: en
+escritorio el menú sale en el puntero, y en un teléfono no hay puntero. El punto viaja como un
+primer elemento de la lista de items (`\u{1}at\tx\ty`), así que no hay builtin nuevo; al shell
+llega aplanado, con la profundidad de cada item (`popup_wire`). En escritorio `popup_menu_at` se
+abre en el puntero: anclarlo a un punto en los tres backends queda para cuando alguien lo pida.
+
+- Capacidad 4 del shell (`CAP_POPUP_MENU`), en iOS y en Android con o sin Material.
+- Los items `role:*` son `Err` en móvil: no hay cadena de respondedores que los atienda.
+- El estilo destructivo (rojo) queda fuera: sería un campo más en `MenuItem`.
+
+**Los iconos** comparten código con la barra (`rayNativeIcon`, `RayIcons.java`). Una prueba con
+pestañas que solo traían `sf:` dejó la barra de Android sin iconos y sin aviso: ahora, si
+`icon` no está vacío y ninguna forma sirve en esa plataforma, el shell lo dice en el log. En
+Android la imagen se escala a 24 dp: un menú dibuja el bitmap a su tamaño propio, y un PNG de
+150 px descolocaba los títulos.
+
+**Verificado:** iOS 26.5 y 17.5 en simulador (aspecto, punto, iconos, marca, desactivado,
+submenú, separador); Android 15 en emulador con el build de release, incluido un toque real
+(`adb shell input tap`) que devolvió `("menu", 0, "pin")`. En iOS no se tocó ningún item: el
+menú vive en una ventana del sistema a la que la sonda no llega.
+

@@ -489,6 +489,7 @@ The same `main` runs in all three places, but the system underneath does not beh
 | Notifications (`std/notify`) | the notification center (in a `.app`) or libnotify | `UNUserNotificationCenter`: permission, scheduled, actions, badge | channels, the Android 13+ permission, scheduled ones that survive a reboot (shell from 1.27.91 on) |
 | Alarms (`std/alarm`) | none (`"unsupported"`) | iOS 26+: AlarmKit, the system alert that breaks through silent mode and Focus (shell from 1.27.94 on); before iOS 26, `"unsupported"` | ring in a loop with the app closed: `setAlarmClock`, a foreground service and an alarm screen over the lock screen (shell from 1.27.93 on) |
 | `ui.tab_bar(h, tabs, selected)` | none (`Err`): the page shows its own bar | the system tab bar (`UITabBarController`, Liquid Glass on iOS 26) over the page; taps arrive as `"tab"` events; shell from 1.27.120 on | the Material 3 NavigationBar below the page, with `[android] material = true` (`Err` without it) |
+| `ui.popup_menu_at(h, x, y, items)` | opens at the pointer, like `ui.popup_menu` | the system menu (`UIMenu`, iOS 17.4+; Liquid Glass on iOS 26) anchored to a point of the page; the choice arrives as a `"menu"` event | the framework `PopupMenu` anchored to that point; same event |
 | `ui.reduce_transparency()` | macOS "Reduce transparency"; Windows "Transparency effects" off; `false` on Linux | "Reduce Transparency" in Accessibility; the change event needs a shell from 1.27.120 on | `false`: Android has no such setting |
 | `ui.haptic(kind)` | the Force Touch trackpad on macOS; a no-op on Linux/Windows | the UIKit feedback generators | `HapticFeedbackConstants` on the view, following the "touch feedback" setting (shell from 1.27.91 on) |
 | Safe areas | — | the webview fills the screen; the page reserves them with `env(safe-area-inset-*)` and `viewport-fit=cover` (shell from 1.27.91 on) | the page reserves them the same way |
@@ -577,5 +578,5 @@ And what is declared in `ray.toml`:
 The same Notes, now also on the **desktop**: macOS, Linux and Windows with native menus, dialogs
 and SQLite, in the [cross-platform app](cross-platform.en.md).
 
-<!-- sync: sha256:8ed3377486b0 -->
-<!-- sync: sha256:8ed3377486b0 -->
+<!-- sync: sha256:6d43eb83e67a -->
+<!-- sync: sha256:6d43eb83e67a -->

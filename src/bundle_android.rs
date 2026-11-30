@@ -287,8 +287,24 @@ public class MainActivity extends Activity {
     // modo — oscuros sobre el fondo claro, claros sobre el oscuro. El tema lo pide al arrancar
     // #519: la columna del WebView y la barra nativa que lleva debajo (null = ninguna).
     private android.widget.LinearLayout rayColumn;
-    private android.view.View rayFrame;
+    private android.widget.FrameLayout rayFrame;
     private android.view.View rayBottomBar;
+    private android.view.View rayAnchor;
+
+    // #519: una vista de 1 px en el punto (x, y) de la página (px de CSS = dp), para anclar un
+    // menú del sistema. Los márgenes cuentan desde el relleno del marco, como el WebView.
+    android.view.View rayAnchorAt(int x, int y) {
+        float density = getResources().getDisplayMetrics().density;
+        if (rayAnchor == null) {
+            rayAnchor = new android.view.View(this);
+            rayFrame.addView(rayAnchor);
+        }
+        android.widget.FrameLayout.LayoutParams lp = new android.widget.FrameLayout.LayoutParams(1, 1);
+        lp.leftMargin = Math.round(x * density);
+        lp.topMargin = Math.round(y * density);
+        rayAnchor.setLayoutParams(lp);
+        return rayAnchor;
+    }
 
     // Pone `bar` bajo el WebView (o la quita con null) y rehace los insets.
     void raySetBottomBar(android.view.View bar) {
@@ -938,6 +954,10 @@ public final class RayBridge {
                 requestResult(Long.parseLong(id), null, "notify: the shell has no context yet");
                 return;
             }
+            if (op.equals("popup_menu")) { // #519: ui.popup_menu_at
+                RayMenu.apply(Long.parseLong(id), arg);
+                return;
+            }
             /*RAY_TABS_REQUEST*/
             if (op.startsWith("midi_")) { // M467: std/midi
                 RayMidi.apply(c, Long.parseLong(id), op, arg);
@@ -963,16 +983,175 @@ public final class RayBridge {
 }
 "#;
 
+/// ray-elements #519: el icono de un control nativo (pestaña, item de menú), común a los
+/// controles del shell. Siempre en el proyecto: no toca Material.
+const RAY_ICONS_JAVA: &str = r#"package org.raylang.shell;
+
+import android.content.Context;
+import android.graphics.Bitmap;
+import android.graphics.BitmapFactory;
+import android.graphics.drawable.BitmapDrawable;
+import android.graphics.drawable.Drawable;
+import java.io.ByteArrayOutputStream;
+
+final class RayIcons {
+    // `spec` lista formas separadas por `|` y gana la primera que Android entiende:
+    // `ray://app/<ruta>` (un recurso montado) o la ruta de un archivo; `sf:` es de Apple y se
+    // salta. Si pedía icono y ninguna sirve, queda dicho en el log (`adb logcat -s ray`).
+    static Drawable load(Context c, String spec, String what) {
+        for (String form : spec.split("\\|", -1)) {
+            if (form.isEmpty() || form.startsWith("sf:")) {
+                continue;
+            }
+            Bitmap bmp = form.startsWith("ray://") ? mounted(form) : BitmapFactory.decodeFile(form);
+            if (bmp != null && bmp.getHeight() > 0) {
+                // Al tamaño de icono del sistema (24 dp de alto), tenga los píxeles que tenga:
+                // un menú dibuja el bitmap a su tamaño propio.
+                int h = Math.round(24 * c.getResources().getDisplayMetrics().density);
+                int w = Math.max(1, Math.round((float) h * bmp.getWidth() / bmp.getHeight()));
+                return new BitmapDrawable(c.getResources(), Bitmap.createScaledBitmap(bmp, w, h, true));
+            }
+        }
+        if (!spec.isEmpty()) {
+            android.util.Log.w("ray", "ui: no usable icon for a " + what + " in '" + spec
+                + "' (ray://app/<path> or an image file; sf: symbols exist on Apple systems only)");
+        }
+        return null;
+    }
+
+    // Los bytes de `ray://app/…`, del mismo resolvedor que sirve la página.
+    private static Bitmap mounted(String url) {
+        long h = RayBridge.schemeOpen(url, "GET", null, null);
+        if (h == 0) {
+            return null;
+        }
+        try {
+            if (RayBridge.schemeStatus(h) != 200) {
+                return null;
+            }
+            ByteArrayOutputStream out = new ByteArrayOutputStream();
+            for (byte[] chunk; (chunk = RayBridge.schemeRead(h)) != null && chunk.length > 0;) {
+                out.write(chunk, 0, chunk.length);
+            }
+            byte[] data = out.toByteArray();
+            return BitmapFactory.decodeByteArray(data, 0, data.length);
+        } finally {
+            RayBridge.schemeClose(h);
+        }
+    }
+
+    private RayIcons() {}
+}
+"#;
+
+/// ray-elements #519: el menú contextual del sistema (`ui.popup_menu_at`) — el `PopupMenu` del
+/// framework, anclado a una vista de 1 px que `MainActivity` coloca en el punto pedido. La
+/// elección vuelve como evento ("menu", 0, tag). Siempre en el proyecto: no toca Material.
+const RAY_MENU_JAVA: &str = r#"package org.raylang.shell;
+
+import android.graphics.drawable.Drawable;
+import android.view.Menu;
+import android.view.MenuItem;
+import android.view.SubMenu;
+import android.view.View;
+import android.widget.PopupMenu;
+import java.util.ArrayList;
+
+final class RayMenu {
+    // Una petición `popup_menu` de RayBridge.onRequest, en el main thread. `spec`: el punto
+    // primero (`x` U+001F `y`, en px de CSS) y los items en preorden, separados por U+001E:
+    // `profundidad·clase·tag·título·icono·enabled·checked`, clase `i`, `s` (separador) o `m`.
+    static void apply(long id, String spec) {
+        MainActivity a = MainActivity.rayCurrent;
+        if (a == null) {
+            RayBridge.requestResult(id, null, "ui: no activity to show the menu");
+            return;
+        }
+        try {
+            String[] records = spec.split("\u001e", -1);
+            String[] point = records[0].split("\u001f", -1);
+            View anchor = a.rayAnchorAt(Integer.parseInt(point[0]), Integer.parseInt(point[1]));
+            PopupMenu popup = new PopupMenu(a, anchor);
+            if (android.os.Build.VERSION.SDK_INT >= 29) {
+                popup.setForceShowIcon(true);
+            }
+            if (android.os.Build.VERSION.SDK_INT >= 28) {
+                popup.getMenu().setGroupDividerEnabled(true); // la línea entre grupos = separador
+            }
+            // Una plantilla: el icono toma el color del texto del menú.
+            android.util.TypedValue tv = new android.util.TypedValue();
+            int tint = a.getTheme().resolveAttribute(android.R.attr.textColorPrimary, tv, true) && tv.resourceId != 0
+                ? a.getColor(tv.resourceId) : 0xff808080;
+            final ArrayList<String> tags = new ArrayList<>();
+            fill(popup.getMenu(), records, new int[] {1}, 0, new int[] {0}, tags, a, tint);
+            popup.setOnMenuItemClickListener(new PopupMenu.OnMenuItemClickListener() {
+                @Override
+                public boolean onMenuItemClick(MenuItem item) {
+                    int i = item.getItemId() - 1; // 0 = la cabecera de un submenú
+                    if (i >= 0 && i < tags.size()) {
+                        RayBridge.pushEvent("menu", 0, tags.get(i));
+                    }
+                    return true;
+                }
+            });
+            anchor.post(new Runnable() { // con el ancla ya colocada
+                @Override
+                public void run() {
+                    popup.show();
+                }
+            });
+            RayBridge.requestResult(id, "", null);
+        } catch (RuntimeException e) {
+            RayBridge.requestResult(id, null, "ui: popup_menu: " + e);
+        }
+    }
+
+    private static void fill(Menu menu, String[] records, int[] index, int depth, int[] group,
+                             ArrayList<String> tags, MainActivity a, int tint) {
+        while (index[0] < records.length) {
+            String[] f = records[index[0]].split("\u001f", -1);
+            if (f.length < 7 || Integer.parseInt(f[0]) < depth) {
+                break;
+            }
+            index[0]++;
+            if ("s".equals(f[1])) {
+                group[0]++;
+                continue;
+            }
+            Drawable icon = RayIcons.load(a, f[4], "menu item");
+            if (icon != null) {
+                icon.mutate().setTint(tint);
+            }
+            if ("m".equals(f[1])) {
+                SubMenu sub = menu.addSubMenu(group[0], Menu.NONE, Menu.NONE, f[3]);
+                sub.getItem().setIcon(icon);
+                if (android.os.Build.VERSION.SDK_INT >= 28) {
+                    sub.setGroupDividerEnabled(true);
+                }
+                fill(sub, records, index, depth + 1, group, tags, a, tint);
+                continue;
+            }
+            tags.add(f[2]);
+            MenuItem item = menu.add(group[0], tags.size(), Menu.NONE, f[3]);
+            item.setIcon(icon);
+            item.setEnabled(!"0".equals(f[5]));
+            if ("1".equals(f[6])) {
+                item.setCheckable(true);
+                item.setChecked(true);
+            }
+        }
+    }
+
+    private RayMenu() {}
+}
+"#;
+
 /// ray-elements #519: la barra de pestañas de Material 3 (`ui.tab_bar`). Solo entra al proyecto
 /// con `[android] material = true`: es la única clase del shell que toca la librería Material.
 /// La barra va DEBAJO del WebView (Material no la hace translúcida), en la columna que
 /// `MainActivity` mantiene; la elección del usuario vuelve como evento ("tab", 0, tag).
 const RAY_TABS_JAVA: &str = r#"package org.raylang.shell;
 
-import android.graphics.Bitmap;
-import android.graphics.BitmapFactory;
-import android.graphics.drawable.BitmapDrawable;
-import android.graphics.drawable.Drawable;
 import android.view.ContextThemeWrapper;
 import android.view.Menu;
 import android.view.MenuItem;
@@ -980,7 +1159,6 @@ import android.view.View;
 import com.google.android.material.badge.BadgeDrawable;
 import com.google.android.material.bottomnavigation.BottomNavigationView;
 import com.google.android.material.navigation.NavigationBarView;
-import java.io.ByteArrayOutputStream;
 
 final class RayTabs {
     private static BottomNavigationView bar;
@@ -1077,7 +1255,7 @@ final class RayTabs {
                 }
                 MenuItem item = menu.findItem(i);
                 item.setTitle(f.length > 1 ? f[1] : "");
-                item.setIcon(icon(a, f.length > 2 ? f[2] : ""));
+                item.setIcon(RayIcons.load(a, f.length > 2 ? f[2] : "", "tab"));
                 item.setEnabled(f.length <= 4 || !"0".equals(f[4]));
                 String badge = f.length > 3 ? f[3] : "";
                 if (badge.isEmpty()) {
@@ -1093,43 +1271,6 @@ final class RayTabs {
             applying = false;
         }
         sync();
-    }
-
-    // El icono de un control nativo: formas separadas por `|`, gana la primera que Android
-    // entiende — `ray://app/<ruta>` (un recurso montado) o la ruta de un archivo; `sf:` es de
-    // Apple y se salta. La imagen es una plantilla: Material la tiñe con el color del estado.
-    private static Drawable icon(android.content.Context c, String spec) {
-        for (String form : spec.split("\\|", -1)) {
-            if (form.isEmpty() || form.startsWith("sf:")) {
-                continue;
-            }
-            Bitmap bmp = form.startsWith("ray://") ? mounted(form) : BitmapFactory.decodeFile(form);
-            if (bmp != null) {
-                return new BitmapDrawable(c.getResources(), bmp);
-            }
-        }
-        return null;
-    }
-
-    // Los bytes de `ray://app/…`, del mismo resolvedor que sirve la página.
-    private static Bitmap mounted(String url) {
-        long h = RayBridge.schemeOpen(url, "GET", null, null);
-        if (h == 0) {
-            return null;
-        }
-        try {
-            if (RayBridge.schemeStatus(h) != 200) {
-                return null;
-            }
-            ByteArrayOutputStream out = new ByteArrayOutputStream();
-            for (byte[] chunk; (chunk = RayBridge.schemeRead(h)) != null && chunk.length > 0;) {
-                out.write(chunk, 0, chunk.length);
-            }
-            byte[] data = out.toByteArray();
-            return BitmapFactory.decodeByteArray(data, 0, data.length);
-        } finally {
-            RayBridge.schemeClose(h);
-        }
     }
 
     private RayTabs() {}
@@ -3028,9 +3169,9 @@ pub fn write_project(
     }
     // Con Material el shell declara la capacidad 2 (barra de pestañas) y atiende sus peticiones.
     let (tabs_caps, tabs_request, tabs_restore) = if material {
-        ("capabilities(3); // ray://app (1) + barra de pestañas nativa (2)", "if (op.startsWith(\"tab_bar\")) { RayTabs.apply(Long.parseLong(id), op, arg); return; } // #519", "RayTabs.restore(); // #519: la barra que había")
+        ("capabilities(7); // ray://app (1) + barra de pestañas nativa (2) + menú contextual (4)", "if (op.startsWith(\"tab_bar\")) { RayTabs.apply(Long.parseLong(id), op, arg); return; } // #519", "RayTabs.restore(); // #519: la barra que había")
     } else {
-        ("capabilities(1); // Este shell sirve ray://app (RayScheme)", "", "")
+        ("capabilities(5); // ray://app (1) + menú contextual nativo (4)", "", "")
     };
     write("app/src/main/AndroidManifest.xml", &android_manifest(icon, background_audio, url_scheme, exact_alarms, alarm, record_audio))?;
     write("app/src/main/res/xml/network_security_config.xml", NETWORK_SECURITY_XML)?;
@@ -3070,6 +3211,9 @@ pub fn write_project(
     write("app/src/main/java/org/raylang/shell/RayScheme.java", RAY_SCHEME_JAVA)?;
     write("app/src/main/java/org/raylang/shell/RayMedia.java", RAY_MEDIA_JAVA)?;
     write("app/src/main/java/org/raylang/shell/RayMidi.java", RAY_MIDI_JAVA)?;
+    // ray-elements #519: iconos y menú contextual nativos — siempre (framework, sin Material).
+    write("app/src/main/java/org/raylang/shell/RayIcons.java", RAY_ICONS_JAVA)?;
+    write("app/src/main/java/org/raylang/shell/RayMenu.java", RAY_MENU_JAVA)?;
     // M442 (IDEAS §121): std/notify — siempre (MainActivity y RayBridge las referencian); la
     // constante decide las alarmas exactas.
     let exact = if exact_alarms { "true" } else { "false" };
@@ -3251,11 +3395,11 @@ mod tests {
         assert!(gradle.contains("implementation 'com.google.android.material:material:1.12.0'") && gradle.contains("minifyEnabled true") && gradle.contains("'proguard-rules.pro'"), "{gradle}");
         assert!(read("app/proguard-rules.pro").contains("-keep class org.raylang.shell.** { *; }"));
         let tabs = read(&format!("{java}/RayTabs.java"));
-        for needle in ["new BottomNavigationView(new ContextThemeWrapper(a,", "RayBridge.pushEvent(\"tab\", 0, tags[item.getItemId()]);", "a.raySetBottomBar(bar != null && !hidden ? bar : null);", "form.startsWith(\"ray://\") ? mounted(form) : BitmapFactory.decodeFile(form)"] {
+        for needle in ["new BottomNavigationView(new ContextThemeWrapper(a,", "RayBridge.pushEvent(\"tab\", 0, tags[item.getItemId()]);", "a.raySetBottomBar(bar != null && !hidden ? bar : null);", "item.setIcon(RayIcons.load(a, f.length > 2 ? f[2] : \"\", \"tab\"));"] {
             assert!(tabs.contains(needle), "{needle}");
         }
         let bridge = read(&format!("{java}/RayBridge.java"));
-        assert!(bridge.contains("capabilities(3);") && bridge.contains("if (op.startsWith(\"tab_bar\")) { RayTabs.apply(Long.parseLong(id), op, arg); return; }"), "{bridge}");
+        assert!(bridge.contains("capabilities(7);") && bridge.contains("if (op.startsWith(\"tab_bar\")) { RayTabs.apply(Long.parseLong(id), op, arg); return; }"), "{bridge}");
         let main = read(&format!("{java}/MainActivity.java"));
         assert!(main.find("rayCurrent = this;").unwrap() < main.find("RayTabs.restore();").unwrap(), "la barra renace con la Activity ya publicada");
         // Sin el opt-in, sobre el MISMO directorio.
@@ -3264,7 +3408,12 @@ mod tests {
         let gradle = read("app/build.gradle");
         assert!(!gradle.contains("material") && !gradle.contains("minifyEnabled"), "{gradle}");
         let (bridge, main) = (read(&format!("{java}/RayBridge.java")), read(&format!("{java}/MainActivity.java")));
-        assert!(bridge.contains("capabilities(1);") && !bridge.contains("RayTabs") && !main.contains("RayTabs"));
+        assert!(bridge.contains("capabilities(5);") && !bridge.contains("RayTabs") && !main.contains("RayTabs"));
+        // El menú contextual y los iconos son del shell base (PopupMenu del framework).
+        assert!(bridge.contains("if (op.equals(\"popup_menu\")) {") && main.contains("android.view.View rayAnchorAt(int x, int y)"));
+        let menu = read(&format!("{java}/RayMenu.java"));
+        assert!(menu.contains("RayBridge.pushEvent(\"menu\", 0, tags.get(i));") && menu.contains("new PopupMenu(a, anchor)") && !menu.contains("material"));
+        assert!(read(&format!("{java}/RayIcons.java")).contains("form.startsWith(\"ray://\") ? mounted(form) : BitmapFactory.decodeFile(form)"));
         assert!(!bridge.contains("/*RAY_") && !main.contains("/*RAY_TABS"), "sin marcadores");
         // La columna y la barra inferior son del shell base: no dependen de Material.
         assert!(main.contains("void raySetBottomBar(android.view.View bar)") && main.contains("rayColumn.addView(web,"));

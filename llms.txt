@@ -676,7 +676,7 @@ buttons; click → event `"notification"` with `tag`; real icon+click need a `ra
 `ui.badge("3")` (Dock badge, "" clears), `ui.request_attention()` (bounce/highlight without focus);
 native message dialogs: `ui.message(title, text, ["Save", "Don't Save", "Cancel"]) -> Result<int,_>`
 (index pressed; dismiss = last button), `ui.message_styled(…, "warning"|"error", …)`, `ui.alert`,
-`ui.confirm(title, text, ok, cancel) -> Result<bool,_>` (message dialogs and menus are DESKTOP
+`ui.confirm(title, text, ok, cancel) -> Result<bool,_>` (message dialogs and the menu bar are DESKTOP
 only: on iOS and Android they return `Err` and show nothing — ask in the page; on Linux and
 Windows the menu bar is per window, and a `"panel"` or a window with a `parent` carries none
 unless `o.menu_bar = "show"`; `"hide"` removes it from any window); file dialogs with options:
@@ -686,7 +686,10 @@ unless `o.menu_bar = "show"`; `"hide"` removes it from any window); file dialogs
 sandbox (readable with `std/fs`; delete when done) — shell from raylang 1.27.48+; folder and save dialogs
 are still desktop only (`Err` on mobile);
 context menu: `ui.popup_menu(h, items)` at the mouse position (choice arrives as a `menu` event;
-wire it from the page's `contextmenu` via `window.ray.send`); window kinds: `o.kind = "panel"`
+wire it from the page's `contextmenu` via `window.ray.send`); on iOS/Android use
+`ui.popup_menu_at(h, x, y, items)` (x, y = CSS px of the viewport, e.g. a button's `getBoundingClientRect()`): the
+SYSTEM menu (iOS 17.4+ `UIMenu`, Android `PopupMenu`) with icons/checks/disabled/separators/submenus, same `menu`
+event; no `role:*` items there; on desktop it opens at the pointer; window kinds: `o.kind = "panel"`
 (floating utility palette) | `"borderless"` | `"full_content"` (1.27.23: the page runs under the
 title bar — macOS: transparent bar, hidden title, traffic lights over the page; reserve
 `window.ray.titlebar_height` px and mark the drag handle with `data-ray-drag`; the traffic lights

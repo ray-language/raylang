@@ -3283,7 +3283,40 @@ fn parent_native(parent: i64) -> Option<usize> {
 /// `set_menu_item`) y se purgan al cerrarse. Patrón típico: la página captura `contextmenu`,
 /// manda un `"message"` y el programa responde con `popup_menu`. `Err` con ventana
 /// cerrada/desconocida o item inválido. Headless: registra los tags + traza.
+/// `ui.popup_menu_at` manda el punto como un primer elemento de la lista de items
+/// (`\u{1}at\tx\ty`), para no necesitar otro builtin.
+const POPUP_AT: &str = "\u{1}at\t";
+
+/// El menú contextual como lo recibe el shell móvil: el punto primero (`x` U+001F `y`) y los
+/// items en preorden, separados por U+001E, cada uno
+/// `profundidad·clase·tag·título·icono·enabled·checked` con U+001F entre campos; la clase es
+/// `i` (item), `s` (separador) o `m` (abre un submenú con los de profundidad mayor que siguen).
+#[cfg_attr(not(any(target_os = "ios", target_os = "android", feature = "ui-shell")), allow(dead_code))]
+fn popup_wire(point: (i64, i64), items: &[MenuItemSpec]) -> String {
+    fn walk(items: &[MenuItemSpec], depth: usize, out: &mut String) {
+        let clean = |s: &str| s.replace(['\u{1e}', '\u{1f}', '\0'], "");
+        for it in items {
+            let kind = if it.is_separator() { "s" } else if it.submenu { "m" } else { "i" };
+            out.push('\u{1e}');
+            out.push_str(&[depth.to_string(), kind.to_string(), clean(&it.tag), clean(&it.label), clean(&it.icon), (it.enabled as u8).to_string(), (it.checked as u8).to_string()].join("\u{1f}"));
+            walk(&it.children, depth + 1, out);
+        }
+    }
+    let mut out = format!("{}\u{1f}{}", point.0, point.1);
+    walk(items, 0, &mut out);
+    out
+}
+
 pub fn popup_menu(id: i64, items: &[String]) -> Result<(), String> {
+    // ray-elements #519: el punto de `popup_menu_at`, en coordenadas de la página.
+    let (point, items) = match items.first().and_then(|first| first.strip_prefix(POPUP_AT)) {
+        Some(rest) => {
+            let (x, y) = rest.split_once('\t').ok_or_else(|| "ui: malformed popup position".to_string())?;
+            let parse = |v: &str| v.parse::<i64>().map_err(|_| "ui: malformed popup position".to_string());
+            (Some((parse(x)?, parse(y)?)), &items[1..])
+        }
+        None => (None, items),
+    };
     let decoded = decode_items(items)?;
     let map = windows().lock().unwrap();
     match map.get(&id) {
@@ -3293,7 +3326,10 @@ pub fn popup_menu(id: i64, items: &[String]) -> Result<(), String> {
             let mut tags = headless_menu_tags().lock().unwrap();
             tags.extend(MenuItemSpec::tags(&decoded));
             if ui_trace() {
-                eprintln!("[ui] popup {id} items {}", decoded.len());
+                match point {
+                    Some((x, y)) => eprintln!("[ui] popup {id} items {} at {x},{y}", decoded.len()),
+                    None => eprintln!("[ui] popup {id} items {}", decoded.len()),
+                }
                 if let Some(labels) = MenuItemSpec::shortcut_labels(&decoded) {
                     eprintln!("[ui] shortcut labels popup {id}: {labels}");
                 }
@@ -3301,7 +3337,23 @@ pub fn popup_menu(id: i64, items: &[String]) -> Result<(), String> {
             Ok(())
         }
         #[cfg(any(target_os = "ios", target_os = "android", feature = "ui-shell"))]
-        Some(WinState { win: Win::Shell, .. }) => Err("ui: context menus are not available on mobile (v1)".to_string()),
+        Some(WinState { win: Win::Shell, .. }) => {
+            // ray-elements #519: el menú del sistema (iOS: UIMenu; Android: PopupMenu), anclado
+            // a un punto de la página — en un teléfono no hay puntero donde abrirlo.
+            let Some(point) = point else {
+                return Err("ui: on mobile a context menu needs a position: use ui.popup_menu_at(h, x, y, items)".to_string());
+            };
+            if !shell::has_capability(shell::CAP_POPUP_MENU) {
+                return Err("ui: this app shell has no native menus (regenerate it with `ray bundle --ios` / `--android`, raylang 1.27.120 or newer)".to_string());
+            }
+            let mut role = false;
+            MenuItemSpec::each(&decoded, &mut |it| role |= it.edit_role().is_some());
+            if role {
+                return Err("ui: the role:* items are not available in a menu on mobile".to_string());
+            }
+            drop(map);
+            shell::request("popup_menu", &popup_wire(point, &decoded)).map(|_| ())
+        }
         #[cfg(target_os = "macos")]
         Some(WinState { win: Win::Mac { .. }, .. }) => {
             drop(map);
@@ -3758,6 +3810,23 @@ mod tab_bar_tests {
         assert_eq!((items[1].tag.as_str(), items[1].badge.as_str(), items[1].enabled), ("msg\tx", "3", false));
         assert_eq!(decode_tabs("msg\\nx\nmsg\\nx\tM\t\t\t1").unwrap().0, "msg\nx");
         assert_eq!(tabs_wire(&selected, &items), "home\u{1e}home\u{1f}Home\u{1f}sf:house\u{1f}\u{1f}1\u{1e}msg\tx\u{1f}Messages\u{1f}sf:message\u{1f}3\u{1f}0");
+    }
+
+    /// #519: el menú contextual viaja al shell aplanado, con el punto delante y la
+    /// profundidad de cada item (separadores y submenús incluidos).
+    #[test]
+    fn the_popup_menu_reaches_the_shell_flattened_with_its_position() {
+        let items = super::decode_items(&[
+            "a\tAlpha\t\tsf:pencil\t1\t1\t0\t0\t".to_string(),
+            "\t-\t\t\t1\t0\t0\t0\t".to_string(),
+            "\tMove\t\t\t1\t0\t0\t1\t".to_string(),
+            "b\tBeta\t\t\t0\t0\t1\t0\t".to_string(),
+        ])
+        .unwrap();
+        assert_eq!(
+            super::popup_wire((12, 340), &items),
+            "12\u{1f}340\u{1e}0\u{1f}i\u{1f}a\u{1f}Alpha\u{1f}sf:pencil\u{1f}1\u{1f}1\u{1e}0\u{1f}s\u{1f}\u{1f}-\u{1f}\u{1f}1\u{1f}0\u{1e}0\u{1f}m\u{1f}\u{1f}Move\u{1f}\u{1f}1\u{1f}0\u{1e}1\u{1f}i\u{1f}b\u{1f}Beta\u{1f}\u{1f}0\u{1f}0"
+        );
     }
 
     /// #519: sin destinos la barra se quita; lo que no cuadra es un `Err` antes de tocar el shell.
@@ -9819,6 +9888,9 @@ mod shell {
     /// ray-elements #519: bit 2 = el shell dibuja la barra de pestañas nativa (`tab_bar`).
     #[cfg_attr(not(any(target_os = "ios", target_os = "android", feature = "ui-shell")), allow(dead_code))]
     pub const CAP_TAB_BAR: i32 = 2;
+    /// ray-elements #519: bit 4 = el shell abre el menú contextual del sistema (`popup_menu`).
+    #[cfg_attr(not(any(target_os = "ios", target_os = "android", feature = "ui-shell")), allow(dead_code))]
+    pub const CAP_POPUP_MENU: i32 = 4;
     static CAPS: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(0);
 
     #[unsafe(no_mangle)]

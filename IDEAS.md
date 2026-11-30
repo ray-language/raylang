@@ -5006,4 +5006,25 @@ hechos para iOS. Lo que queda, en el orden del hallazgo, con lo que cada uno com
 | **Hojas inferiores** | `UISheetPresentationController` con otra página dentro: es una SEGUNDA webview en móvil, donde hoy hay una sola (`window == 0`) | toca el modelo de ventanas del shell; diseñar antes |
 | **Búsqueda** | `UISearchController`; el texto llega como evento | aditivo, depende de la barra de navegación |
 | Menú contextual: estilo destructivo y ancla en escritorio | `popup_menu_at` existe (DESIGN §497). Falta el rojo de «Eliminar» (un campo más en `MenuItem`) y que en escritorio se ancle al punto en vez de al puntero | aditivo; el campo obliga a quien construya `MenuItem` con un literal |
-| **Hoja de acciones y compartir** | `UIAlertController(.actionSheet)`, `UIActivityViewController` / `Intent.ACTION_SEND`. Los diálogos de mensaje en móvil ya están (DESIGN §498) | aditivo; API nueva (`ui.share`, `ui.action_sheet`) por diseñar |
+| Compartir archivos en Android | `ui.share` existe (DESIGN §499) con texto y enlaces; los archivos necesitan un `FileProvider` en el manifiesto del shell. La hoja de acciones NO se hace: la cubren `popup_menu_at` y `confirm` | toca el manifiesto de todos los shells de Android |
+
+## 136. `ray run <dependencia>`: que un paquete traiga un comando (rayhotel #502) — NO SE HACE por ahora (30 nov 2026)
+
+El hallazgo pedía ejecutar el punto de entrada de una dependencia en la versión del lock
+(`ray run <dep>` o `ray x`, con un `[package] bin`), como `cargo run -p`, `npx` o `go run`.
+
+**Decisión del usuario:** no. Un paquete con herramientas es una librería que expone una
+función, y la app la invoca desde un archivo puente de tres líneas (documentado en MANUAL §11).
+Razones: un solo caso real (modulith); el puente es código visible, versionado, que sigue el
+lock y funciona con el MCP; no se añade un subcomando ni un campo de manifiesto; y no se abre
+otra vía para ejecutar código ajeno (hoy una dependencia solo corre si tu código la llama). Lo
+que es verificación encaja mejor como `@test`.
+
+**Lo que cuesta:** el archivo puente hay que escribirlo antes del primer comando (los
+generadores como `init` son el caso incómodo), y cada paquete con herramientas repite el patrón.
+
+**Reabrir si** aparece un segundo paquete real que lo necesite (migraciones de `db`,
+generadores de `rpc`). El diseño estudiado queda aquí: `ray x <dep>` y no `ray run <dep>` (un
+directorio y una dependencia del mismo nombre serían ambiguos), solo lo declarado en `bin`, solo
+dependencias de `[dependencies]` en la versión del lock, un comando por paquete.
+

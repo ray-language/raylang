@@ -1233,6 +1233,22 @@ paquete en la raíz y un tag por versión, que `ray registry mirror` escribe y e
 (y registra en el índice con `--index`). Es como se publican `net`, `web`, `db`… desde
 `packages/`.
 
+**Un paquete que trae una herramienta** (un generador, un verificador, migraciones) la expone
+como una función, y la app la invoca desde un archivo puente de tres líneas. `ray run` solo
+ejecuta archivos del proyecto, así que no hay un `ray run <dependencia>`: el puente es código
+tuyo, se versiona contigo, usa la versión que fija `ray.lock` y corre igual con `ray_run` del
+servidor MCP.
+
+```raylang
+// tools/modulith.ray — se ejecuta con: ray run tools/modulith.ray check
+import modulith/tool;
+
+fn main() -> int { tool.run(args()) }
+```
+
+Lo que sea una verificación (el paquete comprueba algo y falla si no se cumple) encaja mejor
+como un `@test` que llama a esa función: corre con `ray test`, en CI, sin comando propio.
+
 El flujo completo del **publicador** (empaquetar, el índice, versionado, `yank`, garantías,
 espejos desde un monorepo y receta de punta a punta) está en [`PUBLISH.md`](PUBLISH.md).
 

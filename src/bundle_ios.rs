@@ -120,7 +120,7 @@ extern int ray_ui_scheme_status(long long h);
 extern const char *ray_ui_scheme_headers(long long h);
 extern long long ray_ui_scheme_read(long long h, unsigned char *buf, long long cap);
 extern void ray_ui_scheme_close(long long h);
-extern void ray_ui_shell_capabilities(int caps); // 1 = este shell sirve ray://app · 2 = barra de pestañas nativa · 4 = menú contextual nativo · 8 = diálogos de mensaje
+extern void ray_ui_shell_capabilities(int caps); // 1 = este shell sirve ray://app · 2 = barra de pestañas nativa · 4 = menú contextual nativo · 8 = diálogos de mensaje · 16 = compartir
 // Peticiones del runtime con respuesta (`ui.tab_bar`; con std/alarm, también las `alarm_*`).
 extern void ray_ui_set_request_handler(void (*handler)(long long, const char *, const char *));
 extern void ray_ui_request_result(long long id, const char *value, const char *err);
@@ -664,6 +664,36 @@ static void rayMessage(long long id, NSString *spec) {
     [top presentViewController:alert animated:YES completion:nil];
 }
 
+// ── ray-elements #519: la hoja de compartir del SISTEMA (`ui.share`) ───────────────────────────
+// `spec`: el texto y luego un registro por archivo (U+001E). Un texto que es solo una URL http(s)
+// se comparte como enlace. En el iPad la hoja es un popover y exige un ancla: el pie de la página.
+static NSString *rayShare(NSString *spec) {
+    UIViewController *top = rayWebView.window.rootViewController;
+    while (top.presentedViewController != nil) { top = top.presentedViewController; }
+    if (top == nil) { return @"ui: no window to show the share sheet"; }
+    NSArray<NSString *> *records = [spec componentsSeparatedByString:@"\x1e"];
+    NSMutableArray *items = [NSMutableArray new];
+    NSString *text = records[0];
+    if (text.length > 0) {
+        NSURL *link = [NSURL URLWithString:text];
+        BOOL isLink = link != nil && ([link.scheme isEqualToString:@"http"] || [link.scheme isEqualToString:@"https"])
+            && [text rangeOfCharacterFromSet:NSCharacterSet.whitespaceAndNewlineCharacterSet].location == NSNotFound;
+        [items addObject:(isLink ? (id)link : (id)text)];
+    }
+    for (NSUInteger i = 1; i < records.count; i++) {
+        if (![[NSFileManager defaultManager] isReadableFileAtPath:records[i]]) {
+            return [NSString stringWithFormat:@"ui: share: cannot read '%@'", records[i]];
+        }
+        [items addObject:[NSURL fileURLWithPath:records[i]]];
+    }
+    UIActivityViewController *sheet = [[UIActivityViewController alloc] initWithActivityItems:items applicationActivities:nil];
+    sheet.popoverPresentationController.sourceView = rayWebView;
+    sheet.popoverPresentationController.sourceRect =
+        CGRectMake(CGRectGetMidX(rayWebView.bounds), CGRectGetMaxY(rayWebView.bounds) - 1, 1, 1);
+    [top presentViewController:sheet animated:YES completion:nil];
+    return nil;
+}
+
 // Las peticiones del runtime con respuesta (`ray_ui_set_request_handler`): llegan desde el hilo
 // del programa, con strings válidos solo durante la llamada.
 static void ray_request(long long id, const char *op, const char *arg) {
@@ -679,6 +709,13 @@ static void ray_request(long long id, const char *op, const char *arg) {
     }
     if ([o isEqualToString:@"message"]) { // contesta cuando el usuario pulsa un botón
         dispatch_async(dispatch_get_main_queue(), ^{ rayMessage(id, a); });
+        return;
+    }
+    if ([o isEqualToString:@"share"]) {
+        dispatch_async(dispatch_get_main_queue(), ^{
+          NSString *err = rayShare(a);
+          ray_ui_request_result(id, "", err.UTF8String);
+        });
         return;
     }
     if ([o isEqualToString:@"popup_menu"]) {
@@ -772,7 +809,7 @@ static void ray_request(long long id, const char *op, const char *arg) {
       ray_ui_set_handlers(ray_open, ray_eval);
       ray_ui_set_pick_handler(ray_pick); // M382
       ray_ui_set_request_handler(ray_request);
-      ray_ui_shell_capabilities(15);
+      ray_ui_shell_capabilities(31);
       ray_start(); /*RAY_ALARM_STARTED*/
     });
     /*RAY_DEV_LINK_CONNECT*/
@@ -1854,11 +1891,14 @@ mod tests {
         assert!(SCENE_DELEGATE_M.contains("stopURLSchemeTask:"));
         // pepa #328: el viewport mide la pantalla entera; las zonas seguras son de la página.
         assert!(SCENE_DELEGATE_M.contains("rayWebView.scrollView.contentInsetAdjustmentBehavior = UIScrollViewContentInsetAdjustmentNever;"));
-        assert!(SCENE_DELEGATE_M.contains("ray_ui_shell_capabilities(15);\n      ray_start();"), "capabilities before ray_start");
+        assert!(SCENE_DELEGATE_M.contains("ray_ui_shell_capabilities(31);\n      ray_start();"), "capabilities before ray_start");
         // ray-elements #519: la barra de pestañas del sistema — el atendedor se registra antes de
         // arrancar, el webview vive en su pantalla hija y la barra renace con la escena.
         for needle in [
-            "ray_ui_set_request_handler(ray_request);\n      ray_ui_shell_capabilities(15);",
+            "ray_ui_set_request_handler(ray_request);\n      ray_ui_shell_capabilities(31);",
+            // La hoja de compartir (`ui.share`); en el iPad es un popover y necesita su ancla.
+            "if ([o isEqualToString:@\"share\"]) {",
+            "sheet.popoverPresentationController.sourceView = rayWebView;",
             // Los diálogos de mensaje del sistema (`ui.message`): contestan con el índice del botón.
             "if ([o isEqualToString:@\"message\"]) {",
             "UIAlertActionStyle style = (count > 1 && i == count - 1) ? UIAlertActionStyleCancel : UIAlertActionStyleDefault;",
@@ -1992,7 +2032,7 @@ mod tests {
         write_project(&base, "App", "org.example.app", "1.0.0", &Signing::default(), ShellOptions::default(), &[]).unwrap();
         assert!(!base.join("Shell/RayAlarm.swift").exists());
         let scene = std::fs::read_to_string(base.join("Shell/SceneDelegate.m")).unwrap();
-        assert!(!scene.contains("RayAlarm") && !scene.contains("/*RAY_ALARM") && scene.contains("ray_ui_shell_capabilities(15);\n      ray_start();\n"), "{scene}");
+        assert!(!scene.contains("RayAlarm") && !scene.contains("/*RAY_ALARM") && scene.contains("ray_ui_shell_capabilities(31);\n      ray_start();\n"), "{scene}");
         assert!(!std::fs::read_to_string(base.join("App.xcodeproj/project.pbxproj")).unwrap().contains("swift"));
         assert!(!std::fs::read_to_string(base.join("App.xcconfig")).unwrap().contains("SWIFT_"));
         let _ = std::fs::remove_dir_all(&base);

@@ -3078,8 +3078,63 @@ fn tab_bar_op(id: i64, op: &str, arg: &str) -> Result<(), String> {
     Err("ui: a native tab bar is unsupported on this platform (iOS and Android only); show your own in the page".to_string())
 }
 
+/// `std/ui` manda lo que se comparte como texto: la primera línea es el número de archivos,
+/// luego una ruta por línea y el resto es el texto, tal cual (puede llevar saltos de línea).
+fn decode_share(arg: &str) -> Result<(String, Vec<String>), String> {
+    let malformed = || "ui: malformed share request".to_string();
+    let (count, mut rest) = arg.split_once('\n').ok_or_else(malformed)?;
+    let count: usize = count.parse().map_err(|_| malformed())?;
+    let mut files = Vec::with_capacity(count.min(64));
+    for _ in 0..count {
+        let (file, tail) = rest.split_once('\n').ok_or_else(malformed)?;
+        if file.is_empty() {
+            return Err("ui: share: an empty file path".to_string());
+        }
+        files.push(file.to_string());
+        rest = tail;
+    }
+    if rest.is_empty() && files.is_empty() {
+        return Err("ui: share needs a text or a file".to_string());
+    }
+    Ok((rest.to_string(), files))
+}
+
+/// ray-elements #519: `ui.share` — la hoja de compartir del sistema (iOS:
+/// `UIActivityViewController`; Android: el selector de `ACTION_SEND`). Devuelve al mostrarse; lo
+/// que el usuario haga después no se informa (Android no lo dice). Al shell viaja el texto y
+/// luego un registro por archivo (U+001E). En escritorio no existe: `Err`. Headless: traza.
+fn share_op(id: i64, arg: &str) -> Result<(), String> {
+    let (text, files) = decode_share(arg)?;
+    if windows().lock().unwrap().get(&id).is_none_or(|w| w.closed) {
+        return Err("ui: not an open window".to_string());
+    }
+    if headless() {
+        if ui_trace() {
+            eprintln!("[ui] share {id} text {text:?} files [{}]", files.join(", "));
+        }
+        return Ok(());
+    }
+    #[cfg(any(target_os = "ios", target_os = "android", feature = "ui-shell"))]
+    if shell::active() {
+        if !shell::has_capability(shell::CAP_SHARE) {
+            return Err("ui: this app shell has no share sheet (regenerate it with `ray bundle --ios` / `--android`, raylang 1.27.120 or newer)".to_string());
+        }
+        let clean = |s: &str| s.replace(['\u{1e}', '\0'], "");
+        let mut wire = clean(&text);
+        for f in &files {
+            wire.push('\u{1e}');
+            wire.push_str(&clean(f));
+        }
+        return shell::request("share", &wire).map(|_| ());
+    }
+    Err("ui: sharing is unsupported on this platform (iOS and Android only)".to_string())
+}
+
 pub fn window_op(id: i64, op: &str, arg: &str) -> Result<(), String> {
     let on = arg == "1" || arg == "true";
+    if op == "share" {
+        return share_op(id, arg);
+    }
     if matches!(op, "tab_bar" | "tab_bar_hidden") {
         return tab_bar_op(id, op, arg);
     }
@@ -3840,6 +3895,16 @@ mod tab_bar_tests {
             super::popup_wire((12, 340), &items),
             "12\u{1f}340\u{1e}0\u{1f}i\u{1f}a\u{1f}Alpha\u{1f}sf:pencil\u{1f}1\u{1f}1\u{1e}0\u{1f}s\u{1f}\u{1f}-\u{1f}\u{1f}1\u{1f}0\u{1e}0\u{1f}m\u{1f}\u{1f}Move\u{1f}\u{1f}1\u{1f}0\u{1e}1\u{1f}i\u{1f}b\u{1f}Beta\u{1f}\u{1f}0\u{1f}0"
         );
+    }
+
+    /// #519: `ui.share` — los archivos van contados delante y el texto conserva sus saltos.
+    #[test]
+    fn a_share_request_keeps_its_text_whole() {
+        assert_eq!(super::decode_share("0\nhello\nworld").unwrap(), ("hello\nworld".to_string(), vec![]));
+        assert_eq!(super::decode_share("2\n/a/b.pdf\n/c d.png\n").unwrap(), (String::new(), vec!["/a/b.pdf".to_string(), "/c d.png".to_string()]));
+        assert!(super::decode_share("0\n").unwrap_err().contains("needs a text or a file"));
+        assert!(super::decode_share("2\n/a\n").unwrap_err().contains("malformed"));
+        assert!(super::decode_share("x\nhello").unwrap_err().contains("malformed"));
     }
 
     /// ray-remote #507: el diálogo de mensaje viaja al shell con sus botones en orden.
@@ -9923,6 +9988,9 @@ mod shell {
     /// ray-remote #507: bit 8 = el shell muestra los diálogos de mensaje del sistema (`message`).
     #[cfg_attr(not(any(target_os = "ios", target_os = "android")), allow(dead_code))]
     pub const CAP_DIALOGS: i32 = 8;
+    /// ray-elements #519: bit 16 = el shell abre la hoja de compartir del sistema (`share`).
+    #[cfg_attr(not(any(target_os = "ios", target_os = "android", feature = "ui-shell")), allow(dead_code))]
+    pub const CAP_SHARE: i32 = 16;
     static CAPS: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(0);
 
     #[unsafe(no_mangle)]

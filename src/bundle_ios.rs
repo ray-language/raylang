@@ -409,6 +409,19 @@ static void ray_eval(const char *js) {
       NSString *rayLabel = [[NSBundle mainBundle] objectForInfoDictionaryKey:@"CFBundleDisplayName"]
           ?: [[NSBundle mainBundle] objectForInfoDictionaryKey:@"CFBundleName"];
       if (rayLabel != nil) { setenv("RAY_DEV_APP_NAME", [rayLabel UTF8String], 1); }
+      // ray-elements #518: «Reducir transparencia» cambió → evento para el programa. iOS
+      // repite el aviso varias veces por cambio: solo sale cuando el valor es otro.
+      static BOOL rayReduceTransparency;
+      rayReduceTransparency = UIAccessibilityIsReduceTransparencyEnabled();
+      [[NSNotificationCenter defaultCenter]
+          addObserverForName:UIAccessibilityReduceTransparencyStatusDidChangeNotification
+                      object:nil queue:[NSOperationQueue mainQueue]
+                  usingBlock:^(NSNotification *note) {
+        BOOL now = UIAccessibilityIsReduceTransparencyEnabled();
+        if (now == rayReduceTransparency) { return; }
+        rayReduceTransparency = now;
+        ray_ui_push_event("reduce_transparency", 0, now ? "true" : "false");
+      }];
       ray_ui_set_handlers(ray_open, ray_eval);
       ray_ui_set_pick_handler(ray_pick); // M382 /*RAY_ALARM_REGISTER*/
       ray_ui_shell_capabilities(1);

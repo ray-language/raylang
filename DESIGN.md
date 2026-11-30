@@ -22848,3 +22848,29 @@ propio en un título atribuido no se invierte al resaltar el item. En GTK los at
 siguen sin mostrarse (los menús son solo de click), así que allí solo aparece este texto.
 Añadir el campo rompe a quien construya `MenuItem` con un literal.
 
+## 494. `ui.reduce_transparency`: la preferencia que la página no puede leer (ray-elements #518, nov 2026)
+
+**El hallazgo.** `ray-bottom-nav glass` de elements debe volverse opaco cuando el usuario pide
+menos transparencia. En un navegador Chromium lo dice `@media (prefers-reduced-transparency)`;
+WebKit no lo implementa (bug 175497, por privacidad), y `std/ui` es un `WKWebView` en macOS e
+iOS. La preferencia sí es pública en nativo.
+
+**Lo entregado.** `ui.reduce_transparency() -> bool` por `__ui_desktop` (sin builtin nuevo) y un
+evento `("reduce_transparency", 0, "true"|"false")` cuando cambia:
+
+- macOS: `NSWorkspace.accessibilityDisplayShouldReduceTransparency`; el aviso es
+  `NSWorkspaceAccessibilityDisplayOptionsDidChangeNotification`, que llega por el centro de
+  notificaciones de NSWorkspace y salta con CUALQUIER opción de pantalla.
+- Windows: `EnableTransparency` = 0 en `Themes\Personalize`; el aviso es `WM_SETTINGCHANGE`, que
+  llega a cada ventana y por cualquier ajuste.
+- iOS: `UIAccessibilityIsReduceTransparencyEnabled()` desde el runtime, y el shell observa
+  `UIAccessibilityReduceTransparencyStatusDidChangeNotification` y empuja el evento.
+- Linux y Android: no existe el ajuste, `false`.
+
+Como en macOS y Windows el aviso es genérico, el runtime guarda el último valor y solo emite si
+cambió de verdad (`REDUCE_TRANSPARENCY_SEEN`); el valor de partida se fija al iniciar la app, así
+que el evento solo existe con una ventana abierta alguna vez.
+
+**Lo que no se hizo.** El ajuste «Transparente/Tintado» del Liquid Glass (iOS/macOS 26.1) no tiene
+API pública para leerlo; queda fuera. Tampoco se inyecta nada en la página: la app decide cómo
+contárselo (un atributo, una clase), que es lo que elements necesita para elegir.

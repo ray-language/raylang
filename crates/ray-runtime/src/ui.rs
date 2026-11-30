@@ -792,6 +792,7 @@ pub fn desktop(kind: &str, arg: &str) -> Result<String, String> {
         "reveal" => reveal_path(arg).map(|_| String::new()),
         "open_url" => open_url(arg).map(|_| String::new()),
         "haptic" => haptic(arg).map(|_| String::new()),
+        "reduce_transparency" => Ok(if reduce_transparency() { "1" } else { "0" }.to_string()),
         "system_sounds" => system_sounds(arg),
         "play_system_sound" => play_system_sound(arg),
         "stop_system_sound" => system_sound_request("sound_stop", ""),
@@ -889,6 +890,66 @@ fn url_spawn(url: &str) -> Result<(), String> {
 fn url_spawn(url: &str) -> Result<(), String> {
     ios_url::open(url);
     Ok(())
+}
+
+/// ray-elements #518: la preferencia de accesibilidad «Reducir transparencia» del sistema —
+/// macOS (`NSWorkspace.accessibilityDisplayShouldReduceTransparency`), iOS
+/// (`UIAccessibilityIsReduceTransparencyEnabled`) y Windows («Efectos de transparencia»
+/// apagados: `EnableTransparency` = 0). WebKit no implementa `prefers-reduced-transparency`, así
+/// que la página no puede saberlo sola. Linux y Android no tienen el ajuste: `false`.
+/// Headless: `RAY_UI_REDUCE_TRANSPARENCY=1`.
+pub fn reduce_transparency() -> bool {
+    if headless() {
+        return std::env::var("RAY_UI_REDUCE_TRANSPARENCY").is_ok_and(|v| v == "1");
+    }
+    reduce_transparency_platform()
+}
+
+#[cfg(target_os = "macos")]
+fn reduce_transparency_platform() -> bool {
+    mac::reduce_transparency()
+}
+
+#[cfg(target_os = "ios")]
+fn reduce_transparency_platform() -> bool {
+    unsafe extern "C" {
+        fn UIAccessibilityIsReduceTransparencyEnabled() -> bool;
+    }
+    // SAFETY: función de UIKit sin argumentos (el shell enlaza UIKit); devuelve un BOOL.
+    unsafe { UIAccessibilityIsReduceTransparencyEnabled() }
+}
+
+#[cfg(windows)]
+fn reduce_transparency_platform() -> bool {
+    win::reduce_transparency()
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "ios", windows)))]
+fn reduce_transparency_platform() -> bool {
+    false
+}
+
+/// #518: el último valor de «Reducir transparencia» que el programa pudo conocer (0 = aún no
+/// se miró, 1 = no, 2 = sí). El sistema avisa de «algo cambió» (en macOS, cualquier opción de
+/// pantalla; en Windows, cualquier ajuste): solo un cambio REAL produce el evento.
+#[cfg(any(target_os = "macos", windows))]
+static REDUCE_TRANSPARENCY_SEEN: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+
+/// #518: fija el valor de partida (al iniciar la app) sin emitir nada.
+#[cfg(any(target_os = "macos", windows))]
+fn reduce_transparency_baseline() {
+    REDUCE_TRANSPARENCY_SEEN.store(reduce_transparency_platform() as u8 + 1, std::sync::atomic::Ordering::SeqCst);
+}
+
+/// #518: el sistema avisó de un cambio de ajustes → `("reduce_transparency", 0, "true"|"false")`
+/// si el valor es otro.
+#[cfg(any(target_os = "macos", windows))]
+fn reduce_transparency_changed() {
+    let now = reduce_transparency_platform();
+    let before = REDUCE_TRANSPARENCY_SEEN.swap(now as u8 + 1, std::sync::atomic::Ordering::SeqCst);
+    if before != 0 && before != now as u8 + 1 {
+        push_event("reduce_transparency", 0, if now { "true" } else { "false" });
+    }
 }
 
 /// M445 (pepa #331): `ui.haptic(kind)` — una vibración corta del sistema. `light`/`medium`/
@@ -4463,6 +4524,17 @@ mod mac {
     /// M445 (pepa #331): `NSHapticFeedbackManager` — el trackpad Force Touch. Impactos →
     /// `Generic` (0), `selection` → `Alignment` (1), notificaciones → `LevelChange` (2); con
     /// `NSHapticFeedbackPerformanceTimeNow` (1). Sin hardware háptico el sistema lo ignora.
+    /// #518: `NSWorkspace.accessibilityDisplayShouldReduceTransparency` (legible desde cualquier hilo).
+    pub(super) fn reduce_transparency() -> bool {
+        // SAFETY: mensajes estándar de AppKit; el getter devuelve un BOOL.
+        unsafe {
+            let msg: MsgId = std::mem::transmute(msg_send());
+            let flag: MsgBool = std::mem::transmute(msg_send());
+            let workspace = msg(cls(b"NSWorkspace\0"), sel(b"sharedWorkspace\0"));
+            !workspace.is_null() && flag(workspace, sel(b"accessibilityDisplayShouldReduceTransparency\0")) != 0
+        }
+    }
+
     pub(super) fn haptic(kind: &str) {
         let pattern: i64 = match kind {
             "selection" => 1,
@@ -4543,6 +4615,24 @@ mod mac {
             // ventanas) — para `applicationShouldTerminate:` (intercept_quit).
             let set_delegate: MsgVoidId = std::mem::transmute(msg_send());
             set_delegate(app, sel(b"setDelegate:\0"), menu_target());
+            // #518: «Reducir transparencia» — el aviso llega por el centro de NSWorkspace (no
+            // por el de la app) cada vez que cambia cualquier opción de pantalla.
+            #[link(name = "AppKit", kind = "framework")]
+            unsafe extern "C" {
+                static NSWorkspaceAccessibilityDisplayOptionsDidChangeNotification: Id;
+            }
+            super::reduce_transparency_baseline();
+            let get: MsgId = std::mem::transmute(msg_send());
+            let observe: unsafe extern "C" fn(Id, Sel, Id, Sel, Id, Id) = std::mem::transmute(msg_send());
+            let center = get(get(cls(b"NSWorkspace\0"), sel(b"sharedWorkspace\0")), sel(b"notificationCenter\0"));
+            observe(
+                center,
+                sel(b"addObserver:selector:name:object:\0"),
+                menu_target(),
+                sel(b"rayDisplayOptionsChanged:\0"),
+                NSWorkspaceAccessibilityDisplayOptionsDidChangeNotification,
+                std::ptr::null_mut(),
+            );
             // M148: el menú ESTÁNDAR, automático. Sin menú principal, los key equivalents no
             // viajan (⌘C/⌘V/⌘X muertos en los campos de texto del webview — el bug real que
             // esto arregla). Item 0 = menú de la app POR POSICIÓN (Hide ⌘H, Quit ⌘Q); Edit
@@ -5094,6 +5184,10 @@ mod mac {
             extern "C" fn application_did_finish_launching(_this: Id, _sel: Sel, _note: Id) {
                 super::mark_launched();
             }
+            // #518: cambió alguna opción de pantalla de accesibilidad.
+            extern "C" fn display_options_changed(_this: Id, _sel: Sel, _note: Id) {
+                super::reduce_transparency_changed();
+            }
             extern "C" fn application_open_urls(_this: Id, _sel: Sel, _app: Id, urls: Id) {
                 // SAFETY: el run loop entrega un NSArray<NSURL> válido; se copia dentro del bloque.
                 let paths: Vec<String> = unsafe {
@@ -5419,6 +5513,12 @@ mod mac {
                     cls_new,
                     sel(b"applicationDidFinishLaunching:\0"),
                     application_did_finish_launching as extern "C" fn(Id, Sel, Id) as *const c_void,
+                    c"v@:@".as_ptr(),
+                );
+                class_addMethod(
+                    cls_new,
+                    sel(b"rayDisplayOptionsChanged:\0"),
+                    display_options_changed as extern "C" fn(Id, Sel, Id) as *const c_void,
                     c"v@:@".as_ptr(),
                 );
                 // M371: notificaciones pulsadas (API moderna y clásica).
@@ -10804,6 +10904,12 @@ mod win {
                 }
                 LRESULT(0)
             }
+            // #518: cambió algún ajuste del sistema (llega a cada ventana; el evento sale una vez).
+            WM_SETTINGCHANGE => {
+                super::reduce_transparency_changed();
+                // SAFETY: reenvío estándar.
+                unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
+            }
             WM_SIZE => {
                 if !ctx_ptr.is_null() {
                     // SAFETY: el ctx vive mientras la ventana (se libera en WM_DESTROY, en este hilo).
@@ -10976,6 +11082,7 @@ mod win {
                 hCursor: LoadCursorW(None, IDC_ARROW).unwrap_or_default(),
                 ..Default::default()
             };
+            super::reduce_transparency_baseline();
             if RegisterClassW(&wc) == 0 {
                 return Err(format!("ui: could not register the window class: {}", windows::core::Error::from_thread()));
             }
@@ -12013,6 +12120,28 @@ mod win {
             found.sort_by_key(|(primary, _)| !primary);
             Ok(found.into_iter().map(|(_, r)| r).collect())
         })
+    }
+
+    /// #518: «Efectos de transparencia» apagados en Configuración → Personalización → Colores
+    /// (`EnableTransparency` = 0). Sin el valor (Windows anterior), no se reduce nada.
+    pub(super) fn reduce_transparency() -> bool {
+        use windows::Win32::System::Registry::{RegGetValueW, HKEY_CURRENT_USER, RRF_RT_REG_DWORD};
+        use windows::core::w;
+        let mut enabled: u32 = 1;
+        let mut size: u32 = 4;
+        // SAFETY: lectura de un DWORD en un buffer local.
+        let ok = unsafe {
+            RegGetValueW(
+                HKEY_CURRENT_USER,
+                w!("Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize"),
+                w!("EnableTransparency"),
+                RRF_RT_REG_DWORD,
+                None,
+                Some(&mut enabled as *mut u32 as *mut std::ffi::c_void),
+                Some(&mut size),
+            )
+        };
+        ok.is_ok() && enabled == 0
     }
 
     /// M441 (rayreq #312): apariencia de una ventana — la barra de título por DWM

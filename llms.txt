@@ -714,7 +714,10 @@ stays `hidden`, rAF never fires and WebKit throttles timers to ~1 s; automate wi
 `MessageChannel`, or launch from the session); desktop:
 `ui.open_path(p)` (a file or directory that exists), `ui.open_url(url)` (an `http`/`https`/
 `mailto` URL in the system browser or mail client — the OAuth sign-in of a native app; also in
-the mobile shells: iOS `UIApplication`, Android an `ACTION_VIEW` intent from a shell ≥ 1.27.81), `ui.haptic(kind)`
+the mobile shells: iOS `UIApplication`, Android an `ACTION_VIEW` intent from a shell ≥ 1.27.81),
+`ui.reduce_transparency() -> bool` (the system's "reduce transparency" preference on macOS, iOS and Windows, `false`
+elsewhere; WebKit has no `prefers-reduced-transparency`, so tell the page yourself; a change arrives as the event
+`"reduce_transparency"` with tag `"true"`/`"false"`), `ui.haptic(kind)`
 (`light|medium|heavy|soft|rigid|selection|success|warning|error`: UIKit generators on iOS, `HapticFeedbackConstants`
 on Android from a shell ≥ 1.27.91, the Force Touch trackpad on macOS, no-op elsewhere), ANDROID ONLY `ui.system_sounds("notification"|"alarm"|"ringtone")` →
 `[SystemSound { id, title }]`, `ui.play_system_sound(id)` (or just the kind = the user's default) and `ui.stop_system_sound()`

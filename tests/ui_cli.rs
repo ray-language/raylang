@@ -2104,3 +2104,22 @@ fn notifications_badge_and_attention_trace_in_headless_and_a_click_is_an_event()
         assert_eq!(String::from_utf8_lossy(&out.stdout), WANT, "nativo\n{}", String::from_utf8_lossy(&out.stderr));
     }
 }
+
+/// ray-elements #518: `ui.reduce_transparency()` lee la preferencia del sistema; en headless la
+/// conduce `RAY_UI_REDUCE_TRANSPARENCY` (sin ella, `false`), en VM e intérprete.
+#[test]
+fn reduce_transparency_reads_the_injected_preference() {
+    let base = tmp("reduce_transparency");
+    std::fs::write(base.join("prog.ray"), "import std/ui;\nfn main() {\n    print(ui.reduce_transparency());\n}\n").unwrap();
+    for engine in [&["run", "prog.ray"][..], &["run", "--interp", "prog.ray"][..]] {
+        for (value, want) in [(None, "false\n"), (Some("1"), "true\n"), (Some("0"), "false\n")] {
+            let mut cmd = Command::new(env!("CARGO_BIN_EXE_ray"));
+            cmd.args(engine).current_dir(&base).env_remove("RAY_UI_REDUCE_TRANSPARENCY");
+            if let Some(v) = value {
+                cmd.env("RAY_UI_REDUCE_TRANSPARENCY", v);
+            }
+            let (out, code) = run_headless(&mut cmd);
+            assert_eq!((out.as_str(), code), (want, 0), "{engine:?} {value:?}");
+        }
+    }
+}

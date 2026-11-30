@@ -22992,3 +22992,76 @@ reales con `adb shell input tap` (evento al elegir y al repetir), ocultar, mostr
 volver a poner (la página pasa de 512 a 592 px y vuelve), el build de release con R8 instalado y
 en marcha, y el shell sin opt-in (compila, sin `RayTabs`, con su `Err`). No se probó el giro de
 pantalla ni el teclado.
+
+## 497. El menú contextual del sistema en móvil: `ui.popup_menu_at` (ray-elements #519, nov 2026)
+
+**La pregunta** fue cómo tener un menú con Liquid Glass. Se probaron las opciones en el simulador:
+
+| Opción | Resultado |
+|---|---|
+| `UIMenu` abierto por programa | el menú real, Liquid Glass en iOS 26; exige iOS 17.4 |
+| `UIEditMenuInteraction` | es la barra horizontal de copiar/pegar, no un menú de app |
+| Hoja de acciones | sin marcas ni submenús: es otro componente |
+| Menú HTML con el material por CSS (#517) | API privada de WebKit |
+
+**iOS.** UIKit solo presenta un `UIMenu` desde un control. El ancla es un `UIButton` invisible
+de 1 pt, hijo del webview y colocado en el punto pedido, con el menú como acción primaria;
+`performPrimaryAction` (iOS 17.4) lo abre sin toque. Un separador parte el nivel en grupos
+«inline», que es como UIKit dibuja la línea. Antes de 17.4 el shell contesta `Err`.
+
+**Android.** El `PopupMenu` del framework, sin Material: va en el shell base. El ancla es una
+vista de 1 px en el marco, con márgenes en dp (un px de CSS es un dp). Los separadores son
+grupos con `setGroupDividerEnabled` (API 28) y los iconos se fuerzan (API 29) y se tiñen con el
+color del texto, para que una imagen propia sea plantilla también aquí.
+
+**La API.** `ui.popup_menu_at(h, x, y, items)`, con el punto en px de CSS de la ventana gráfica
+(lo que da `getBoundingClientRect()`). Una función nueva y no un cambio de `popup_menu`: en
+escritorio el menú sale en el puntero, y en un teléfono no hay puntero. El punto viaja como un
+primer elemento de la lista de items (`\u{1}at\tx\ty`), así que no hay builtin nuevo; al shell
+llega aplanado, con la profundidad de cada item (`popup_wire`). En escritorio `popup_menu_at` se
+abre en el puntero: anclarlo a un punto en los tres backends queda para cuando alguien lo pida.
+
+- Capacidad 4 del shell (`CAP_POPUP_MENU`), en iOS y en Android con o sin Material.
+- Los items `role:*` son `Err` en móvil: no hay cadena de respondedores que los atienda.
+- El estilo destructivo (rojo) queda fuera: sería un campo más en `MenuItem`.
+
+**Los iconos** comparten código con la barra (`rayNativeIcon`, `RayIcons.java`). Una prueba con
+pestañas que solo traían `sf:` dejó la barra de Android sin iconos y sin aviso: ahora, si
+`icon` no está vacío y ninguna forma sirve en esa plataforma, el shell lo dice en el log. En
+Android la imagen se escala a 24 dp: un menú dibuja el bitmap a su tamaño propio, y un PNG de
+150 px descolocaba los títulos.
+
+**Verificado:** iOS 26.5 y 17.5 en simulador (aspecto, punto, iconos, marca, desactivado,
+submenú, separador); Android 15 en emulador con el build de release, incluido un toque real
+(`adb shell input tap`) que devolvió `("menu", 0, "pin")`. En iOS no se tocó ningún item: el
+menú vive en una ventana del sistema a la que la sonda no llega.
+
+## 498. Los diálogos de mensaje en móvil (ray-remote #507, nov 2026)
+
+**El hallazgo** era doble: la documentación no decía que `ui.message`/`alert`/`confirm` eran solo
+de escritorio (resuelto en 1.27.119) y, como mejora, que existieran en móvil. Con el canal de
+peticiones ya registrado siempre en los dos shells (§495), la mejora es pequeña.
+
+**Lo entregado.** La petición `message` lleva título, texto, estilo y los botones; el shell
+contesta con el índice del pulsado y la llamada espera, como en escritorio.
+
+- **iOS:** `UIAlertController` en estilo alerta, presentado desde el controlador que esté más
+  arriba. Con dos o más botones el último lleva `UIAlertActionStyleCancel`, el que iOS destaca:
+  encaja con la regla de `ui.message` («Cancel va el último»). Una alerta de iOS no se puede
+  descartar, así que no hay nada más que mapear.
+- **Android:** `AlertDialog` del framework (sin Material). Positivo = el primero, negativo = el
+  último, neutro = el de en medio. Descartarlo (atrás, tocar fuera, la Activity que se va)
+  contesta el ÚLTIMO botón, como Esc en escritorio; un `OnDismissListener` garantiza que la
+  petición siempre recibe respuesta.
+- **El estilo** (`warning`, `error`) se ignora: ninguna de las dos alertas lleva icono.
+- **Sin plazo.** Las peticiones al shell cortaban a los 10 minutos; un diálogo modal sigue en
+  pantalla lo que el usuario tarde, y cortarlo devolvería un error con el diálogo aún abierto
+  (`request_within(…, None)`).
+- Capacidad 8 del shell (`CAP_DIALOGS`): un shell anterior da `Err` sin mostrar nada, que es lo
+  que las apps ya manejan (elements cae en su `ray-dialog`).
+
+**Verificado.** Android 15 en emulador con el build de release y toques reales: botón → `true`,
+atrás → el último, aceptar → 0. iOS 26.5 en simulador: la alerta se ve (Liquid Glass) y las tres
+respuestas llegan bien, contestadas por programa (cerrar la alerta y llamar al manejador de la
+acción, que es lo que hace UIKit al tocar), no con un dedo.
+

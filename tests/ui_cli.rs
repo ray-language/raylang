@@ -2168,3 +2168,31 @@ fn main() {
         }
     }
 }
+
+/// ray-elements #519: `ui.popup_menu_at` — el punto viaja con los items (sin builtin nuevo); en
+/// headless queda en la traza y `popup_menu` sigue como estaba, en VM e intérprete.
+#[test]
+fn popup_menu_at_carries_its_position() {
+    let base = tmp("popup_menu_at");
+    std::fs::write(
+        base.join("prog.ray"),
+        r#"import std/ui;
+fn main() {
+    let w = ui.open("t", "about:blank", 300, 200).unwrap();
+    print(ui.popup_menu_at(w, 12, 340, [ui.item("a", "Alpha", ""), ui.separator(), ui.submenu("Move", [ui.item("b", "Beta", "")])]));
+    print(ui.popup_menu_at(w, -4, 0, []));
+    print(ui.popup_menu(w, [ui.item("a", "Alpha", "")]));
+    print(ui.popup_menu_at(w + 99, 1, 1, [ui.item("a", "Alpha", "")]));
+}
+"#,
+    )
+    .unwrap();
+    for engine in [&["run", "prog.ray"][..], &["run", "--interp", "prog.ray"][..]] {
+        let out = Command::new(env!("CARGO_BIN_EXE_ray")).args(engine).current_dir(&base).env("RAY_UI_BACKEND", "headless").env("RAY_UI_TRACE", "1").output().unwrap();
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(String::from_utf8_lossy(&out.stdout), "Result.Ok(0)\nResult.Ok(0)\nResult.Ok(0)\nResult.Err(ui: not an open window)\n", "{engine:?}\n{err}");
+        for line in ["[ui] popup 1 items 3 at 12,340\n", "[ui] popup 1 items 0 at -4,0\n", "[ui] popup 1 items 1\n"] {
+            assert!(err.contains(line), "{engine:?}: falta {line:?} en\n{err}");
+        }
+    }
+}

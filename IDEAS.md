@@ -4992,14 +4992,14 @@ trabajo. Es lo que ya hace el scheduler del binario nativo (`ray_runtime::fibers
 bucle `poll_next` y la cola de listos; Windows necesita su camino. Arco propio, con los bancos
 de PERFORMANCE §30 y la medida de CPU en reposo de §482 como vara.
 
-## 135. Controles nativos sobre la WebView en móvil (ray-elements #519) — barra de pestañas de iOS ✅ (DESIGN §495); el resto, PENDIENTE
+## 135. Controles nativos sobre la WebView en móvil (ray-elements #519) — barra de pestañas de iOS y Android ✅ (DESIGN §495–§496); el resto, PENDIENTE
 
 El hallazgo pide cinco componentes sobre un mecanismo común. El mecanismo y el primero están
 hechos para iOS. Lo que queda, en el orden del hallazgo, con lo que cada uno compromete:
 
 | Pieza | Qué falta | Impacto |
 |---|---|---|
-| **Barra de pestañas en Android** | `NavigationBarView` de Material 3 no está en el framework de Android: hay que añadir `com.google.android.material` al shell de Gradle (hoy sin dependencias de UI). Alternativa: vistas del framework a mano, que es otra imitación | DECISIÓN del usuario: dependencia nueva en todos los shells de Android, o solo con un `[android]` opt-in |
+| **R8 en todos los shells de Android** | Hoy solo con `[android] material`. Sin Material ahorraría ~1 MB por app (1,36 MB medidos), pero hay que probarlo con std/notify, alarmas y MIDI | cambia el build de release de todas las apps |
 | Iconos | Hechos: `sf:<nombre>`, `ray://app/<ruta>` y ruta de archivo, con `\|` entre formas. Los mismos para el menú nativo en móvil. Los nombres de Material Symbols no: exigirían empaquetar la fuente | — |
 | Minimizar al hacer scroll (iOS 26) | `tabBarMinimizeBehavior`; el scroll de la página ya está enlazado a la barra | aditivo, una opción |
 | **Barra de navegación** | `UINavigationBar` / `TopAppBar`: título, botones y «atrás». Empuja el inset de ARRIBA: mismo camino que la barra de pestañas | aditivo |

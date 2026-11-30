@@ -715,11 +715,11 @@ stays `hidden`, rAF never fires and WebKit throttles timers to ~1 s; automate wi
 `ui.open_path(p)` (a file or directory that exists), `ui.open_url(url)` (an `http`/`https`/
 `mailto` URL in the system browser or mail client — the OAuth sign-in of a native app; also in
 the mobile shells: iOS `UIApplication`, Android an `ACTION_VIEW` intent from a shell ≥ 1.27.81),
-`ui.tab_bar(h, [ui.tab(tag, title, "sf:house.fill"), …], selected_tag)` (iOS ONLY: the real system tab bar over the
+`ui.tab_bar(h, [ui.tab(tag, title, "sf:house.fill"), …], selected_tag)` (iOS, and Android with `[android] material = true`: the real system tab bar over the
 page, up to 5 tabs with `badge`/`enabled` fields; icon = `sf:<name>`, a mounted `ray://app/<path>` PNG (template, alpha only)
 or a file path, several joined by `|` and the first the platform understands wins; a tap arrives as the event `"tab"` with the tag and the page shows
 the section; call again to update, `[]` removes it; its height is added to `env(safe-area-inset-bottom)` (iPhone) or `-top` (iPad);
-`ui.hide_tab_bar(h, bool)`; `Err` on Android/desktop/an old shell → show your own bar in the page),
+`ui.hide_tab_bar(h, bool)`; `Err` on desktop/an old shell/Android without the opt-in → show your own bar in the page),
 `ui.reduce_transparency() -> bool` (the system's "reduce transparency" preference on macOS, iOS and Windows, `false`
 elsewhere; WebKit has no `prefers-reduced-transparency`, so tell the page yourself; a change arrives as the event
 `"reduce_transparency"` with tag `"true"`/`"false"`), `ui.haptic(kind)`

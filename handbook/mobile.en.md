@@ -488,7 +488,7 @@ The same `main` runs in all three places, but the system underneath does not beh
 | Light/dark mode | `prefers-color-scheme` follows the system | follows the system | follows the system, system bar icons included (shell from 1.27.64 on; regenerate an older shell) |
 | Notifications (`std/notify`) | the notification center (in a `.app`) or libnotify | `UNUserNotificationCenter`: permission, scheduled, actions, badge | channels, the Android 13+ permission, scheduled ones that survive a reboot (shell from 1.27.91 on) |
 | Alarms (`std/alarm`) | none (`"unsupported"`) | iOS 26+: AlarmKit, the system alert that breaks through silent mode and Focus (shell from 1.27.94 on); before iOS 26, `"unsupported"` | ring in a loop with the app closed: `setAlarmClock`, a foreground service and an alarm screen over the lock screen (shell from 1.27.93 on) |
-| `ui.tab_bar(h, tabs, selected)` | none (`Err`): the page shows its own bar | the system tab bar (`UITabBarController`, Liquid Glass on iOS 26) over the page; taps arrive as `"tab"` events; shell from 1.27.120 on | not yet (`Err`) |
+| `ui.tab_bar(h, tabs, selected)` | none (`Err`): the page shows its own bar | the system tab bar (`UITabBarController`, Liquid Glass on iOS 26) over the page; taps arrive as `"tab"` events; shell from 1.27.120 on | the Material 3 NavigationBar below the page, with `[android] material = true` (`Err` without it) |
 | `ui.reduce_transparency()` | macOS "Reduce transparency"; Windows "Transparency effects" off; `false` on Linux | "Reduce Transparency" in Accessibility; the change event needs a shell from 1.27.120 on | `false`: Android has no such setting |
 | `ui.haptic(kind)` | the Force Touch trackpad on macOS; a no-op on Linux/Windows | the UIKit feedback generators | `HapticFeedbackConstants` on the view, following the "touch feedback" setting (shell from 1.27.91 on) |
 | Safe areas | — | the webview fills the screen; the page reserves them with `env(safe-area-inset-*)` and `viewport-fit=cover` (shell from 1.27.91 on) | the page reserves them the same way |
@@ -554,6 +554,7 @@ And what is declared in `ray.toml`:
 | `[android] application_id` | an application id different from `[app] id` |
 | `[android] background_audio` | the same on Android, with a foreground service |
 | `[android] record_audio` | declares the microphone permission, to record with `audio.open_input`; the dialog appears the first time the program opens an input |
+| `[android] material` | links Google's Material Components library and brings the native controls that need it (`ui.tab_bar`); opt-in, and with it the release build goes through R8 |
 | `[android] sounds` | files (ogg/wav/mp3) copied to `res/raw/` for `std/notify`'s `Channel.sound` (the name, lowercase, without extension) |
 | `[android] exact_alarms` | notifications scheduled with `std/notify` use exact alarms (the "Alarms & reminders" permission); without the key, inexact ones with minutes of slack |
 | `[frontend]` | the frontend's commands and folder (section 2) |
@@ -576,5 +577,5 @@ And what is declared in `ray.toml`:
 The same Notes, now also on the **desktop**: macOS, Linux and Windows with native menus, dialogs
 and SQLite, in the [cross-platform app](cross-platform.en.md).
 
-<!-- sync: sha256:a95fec35d047 -->
-<!-- sync: sha256:a95fec35d047 -->
+<!-- sync: sha256:8ed3377486b0 -->
+<!-- sync: sha256:8ed3377486b0 -->

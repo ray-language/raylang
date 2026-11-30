@@ -3071,11 +3071,11 @@ fn tab_bar_op(id: i64, op: &str, arg: &str) -> Result<(), String> {
     #[cfg(any(target_os = "ios", target_os = "android", feature = "ui-shell"))]
     if shell::active() {
         if !shell::has_capability(shell::CAP_TAB_BAR) {
-            return Err("ui: this app shell has no native tab bar (iOS: regenerate it with `ray bundle --ios`, raylang 1.27.120 or newer; Android: not available yet)".to_string());
+            return Err("ui: this app shell has no native tab bar (iOS: regenerate it with `ray bundle --ios`, raylang 1.27.120 or newer; Android: set `[android] material = true` in ray.toml and regenerate it with `ray bundle --android`)".to_string());
         }
         return shell::request(op, &wire).map(|_| ());
     }
-    Err("ui: a native tab bar is unsupported on this platform (iOS only); show your own in the page".to_string())
+    Err("ui: a native tab bar is unsupported on this platform (iOS and Android only); show your own in the page".to_string())
 }
 
 pub fn window_op(id: i64, op: &str, arg: &str) -> Result<(), String> {

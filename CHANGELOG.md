@@ -6,7 +6,7 @@ Todas las versiones notables de raylang. El formato sigue el espíritu de
 
 ## Sin publicar
 
-- **`std/ui` — `tab_bar` y `hide_tab_bar`: la barra de pestañas del sistema en iOS**
+- **`std/ui` — `tab_bar` y `hide_tab_bar`: la barra de pestañas del sistema en iOS y Android**
   (ray-elements #519). `ui.tab_bar(h, [ui.tab("home", "Home", "sf:house.fill"), …], "home")`
   muestra sobre la página la barra real de la plataforma, un `UITabBarController` con su
   aspecto (Liquid Glass en iOS 26), su accesibilidad y lo que cada iOS haga de ella. La página
@@ -14,8 +14,19 @@ Todas las versiones notables de raylang. El formato sigue el espíritu de
   Lo que la barra tapa se suma a la zona segura que lee la página (`env(safe-area-inset-bottom)`
   en el iPhone; `env(safe-area-inset-top)` en el iPad, donde el sistema la pone arriba), así
   que una página que ya reserva esas zonas no cambia. Hasta 5 pestañas, con `badge` y `enabled`; llamarla otra vez la
-  actualiza y con `[]` la quita. Solo iOS, con el shell regenerado (`ray bundle --ios`); en
-  Android, en escritorio y con un shell anterior devuelve `Err` y la página muestra la suya.
+  actualiza y con `[]` la quita. En Android es la NavigationBar de Material 3, debajo de la
+  página. Necesita el shell regenerado; en escritorio y con un shell anterior devuelve `Err` y
+  la página muestra la suya.
+- **`[android] material = true`** (ray-elements #519). La barra de pestañas de Android sale de
+  la librería Material Components de Google, que no viene con el sistema: es un opt-in. Con él
+  el APK de release pasa por R8, y medido en una app mínima queda en 2,42 MB frente a los
+  2,32 MB del shell de hoy (sin R8 serían 5,96 MB). Sin la clave nada cambia en el APK y
+  `ui.tab_bar` devuelve un `Err` que dice cómo activarla.
+- **Iconos de los controles nativos.** El `icon` de una pestaña admite `sf:<nombre>`, una
+  imagen montada `ray://app/<ruta>` o una ruta de archivo, y varias formas separadas por `|`:
+  gana la primera que la plataforma entiende (`"sf:house.fill|ray://app/icons/home.png"` es el
+  símbolo en iOS y la imagen en Android). Una imagen propia es un PNG con transparencia que el
+  sistema tiñe con sus colores.
 
 - **`std/ui` — `reduce_transparency()`** (ray-elements #518). Dice si el usuario pidió menos
   transparencia al sistema: «Reducir transparencia» en macOS e iOS, «Efectos de transparencia»

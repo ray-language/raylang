@@ -22937,6 +22937,53 @@ sobre toda la pantalla), insets al mostrar, ocultar y quitar. El evento al elegi
 se comprobó en los dos iPhone enviando la acción del botón, no con un dedo; en el iPad la barra
 es una colección sin botones y solo se comprobó que los toques le llegan.
 
-**Lo que queda** (IDEAS §135): Android (la barra de Material 3 no está en el framework: exige
-la librería Material Components en el shell), el icono como bytes montados, la minimización al
-hacer scroll de iOS 26, y los otros cuatro componentes del hallazgo.
+**Lo que queda** (IDEAS §135): la minimización al hacer scroll de iOS 26 y los otros cuatro
+componentes del hallazgo. Android, en §496.
+
+## 496. La barra de pestañas en Android: Material 3 como opt-in (ray-elements #519, nov 2026)
+
+**El problema.** Android no trae una barra de pestañas en el framework: la de Material 3
+(`BottomNavigationView` con tema Material 3) vive en la librería Material Components de Google.
+El shell de Android solo dependía de `androidx.webkit`.
+
+**La decisión** (del usuario, con la medida delante): opt-in, `[android] material = true`.
+APK de release de una app mínima, arm64:
+
+| Variante | APK |
+|---|---|
+| Shell de hoy | 2,32 MB |
+| + Material, sin minificar | 5,96 MB |
+| + Material y R8, con la barra en uso | 2,42 MB |
+
+Sin minificar la librería pesa más que todo el shell, así que el opt-in activa R8 y el recorte
+de recursos en el build de release. R8 exige una regla: el runtime nativo llama a las clases del
+shell por nombre (JNI) y el manifiesto las instancia, usos que R8 no ve
+(`-keep class org.raylang.shell.** { *; }`, en `proguard-rules.pro`). Activar R8 también sin
+Material ahorraría ~1 MB a cualquier app (1,36 MB medidos), pero cambia el build de todas y no
+se ha probado con std/notify, alarmas ni MIDI: queda fuera de este arco.
+
+**El diseño.**
+
+- `RayTabs.java` es la única clase que toca Material y solo se escribe con el opt-in (regenerar
+  sin él la retira). El resto del shell no sabe de Material: `MainActivity` mantiene una
+  columna con el WebView y un hueco para una barra inferior cualquiera (`raySetBottomBar`), y
+  `RayBridge` enruta las peticiones `tab_bar*` por un marcador que sin opt-in queda vacío.
+- La capacidad 2 del shell (`CAP_TAB_BAR`) solo se declara con el opt-in: sin él, el runtime
+  devuelve un `Err` que dice qué poner en `ray.toml`.
+- **La barra va debajo del WebView, no encima.** En Android la página no ocupa la pantalla
+  entera (el marco reserva las barras del sistema) y las barras de Material son opacas: no hay
+  nada que ver a través. La zona de la navegación del sistema pasa a ser de la barra, que se
+  extiende hasta el borde con su color; con el teclado abierto la barra se retira.
+- El tema de Material se aplica solo a la barra, con un `ContextThemeWrapper`: el tema de la
+  Activity no cambia.
+- Los eventos: `OnItemSelectedListener` y `OnItemReselectedListener`, con una bandera para que
+  mover la selección desde el programa no emita nada.
+- La barra renace con la Activity (`RayTabs.restore`, tras publicar `rayCurrent`).
+- Los iconos: las mismas formas que en iOS; `sf:` se salta y la imagen (`ray://app/…` o archivo)
+  se decodifica a un `Bitmap` que Material tiñe.
+
+**Verificado** en el emulador (Android 15): aspecto, selección y badge desde el programa, toques
+reales con `adb shell input tap` (evento al elegir y al repetir), ocultar, mostrar, quitar y
+volver a poner (la página pasa de 512 a 592 px y vuelve), el build de release con R8 instalado y
+en marcha, y el shell sin opt-in (compila, sin `RayTabs`, con su `Err`). No se probó el giro de
+pantalla ni el teclado.

@@ -954,6 +954,10 @@ public final class RayBridge {
                 requestResult(Long.parseLong(id), null, "notify: the shell has no context yet");
                 return;
             }
+            if (op.equals("message")) { // ray-remote #507: ui.message / alert / confirm
+                RayDialog.apply(Long.parseLong(id), arg);
+                return;
+            }
             if (op.equals("popup_menu")) { // #519: ui.popup_menu_at
                 RayMenu.apply(Long.parseLong(id), arg);
                 return;
@@ -1143,6 +1147,68 @@ final class RayMenu {
     }
 
     private RayMenu() {}
+}
+"#;
+
+/// ray-remote #507: el diálogo de mensaje del sistema (`ui.message`, `ui.alert`, `ui.confirm`) —
+/// el `AlertDialog` del framework. Contesta con el índice del botón pulsado; descartarlo (atrás,
+/// tocar fuera) cuenta como el ÚLTIMO botón, como en escritorio. Siempre en el proyecto.
+const RAY_DIALOG_JAVA: &str = r#"package org.raylang.shell;
+
+import android.app.AlertDialog;
+import android.content.DialogInterface;
+
+final class RayDialog {
+    // Una petición `message` de RayBridge.onRequest, en el main thread. `spec`:
+    // `título·texto·estilo` (U+001F) y un registro por botón (U+001E), de 1 a 3.
+    static void apply(final long id, String spec) {
+        MainActivity a = MainActivity.rayCurrent;
+        if (a == null || a.isFinishing()) {
+            RayBridge.requestResult(id, null, "ui: no activity to show the message");
+            return;
+        }
+        try {
+            String[] records = spec.split("\u001e", -1);
+            String[] head = records[0].split("\u001f", -1);
+            final int count = records.length - 1;
+            final boolean[] answered = {false};
+            DialogInterface.OnClickListener click = new DialogInterface.OnClickListener() {
+                @Override
+                public void onClick(DialogInterface d, int which) {
+                    // Positivo = el primero, negativo = el último, neutro = el de en medio.
+                    int index = which == DialogInterface.BUTTON_POSITIVE ? 0
+                        : which == DialogInterface.BUTTON_NEGATIVE ? count - 1 : 1;
+                    answered[0] = true;
+                    RayBridge.requestResult(id, String.valueOf(index), null);
+                }
+            };
+            AlertDialog.Builder b = new AlertDialog.Builder(a).setTitle(head.length > 0 ? head[0] : "");
+            if (head.length > 1 && !head[1].isEmpty()) {
+                b.setMessage(head[1]);
+            }
+            b.setPositiveButton(records[1], click);
+            if (count >= 2) {
+                b.setNegativeButton(records[count], click);
+            }
+            if (count >= 3) {
+                b.setNeutralButton(records[2], click);
+            }
+            b.setOnDismissListener(new DialogInterface.OnDismissListener() {
+                @Override
+                public void onDismiss(DialogInterface d) {
+                    if (!answered[0]) { // atrás, tocar fuera o la Activity que se va: el último botón
+                        answered[0] = true;
+                        RayBridge.requestResult(id, String.valueOf(count - 1), null);
+                    }
+                }
+            });
+            b.show();
+        } catch (RuntimeException e) {
+            RayBridge.requestResult(id, null, "ui: message: " + e);
+        }
+    }
+
+    private RayDialog() {}
 }
 "#;
 
@@ -3169,9 +3235,9 @@ pub fn write_project(
     }
     // Con Material el shell declara la capacidad 2 (barra de pestañas) y atiende sus peticiones.
     let (tabs_caps, tabs_request, tabs_restore) = if material {
-        ("capabilities(7); // ray://app (1) + barra de pestañas nativa (2) + menú contextual (4)", "if (op.startsWith(\"tab_bar\")) { RayTabs.apply(Long.parseLong(id), op, arg); return; } // #519", "RayTabs.restore(); // #519: la barra que había")
+        ("capabilities(15); // ray://app (1) + barra de pestañas (2) + menú contextual (4) + diálogos (8)", "if (op.startsWith(\"tab_bar\")) { RayTabs.apply(Long.parseLong(id), op, arg); return; } // #519", "RayTabs.restore(); // #519: la barra que había")
     } else {
-        ("capabilities(5); // ray://app (1) + menú contextual nativo (4)", "", "")
+        ("capabilities(13); // ray://app (1) + menú contextual (4) + diálogos de mensaje (8)", "", "")
     };
     write("app/src/main/AndroidManifest.xml", &android_manifest(icon, background_audio, url_scheme, exact_alarms, alarm, record_audio))?;
     write("app/src/main/res/xml/network_security_config.xml", NETWORK_SECURITY_XML)?;
@@ -3214,6 +3280,7 @@ pub fn write_project(
     // ray-elements #519: iconos y menú contextual nativos — siempre (framework, sin Material).
     write("app/src/main/java/org/raylang/shell/RayIcons.java", RAY_ICONS_JAVA)?;
     write("app/src/main/java/org/raylang/shell/RayMenu.java", RAY_MENU_JAVA)?;
+    write("app/src/main/java/org/raylang/shell/RayDialog.java", RAY_DIALOG_JAVA)?;
     // M442 (IDEAS §121): std/notify — siempre (MainActivity y RayBridge las referencian); la
     // constante decide las alarmas exactas.
     let exact = if exact_alarms { "true" } else { "false" };
@@ -3399,7 +3466,7 @@ mod tests {
             assert!(tabs.contains(needle), "{needle}");
         }
         let bridge = read(&format!("{java}/RayBridge.java"));
-        assert!(bridge.contains("capabilities(7);") && bridge.contains("if (op.startsWith(\"tab_bar\")) { RayTabs.apply(Long.parseLong(id), op, arg); return; }"), "{bridge}");
+        assert!(bridge.contains("capabilities(15);") && bridge.contains("if (op.startsWith(\"tab_bar\")) { RayTabs.apply(Long.parseLong(id), op, arg); return; }"), "{bridge}");
         let main = read(&format!("{java}/MainActivity.java"));
         assert!(main.find("rayCurrent = this;").unwrap() < main.find("RayTabs.restore();").unwrap(), "la barra renace con la Activity ya publicada");
         // Sin el opt-in, sobre el MISMO directorio.
@@ -3408,7 +3475,10 @@ mod tests {
         let gradle = read("app/build.gradle");
         assert!(!gradle.contains("material") && !gradle.contains("minifyEnabled"), "{gradle}");
         let (bridge, main) = (read(&format!("{java}/RayBridge.java")), read(&format!("{java}/MainActivity.java")));
-        assert!(bridge.contains("capabilities(5);") && !bridge.contains("RayTabs") && !main.contains("RayTabs"));
+        assert!(bridge.contains("capabilities(13);") && !bridge.contains("RayTabs") && !main.contains("RayTabs"));
+        // Los diálogos de mensaje (ray-remote #507): AlertDialog del framework, en el shell base.
+        let dialog = read(&format!("{java}/RayDialog.java"));
+        assert!(bridge.contains("if (op.equals(\"message\")) {") && dialog.contains("RayBridge.requestResult(id, String.valueOf(count - 1), null);") && !dialog.contains("material"));
         // El menú contextual y los iconos son del shell base (PopupMenu del framework).
         assert!(bridge.contains("if (op.equals(\"popup_menu\")) {") && main.contains("android.view.View rayAnchorAt(int x, int y)"));
         let menu = read(&format!("{java}/RayMenu.java"));

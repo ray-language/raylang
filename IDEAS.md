@@ -5006,4 +5006,4 @@ hechos para iOS. Lo que queda, en el orden del hallazgo, con lo que cada uno com
 | **Hojas inferiores** | `UISheetPresentationController` con otra página dentro: es una SEGUNDA webview en móvil, donde hoy hay una sola (`window == 0`) | toca el modelo de ventanas del shell; diseñar antes |
 | **Búsqueda** | `UISearchController`; el texto llega como evento | aditivo, depende de la barra de navegación |
 | Menú contextual: estilo destructivo y ancla en escritorio | `popup_menu_at` existe (DESIGN §497). Falta el rojo de «Eliminar» (un campo más en `MenuItem`) y que en escritorio se ancle al punto en vez de al puntero | aditivo; el campo obliga a quien construya `MenuItem` con un literal |
-| **Hoja de acciones y compartir** | `UIAlertController(.actionSheet)`, `UIActivityViewController` / `ACTION_SEND` | aditivo; junto con los diálogos de mensaje en móvil (ray-remote #507) |
+| **Hoja de acciones y compartir** | `UIAlertController(.actionSheet)`, `UIActivityViewController` / `Intent.ACTION_SEND`. Los diálogos de mensaje en móvil ya están (DESIGN §498) | aditivo; API nueva (`ui.share`, `ui.action_sheet`) por diseñar |

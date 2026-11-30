@@ -3283,6 +3283,19 @@ fn parent_native(parent: i64) -> Option<usize> {
 /// `set_menu_item`) y se purgan al cerrarse. Patrón típico: la página captura `contextmenu`,
 /// manda un `"message"` y el programa responde con `popup_menu`. `Err` con ventana
 /// cerrada/desconocida o item inválido. Headless: registra los tags + traza.
+/// El diálogo de mensaje como lo recibe el shell móvil: `título·texto·estilo` y luego un
+/// registro por botón (campos por U+001F, registros por U+001E).
+#[cfg_attr(not(any(target_os = "ios", target_os = "android")), allow(dead_code))]
+fn message_wire(title: &str, text: &str, style: &str, buttons: &[String]) -> String {
+    let clean = |s: &str| s.replace(['\u{1e}', '\u{1f}', '\0'], "");
+    let mut out = [clean(title), clean(text), clean(style)].join("\u{1f}");
+    for b in buttons {
+        out.push('\u{1e}');
+        out.push_str(&clean(b));
+    }
+    out
+}
+
 /// `ui.popup_menu_at` manda el punto como un primer elemento de la lista de items
 /// (`\u{1}at\tx\ty`), para no necesitar otro builtin.
 const POPUP_AT: &str = "\u{1}at\t";
@@ -3827,6 +3840,13 @@ mod tab_bar_tests {
             super::popup_wire((12, 340), &items),
             "12\u{1f}340\u{1e}0\u{1f}i\u{1f}a\u{1f}Alpha\u{1f}sf:pencil\u{1f}1\u{1f}1\u{1e}0\u{1f}s\u{1f}\u{1f}-\u{1f}\u{1f}1\u{1f}0\u{1e}0\u{1f}m\u{1f}\u{1f}Move\u{1f}\u{1f}1\u{1f}0\u{1e}1\u{1f}i\u{1f}b\u{1f}Beta\u{1f}\u{1f}0\u{1f}0"
         );
+    }
+
+    /// ray-remote #507: el diálogo de mensaje viaja al shell con sus botones en orden.
+    #[test]
+    fn the_message_dialog_reaches_the_shell_with_its_buttons() {
+        let buttons = ["Save".to_string(), "Don't Save".to_string(), "Cancel".to_string()];
+        assert_eq!(super::message_wire("Save changes?", "Your edits\nwill be lost.", "warning", &buttons), "Save changes?\u{1f}Your edits\nwill be lost.\u{1f}warning\u{1e}Save\u{1e}Don't Save\u{1e}Cancel");
     }
 
     /// #519: sin destinos la barra se quita; lo que no cuadra es un `Err` antes de tocar el shell.
@@ -4542,10 +4562,19 @@ pub fn message(title: &str, text: &str, style: &str, buttons: &[String]) -> Resu
         ensure_app()?;
         win::message(title, text, style, buttons)
     }
+    // ray-remote #507 / ray-elements #519: el diálogo del sistema en móvil (iOS:
+    // UIAlertController; Android: AlertDialog). La llamada espera la respuesta del shell, que es
+    // el índice del botón, como en escritorio.
     #[cfg(any(target_os = "ios", target_os = "android"))]
     {
-        let _ = (title, text, style, buttons);
-        Err("ui: message dialogs are not available on mobile (v1)".to_string())
+        if !shell::active() {
+            return Err("ui: no shell handler (run inside the generated app shell)".to_string());
+        }
+        if !shell::has_capability(shell::CAP_DIALOGS) {
+            return Err("ui: this app shell has no native message dialogs (regenerate it with `ray bundle --ios` / `--android`, raylang 1.27.120 or newer)".to_string());
+        }
+        let answer = shell::request_within("message", &message_wire(title, text, style, buttons), None)?;
+        answer.trim().parse::<usize>().ok().filter(|i| *i < buttons.len()).ok_or_else(|| format!("ui: the shell answered the message dialog with '{answer}'"))
     }
     #[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "ios", target_os = "android", windows)))]
     {
@@ -9891,6 +9920,9 @@ mod shell {
     /// ray-elements #519: bit 4 = el shell abre el menú contextual del sistema (`popup_menu`).
     #[cfg_attr(not(any(target_os = "ios", target_os = "android", feature = "ui-shell")), allow(dead_code))]
     pub const CAP_POPUP_MENU: i32 = 4;
+    /// ray-remote #507: bit 8 = el shell muestra los diálogos de mensaje del sistema (`message`).
+    #[cfg_attr(not(any(target_os = "ios", target_os = "android")), allow(dead_code))]
+    pub const CAP_DIALOGS: i32 = 8;
     static CAPS: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(0);
 
     #[unsafe(no_mangle)]
@@ -10080,6 +10112,14 @@ mod shell {
 
     #[cfg_attr(not(target_os = "android"), allow(dead_code))]
     pub(super) fn request(op: &str, arg: &str) -> Result<String, String> {
+        request_within(op, arg, Some(std::time::Duration::from_secs(600)))
+    }
+
+    /// `request` con el plazo a elegir: `None` espera lo que haga falta (un diálogo modal sigue
+    /// en pantalla hasta que el usuario contesta; cortarlo a los 10 minutos devolvería un error
+    /// con el diálogo aún abierto).
+    #[cfg_attr(not(target_os = "android"), allow(dead_code))]
+    pub(super) fn request_within(op: &str, arg: &str, limit: Option<std::time::Duration>) -> Result<String, String> {
         let Some(handler) = REQUEST_HANDLER.get() else {
             return Err("ui: this shell predates std/notify (regenerate it with `ray bundle --ios` / `--android`, raylang 1.27.91 or newer)".to_string());
         };
@@ -10092,11 +10132,15 @@ mod shell {
         let mut pending = st.pending.lock().unwrap();
         // Revisión 1.27.91: con plazo — si el shell nunca contesta (la Activity murió con el diálogo
         // abierto) la fibra no se queda colgada para siempre.
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(600);
+        let deadline = limit.map(|d| std::time::Instant::now() + d);
         loop {
             if let Some(Some(_)) = pending.get(&id) {
                 return pending.remove(&id).flatten().unwrap_or_else(|| Err("ui: the shell returned nothing".to_string()));
             }
+            let Some(deadline) = deadline else {
+                pending = st.done.wait(pending).unwrap();
+                continue;
+            };
             let now = std::time::Instant::now();
             if now >= deadline {
                 pending.remove(&id);

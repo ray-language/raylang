@@ -23036,3 +23036,32 @@ submenú, separador); Android 15 en emulador con el build de release, incluido u
 (`adb shell input tap`) que devolvió `("menu", 0, "pin")`. En iOS no se tocó ningún item: el
 menú vive en una ventana del sistema a la que la sonda no llega.
 
+## 498. Los diálogos de mensaje en móvil (ray-remote #507, nov 2026)
+
+**El hallazgo** era doble: la documentación no decía que `ui.message`/`alert`/`confirm` eran solo
+de escritorio (resuelto en 1.27.119) y, como mejora, que existieran en móvil. Con el canal de
+peticiones ya registrado siempre en los dos shells (§495), la mejora es pequeña.
+
+**Lo entregado.** La petición `message` lleva título, texto, estilo y los botones; el shell
+contesta con el índice del pulsado y la llamada espera, como en escritorio.
+
+- **iOS:** `UIAlertController` en estilo alerta, presentado desde el controlador que esté más
+  arriba. Con dos o más botones el último lleva `UIAlertActionStyleCancel`, el que iOS destaca:
+  encaja con la regla de `ui.message` («Cancel va el último»). Una alerta de iOS no se puede
+  descartar, así que no hay nada más que mapear.
+- **Android:** `AlertDialog` del framework (sin Material). Positivo = el primero, negativo = el
+  último, neutro = el de en medio. Descartarlo (atrás, tocar fuera, la Activity que se va)
+  contesta el ÚLTIMO botón, como Esc en escritorio; un `OnDismissListener` garantiza que la
+  petición siempre recibe respuesta.
+- **El estilo** (`warning`, `error`) se ignora: ninguna de las dos alertas lleva icono.
+- **Sin plazo.** Las peticiones al shell cortaban a los 10 minutos; un diálogo modal sigue en
+  pantalla lo que el usuario tarde, y cortarlo devolvería un error con el diálogo aún abierto
+  (`request_within(…, None)`).
+- Capacidad 8 del shell (`CAP_DIALOGS`): un shell anterior da `Err` sin mostrar nada, que es lo
+  que las apps ya manejan (elements cae en su `ray-dialog`).
+
+**Verificado.** Android 15 en emulador con el build de release y toques reales: botón → `true`,
+atrás → el último, aceptar → 0. iOS 26.5 en simulador: la alerta se ve (Liquid Glass) y las tres
+respuestas llegan bien, contestadas por programa (cerrar la alerta y llamar al manejador de la
+acción, que es lo que hace UIKit al tocar), no con un dedo.
+

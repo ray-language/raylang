@@ -28,6 +28,12 @@ Todas las versiones notables de raylang. El formato sigue el espíritu de
   Android, con iconos, marcas, items desactivados, separadores y submenús. La elección llega
   como el mismo evento `"menu"` del escritorio. Con el shell regenerado; `popup_menu` sin punto
   sigue siendo `Err` en móvil, y en escritorio `popup_menu_at` se abre en el puntero.
+- **`ui.message`, `ui.message_styled`, `ui.alert` y `ui.confirm` en iOS y Android** (ray-remote
+  #507). Devolvían `Err` sin mostrar nada; ahora abren la alerta del sistema (`UIAlertController`,
+  `AlertDialog`) y devuelven el botón pulsado, como en escritorio. Con dos o más botones el
+  último es el de cancelar: es el que iOS destaca y el que contestan el botón atrás de Android o
+  un toque fuera. El estilo (`"warning"`, `"error"`) no cambia nada en móvil. Con el shell
+  regenerado; uno anterior sigue devolviendo `Err`.
 - **Un icono que no sirve en la plataforma queda dicho en el log.** Una pestaña o un item con
   `icon` pero sin ninguna forma utilizable ahí (solo `sf:` en Android, por ejemplo) salía sin
   icono en silencio.

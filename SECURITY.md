@@ -246,6 +246,13 @@ nunca una verificación que "pasa" en silencio. (Excepción deliberada: sin la f
 se pierde capacidad — `std/regex` cae a su implementación raylang, la Pike VM interpretada, con
 la misma salida.) `cargo audit` corre en CI.
 
+**Los shells móviles generados** tienen sus propias dependencias, que resuelve el build de la
+app (Gradle, Xcode), no `cargo`, y que `cargo audit` no ve. El de iOS solo usa frameworks del
+sistema. El de Android lleva `androidx.webkit` (inyectar `window.ray` antes de la página) y,
+solo con `[android] material = true`, `com.google.android.material` (la barra de pestañas de
+Material 3, que no está en el framework; ray-elements #519). Las dos son de Google, con versión
+fijada en el `build.gradle` generado.
+
 ### La frontera insegura: FFI
 
 La **única** vía por la que un programa raylang puede salirse de las garantías anteriores es el **FFI**

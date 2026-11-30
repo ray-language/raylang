@@ -2123,3 +2123,48 @@ fn reduce_transparency_reads_the_injected_preference() {
         }
     }
 }
+
+/// ray-elements #519: `ui.tab_bar` / `ui.hide_tab_bar` — en headless la barra deja su traza (el
+/// tag seleccionado por defecto es el primero; sin destinos se quita) y lo que el sistema no
+/// puede mostrar es un `Err`, en VM e intérprete.
+#[test]
+fn the_native_tab_bar_traces_headless_and_validates_its_tabs() {
+    let base = tmp("tab_bar");
+    std::fs::write(
+        base.join("prog.ray"),
+        r#"import std/ui;
+fn show(r: Result<int, string>) { match (r) { Result.Ok(_) => print("ok"), Result.Err(e) => print(e) } }
+fn main() {
+    let w = ui.open("t", "about:blank", 300, 200).unwrap();
+    var inbox = ui.tab("in\tbox", "Mess\tages", "sf:message.fill");
+    inbox.badge = "3";
+    var off = ui.tab("off", "Off", "");
+    off.enabled = false;
+    show(ui.tab_bar(w, [ui.tab("home", "Home", "sf:house.fill"), inbox, off], ""));
+    show(ui.tab_bar(w, [ui.tab("home", "Home", ""), inbox], "in\tbox"));
+    show(ui.hide_tab_bar(w, true));
+    show(ui.tab_bar(w, [], ""));
+    show(ui.tab_bar(w, [ui.tab("a", "A", ""), ui.tab("a", "B", "")], ""));
+    show(ui.tab_bar(w, [ui.tab("a", "A", "")], "zz"));
+    show(ui.tab_bar(w, [ui.tab("", "A", "")], ""));
+    show(ui.tab_bar(w, [ui.tab("1", "", ""), ui.tab("2", "", ""), ui.tab("3", "", ""), ui.tab("4", "", ""), ui.tab("5", "", ""), ui.tab("6", "", "")], ""));
+    let _ = close(w);
+    show(ui.tab_bar(w, [ui.tab("a", "A", "")], ""));
+}
+"#,
+    )
+    .unwrap();
+    const WANT: &str = "ok\nok\nok\nok\nui: two tabs share the tag 'a'\nui: the selected tab 'zz' is not one of the tabs\nui: a tab needs a tag\nui: a tab bar takes up to 5 tabs, not 6\nui: not an open window\n";
+    for engine in [&["run", "prog.ray"][..], &["run", "--interp", "prog.ray"][..]] {
+        let out = Command::new(env!("CARGO_BIN_EXE_ray")).args(engine).current_dir(&base).env("RAY_UI_BACKEND", "headless").env("RAY_UI_TRACE", "1").output().unwrap();
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(String::from_utf8_lossy(&out.stdout), WANT, "{engine:?}\n{err}");
+        for line in [
+            " home | home:Home:sf:house.fill::1 | in\tbox:Mess ages:sf:message.fill:3:1 | off:Off:::0",
+            " in\tbox | home:Home:::1 | in\tbox:Mess ages:sf:message.fill:3:1",
+            "[ui] tab_bar_hidden ",
+        ] {
+            assert!(err.contains(line), "{engine:?}: falta {line:?} en\n{err}");
+        }
+    }
+}

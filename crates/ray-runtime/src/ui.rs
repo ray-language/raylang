@@ -2978,8 +2978,111 @@ fn recent_store(id: &str) -> std::path::PathBuf {
     }
 }
 
+/// Un destino de la barra de pestañas nativa (ray-elements #519), ya decodificado.
+#[derive(Debug, Clone, PartialEq)]
+pub struct TabItemSpec {
+    pub tag: String,
+    pub title: String,
+    pub icon: String,
+    pub badge: String,
+    pub enabled: bool,
+}
+
+/// El máximo de pestañas: con más, UIKit las agrupa tras una «More» que lleva a una pantalla
+/// suya, y Material 3 no admite más de cinco destinos.
+const MAX_TABS: usize = 5;
+
+/// `std/ui` manda la barra como texto: la primera línea es el tag seleccionado y cada una de las
+/// siguientes un destino, `tag\ttitle\ticon\tbadge\tenabled` (tag e icono escapados como en los
+/// menús, con `\n` por un salto de línea). Sin destinos, la barra se quita.
+fn decode_tabs(arg: &str) -> Result<(String, Vec<TabItemSpec>), String> {
+    let mut lines = arg.split('\n');
+    let mut selected = unescape_field(lines.next().unwrap_or(""));
+    let mut items: Vec<TabItemSpec> = Vec::new();
+    for line in lines.filter(|l| !l.is_empty()) {
+        let mut p = line.split('\t');
+        let item = TabItemSpec {
+            tag: unescape_field(p.next().unwrap_or("")),
+            title: p.next().unwrap_or("").to_string(),
+            icon: unescape_field(p.next().unwrap_or("")),
+            badge: p.next().unwrap_or("").to_string(),
+            enabled: p.next().unwrap_or("1") != "0",
+        };
+        if item.tag.is_empty() {
+            return Err("ui: a tab needs a tag".to_string());
+        }
+        if items.iter().any(|it| it.tag == item.tag) {
+            return Err(format!("ui: two tabs share the tag '{}'", item.tag));
+        }
+        items.push(item);
+    }
+    if items.len() > MAX_TABS {
+        return Err(format!("ui: a tab bar takes up to {MAX_TABS} tabs, not {}", items.len()));
+    }
+    if items.is_empty() {
+        return Ok((String::new(), items));
+    }
+    if selected.is_empty() {
+        selected = items[0].tag.clone();
+    } else if !items.iter().any(|it| it.tag == selected) {
+        return Err(format!("ui: the selected tab '{selected}' is not one of the tabs"));
+    }
+    Ok((selected, items))
+}
+
+/// La barra como la recibe el shell: registros separados por U+001E y campos por U+001F (que se
+/// quitan de los textos), el tag seleccionado primero. Vacío = quitar la barra. Así el shell
+/// parte el texto sin deshacer escapes.
+fn tabs_wire(selected: &str, items: &[TabItemSpec]) -> String {
+    if items.is_empty() {
+        return String::new();
+    }
+    let clean = |s: &str| s.replace(['\u{1e}', '\u{1f}', '\0'], "");
+    let mut out = clean(selected);
+    for it in items {
+        out.push('\u{1e}');
+        out.push_str(&[clean(&it.tag), clean(&it.title), clean(&it.icon), clean(&it.badge), if it.enabled { "1" } else { "0" }.to_string()].join("\u{1f}"));
+    }
+    out
+}
+
+/// ray-elements #519: la barra de pestañas del SISTEMA sobre la página (`ui.tab_bar`,
+/// `ui.hide_tab_bar`). El shell la dibuja (iOS: `UITabBarController`) y devuelve la elección
+/// como evento `("tab", 0, tag)`; lo que ocupa llega a la página por `env(safe-area-inset-bottom)`.
+/// En escritorio no existe: `Err`, y la página muestra la suya. Headless: traza y `Ok`.
+fn tab_bar_op(id: i64, op: &str, arg: &str) -> Result<(), String> {
+    let wire = if op == "tab_bar" {
+        let (selected, items) = decode_tabs(arg)?;
+        tabs_wire(&selected, &items)
+    } else if arg == "1" {
+        "1".to_string()
+    } else {
+        "0".to_string()
+    };
+    if windows().lock().unwrap().get(&id).is_none_or(|w| w.closed) {
+        return Err("ui: not an open window".to_string());
+    }
+    if headless() {
+        if ui_trace() {
+            eprintln!("[ui] {op} {id} {}", wire.replace('\u{1e}', " | ").replace('\u{1f}', ":"));
+        }
+        return Ok(());
+    }
+    #[cfg(any(target_os = "ios", target_os = "android", feature = "ui-shell"))]
+    if shell::active() {
+        if !shell::has_capability(shell::CAP_TAB_BAR) {
+            return Err("ui: this app shell has no native tab bar (iOS: regenerate it with `ray bundle --ios`, raylang 1.27.120 or newer; Android: set `[android] material = true` in ray.toml and regenerate it with `ray bundle --android`)".to_string());
+        }
+        return shell::request(op, &wire).map(|_| ());
+    }
+    Err("ui: a native tab bar is unsupported on this platform (iOS and Android only); show your own in the page".to_string())
+}
+
 pub fn window_op(id: i64, op: &str, arg: &str) -> Result<(), String> {
     let on = arg == "1" || arg == "true";
+    if matches!(op, "tab_bar" | "tab_bar_hidden") {
+        return tab_bar_op(id, op, arg);
+    }
     if op == "single_instance" {
         return single_instance(arg);
     }
@@ -3643,6 +3746,34 @@ pub fn chord_label(ch: &Chord, primary: &str) -> String {
 }
 
 #[cfg(test)]
+mod tab_bar_tests {
+    use super::{decode_tabs, tabs_wire};
+
+    /// #519: la barra llega como líneas; el tag seleccionado por defecto es el primero.
+    #[test]
+    fn tabs_decode_with_their_selection_and_escapes() {
+        let (selected, items) = decode_tabs("\nhome\tHome\tsf:house\t\t1\nmsg\\tx\tMessages\tsf:message\t3\t0").unwrap();
+        assert_eq!(selected, "home");
+        assert_eq!(items.len(), 2);
+        assert_eq!((items[1].tag.as_str(), items[1].badge.as_str(), items[1].enabled), ("msg\tx", "3", false));
+        assert_eq!(decode_tabs("msg\\nx\nmsg\\nx\tM\t\t\t1").unwrap().0, "msg\nx");
+        assert_eq!(tabs_wire(&selected, &items), "home\u{1e}home\u{1f}Home\u{1f}sf:house\u{1f}\u{1f}1\u{1e}msg\tx\u{1f}Messages\u{1f}sf:message\u{1f}3\u{1f}0");
+    }
+
+    /// #519: sin destinos la barra se quita; lo que no cuadra es un `Err` antes de tocar el shell.
+    #[test]
+    fn tabs_reject_what_the_system_bar_cannot_show() {
+        assert_eq!(decode_tabs("x").unwrap(), (String::new(), vec![]));
+        assert_eq!(tabs_wire("", &[]), "");
+        let six: String = (0..6).map(|i| format!("\nt{i}\tT\t\t\t1")).collect();
+        assert!(decode_tabs(&six).unwrap_err().contains("up to 5 tabs"));
+        assert!(decode_tabs("\na\tA\t\t\t1\na\tB\t\t\t1").unwrap_err().contains("share the tag"));
+        assert!(decode_tabs("zz\na\tA\t\t\t1").unwrap_err().contains("not one of the tabs"));
+        assert!(decode_tabs("\n\tA\t\t\t1").unwrap_err().contains("needs a tag"));
+    }
+}
+
+#[cfg(test)]
 mod menu_tree_tests {
     use super::*;
 
@@ -3804,6 +3935,7 @@ fn unescape_field(field: &str) -> String {
         }
         match chars.next() {
             Some('t') => out.push('\t'),
+            Some('n') => out.push('\n'),
             Some(other) => out.push(other),
             None => out.push('\\'),
         }
@@ -9684,6 +9816,9 @@ mod shell {
     /// M323: lo que el shell sabe hacer, declarado ANTES de `ray_start` (un shell generado con
     /// un raylang anterior no llama a esto: capacidades 0). Bit 1 = sirve `ray://app/…`.
     pub const CAP_SCHEME: i32 = 1;
+    /// ray-elements #519: bit 2 = el shell dibuja la barra de pestañas nativa (`tab_bar`).
+    #[cfg_attr(not(any(target_os = "ios", target_os = "android", feature = "ui-shell")), allow(dead_code))]
+    pub const CAP_TAB_BAR: i32 = 2;
     static CAPS: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(0);
 
     #[unsafe(no_mangle)]

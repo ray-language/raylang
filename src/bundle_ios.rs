@@ -120,7 +120,10 @@ extern int ray_ui_scheme_status(long long h);
 extern const char *ray_ui_scheme_headers(long long h);
 extern long long ray_ui_scheme_read(long long h, unsigned char *buf, long long cap);
 extern void ray_ui_scheme_close(long long h);
-extern void ray_ui_shell_capabilities(int caps); // 1 = este shell sirve ray://app
+extern void ray_ui_shell_capabilities(int caps); // 1 = este shell sirve ray://app · 2 = barra de pestañas nativa
+// Peticiones del runtime con respuesta (`ui.tab_bar`; con std/alarm, también las `alarm_*`).
+extern void ray_ui_set_request_handler(void (*handler)(long long, const char *, const char *));
+extern void ray_ui_request_result(long long id, const char *value, const char *err);
 // M447 (pepa #334): el `WindowOptions.background` de la ventana que ray_open está recibiendo (NULL = sin fijar).
 extern const char *ray_ui_open_background(void);
 /*RAY_ALARM_SHELL*/
@@ -355,6 +358,232 @@ static void ray_eval(const char *js) {
     });
 }
 
+// ── ray-elements #519: la barra de pestañas del SISTEMA sobre la página ────────────────────────
+// Un UITabBarController de verdad (su aspecto, su accesibilidad y lo que cada iOS haga de él),
+// superpuesto al webview: sus pantallas están vacías y son transparentes, la página sigue debajo
+// a pantalla completa y solo la barra recibe toques. Lo que la barra tapa (abajo en el iPhone,
+// arriba en el iPad) se suma a la zona segura de la pantalla de la página (`rayContent`), que es
+// lo que WebKit publica como `env(safe-area-inset-*)`. El programa la pide con `ui.tab_bar` (petición `tab_bar`:
+// registros separados por U+001E, campos por U+001F, el tag seleccionado primero) y la elección
+// del usuario vuelve como evento ("tab", 0, tag).
+@interface RayTabHost : UIView
+@end
+
+// Una pantalla vacía de la barra: avisa cuando UIKit le cambia la zona segura (giro, barra que
+// cambia de sitio o de tamaño).
+@interface RayTabPage : UIViewController
+@end
+
+@interface RayTabs : NSObject <UITabBarControllerDelegate>
+@end
+
+static UIViewController *rayContent;        // la pantalla que contiene el webview
+static UITabBarController *rayTabController;
+static RayTabHost *rayTabHost;
+static RayTabs *rayTabsDelegate;
+static NSArray<NSString *> *rayTabTags;
+static NSString *rayTabLook;                // títulos e iconos de la barra viva
+static NSString *rayLastTabs;               // la última barra pedida (reconexión de escena)
+static BOOL rayTabsHidden;
+
+// Lo que la barra tapa → zona segura de la página. La medida es la que UIKit da a las pantallas
+// de la barra: su zona segura menos la de la pantalla raíz, esté la barra abajo o arriba.
+static void rayUpdateTabInsets(void) {
+    if (rayContent == nil) { return; }
+    UIEdgeInsets extra = UIEdgeInsetsZero;
+    UIViewController *page = rayTabController.selectedViewController;
+    if (page != nil && !rayTabsHidden) {
+        UIEdgeInsets inner = page.view.safeAreaInsets;
+        UIEdgeInsets outer = rayTabHost.superview.safeAreaInsets;
+        extra = UIEdgeInsetsMake(MAX(0, inner.top - outer.top), 0, MAX(0, inner.bottom - outer.bottom), 0);
+    }
+    UIEdgeInsets now = rayContent.additionalSafeAreaInsets;
+    if (fabs(now.top - extra.top) > 0.5 || fabs(now.bottom - extra.bottom) > 0.5) {
+        rayContent.additionalSafeAreaInsets = extra;
+    }
+}
+
+@implementation RayTabHost
+// Los toques son de la página salvo los que caen en la barra: lo que no sea barra es una de las
+// vistas que envuelven a la pantalla vacía (la del controlador, la de transición…).
+- (UIView *)hitTest:(CGPoint)point withEvent:(UIEvent *)event {
+    UIView *hit = [super hitTest:point withEvent:event];
+    UIView *page = rayTabController.selectedViewController.view;
+    if (hit == nil || hit == self || page == nil || [page isDescendantOfView:hit]) { return nil; }
+    return hit;
+}
+@end
+
+@implementation RayTabPage
+- (void)viewSafeAreaInsetsDidChange {
+    [super viewSafeAreaInsetsDidChange];
+    rayUpdateTabInsets();
+}
+@end
+
+@implementation RayTabs
+// Solo los toques del usuario llegan aquí (también sobre la pestaña ya elegida).
+- (void)tabBarController:(UITabBarController *)controller
+    didSelectViewController:(UIViewController *)viewController {
+    NSUInteger i = [controller.viewControllers indexOfObject:viewController];
+    if (i != NSNotFound && i < rayTabTags.count) {
+        ray_ui_push_event("tab", 0, rayTabTags[i].UTF8String);
+    }
+}
+- (BOOL)tabBarController:(UITabBarController *)controller
+    shouldSelectViewController:(UIViewController *)viewController {
+    return viewController.tabBarItem.enabled;
+}
+@end
+
+// El alto, en puntos, al que se dibuja una imagen propia en la barra (el de un SF Symbol).
+static const CGFloat rayTabIconHeight = 25;
+
+// Los bytes de `ray://app/…`, del mismo resolvedor que sirve la página (montajes y embebidos).
+static NSData *rayMountedBytes(NSString *url) {
+    long long h = ray_ui_scheme_open(url.UTF8String, "GET", NULL, NULL);
+    if (h == 0) { return nil; }
+    NSMutableData *data = nil;
+    if (ray_ui_scheme_status(h) == 200) {
+        data = [NSMutableData new];
+        const long long cap = 64 * 1024;
+        unsigned char *buf = malloc(cap);
+        for (long long n; (n = ray_ui_scheme_read(h, buf, cap)) > 0;) { [data appendBytes:buf length:(NSUInteger)n]; }
+        free(buf);
+    }
+    ray_ui_scheme_close(h);
+    return data;
+}
+
+// El icono de un control nativo. `icon` lista formas separadas por `|` y gana la primera que
+// este sistema entiende: `sf:<nombre>` (SF Symbol), `ray://app/<ruta>` (un recurso montado) o
+// la ruta de un archivo. Una imagen propia es una plantilla (cuenta su transparencia; el color
+// lo pone el sistema) y se dibuja a 25 pt de alto, tenga los píxeles que tenga.
+static UIImage *rayNativeIcon(NSString *icon) {
+    for (NSString *form in [icon componentsSeparatedByString:@"|"]) {
+        if (form.length == 0) { continue; }
+        if ([form hasPrefix:@"sf:"]) {
+            UIImage *symbol = [UIImage systemImageNamed:[form substringFromIndex:3]];
+            if (symbol != nil) { return symbol; }
+            continue;
+        }
+        NSData *data = [form hasPrefix:@"ray://"] ? rayMountedBytes(form) : [NSData dataWithContentsOfFile:form];
+        UIImage *raw = data != nil ? [UIImage imageWithData:data] : nil;
+        if (raw == nil || raw.size.height <= 0) { continue; }
+        CGFloat scale = raw.size.height * raw.scale / rayTabIconHeight;
+        return [[UIImage imageWithCGImage:raw.CGImage scale:scale orientation:raw.imageOrientation]
+            imageWithRenderingMode:UIImageRenderingModeAlwaysTemplate];
+    }
+    return nil;
+}
+
+static void rayRemoveTabBar(void) {
+    if (rayTabController != nil) {
+        [rayTabController willMoveToParentViewController:nil];
+        [rayTabHost removeFromSuperview];
+        [rayTabController removeFromParentViewController];
+    }
+    rayTabController = nil;
+    rayTabHost = nil;
+    rayTabsDelegate = nil;
+    rayTabTags = nil;
+    rayTabLook = nil;
+    rayTabsHidden = NO; // una barra nueva nace a la vista
+    rayUpdateTabInsets();
+}
+
+// Crea la barra o la actualiza con `spec` (vacío = quitarla). Sin escena todavía, queda
+// guardada y se aplica al conectar.
+static void rayApplyTabBar(NSString *spec) {
+    rayLastTabs = spec;
+    UIViewController *root = rayWebView.window.rootViewController;
+    if (root == nil) { return; }
+    NSArray<NSString *> *records = [spec componentsSeparatedByString:@"\x1e"];
+    if (spec.length == 0 || records.count < 2) {
+        rayRemoveTabBar();
+        return;
+    }
+    NSUInteger count = records.count - 1;
+    if (rayTabController == nil) {
+        rayTabController = [UITabBarController new];
+        rayTabsDelegate = [RayTabs new];
+        rayTabController.delegate = rayTabsDelegate;
+        rayTabController.view.backgroundColor = UIColor.clearColor;
+        rayTabHost = [[RayTabHost alloc] initWithFrame:root.view.bounds];
+        rayTabHost.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+        rayTabHost.hidden = rayTabsHidden;
+        [root addChildViewController:rayTabController];
+        rayTabController.view.frame = rayTabHost.bounds;
+        rayTabController.view.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+        [rayTabHost addSubview:rayTabController.view];
+        [root.view addSubview:rayTabHost];
+        [rayTabController didMoveToParentViewController:root];
+    }
+    // Los títulos y los iconos van puestos ANTES de entregar las pantallas a la barra: UIKit mide
+    // cada botón al crearlo, y cambiarlos después dejaba los títulos cortados («Ho…») y a
+    // distinta altura. Si no cambian (solo la selección, un badge o `enabled`), las pantallas se
+    // conservan y no hay parpadeo.
+    NSMutableArray<NSString *> *tags = [NSMutableArray new];
+    NSMutableArray<NSArray<NSString *> *> *items = [NSMutableArray new];
+    NSMutableString *look = [NSMutableString new];
+    NSUInteger selected = 0;
+    for (NSUInteger i = 0; i < count; i++) {
+        NSArray<NSString *> *f = [records[i + 1] componentsSeparatedByString:@"\x1f"];
+        NSString *(^field)(NSUInteger) = ^NSString *(NSUInteger n) { return n < f.count ? f[n] : @""; };
+        [items addObject:@[field(0), field(1), field(2), field(3), field(4)]];
+        [tags addObject:field(0)];
+        if ([field(0) isEqualToString:records[0]]) { selected = i; }
+        [look appendFormat:@"%@\x1f%@\x1e", field(1), field(2)];
+    }
+    if (![look isEqualToString:rayTabLook]) {
+        NSMutableArray<UIViewController *> *pages = [NSMutableArray new];
+        for (NSUInteger i = 0; i < count; i++) {
+            UIViewController *page = [RayTabPage new];
+            page.view.backgroundColor = UIColor.clearColor;
+            page.view.userInteractionEnabled = NO;
+            // El scroll de verdad es el de la página: UIKit lo observa para decidir el fondo de
+            // la barra (transparente al final del contenido, material cuando hay algo debajo).
+            [page setContentScrollView:rayWebView.scrollView forEdge:NSDirectionalRectEdgeBottom];
+            page.tabBarItem = [[UITabBarItem alloc] initWithTitle:items[i][1] image:rayNativeIcon(items[i][2]) tag:(NSInteger)i];
+            [pages addObject:page];
+        }
+        [rayTabController setViewControllers:pages animated:NO];
+        rayTabLook = look;
+    }
+    for (NSUInteger i = 0; i < count; i++) {
+        UITabBarItem *item = rayTabController.viewControllers[i].tabBarItem;
+        item.badgeValue = items[i][3].length > 0 ? items[i][3] : nil;
+        item.enabled = ![items[i][4] isEqualToString:@"0"];
+    }
+    rayTabTags = tags;
+    rayTabController.selectedIndex = selected;
+    [rayTabHost setNeedsLayout];
+    [rayTabHost layoutIfNeeded];
+    rayUpdateTabInsets();
+}
+
+static void raySetTabBarHidden(BOOL hidden) {
+    rayTabsHidden = hidden;
+    rayTabHost.hidden = hidden;
+    rayUpdateTabInsets();
+}
+
+// Las peticiones del runtime con respuesta (`ray_ui_set_request_handler`): llegan desde el hilo
+// del programa, con strings válidos solo durante la llamada.
+static void ray_request(long long id, const char *op, const char *arg) {
+    NSString *o = [NSString stringWithUTF8String:op]; // copiar: válidos solo durante la llamada
+    NSString *a = [NSString stringWithUTF8String:arg];
+    /*RAY_ALARM_REQUEST*/
+    if ([o isEqualToString:@"tab_bar"] || [o isEqualToString:@"tab_bar_hidden"]) {
+        dispatch_async(dispatch_get_main_queue(), ^{
+          if ([o isEqualToString:@"tab_bar"]) { rayApplyTabBar(a); } else { raySetTabBarHidden([a isEqualToString:@"1"]); }
+          ray_ui_request_result(id, "", NULL);
+        });
+        return;
+    }
+    ray_ui_request_result(id, NULL, "ui: this shell does not answer that request");
+}
+
 @implementation SceneDelegate
 
 - (void)scene:(UIScene *)scene
@@ -397,9 +626,20 @@ static void ray_eval(const char *js) {
     /*RAY_DEVTOOLS*/
     rayWebView.autoresizingMask =
         UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
-    [vc.view addSubview:rayWebView];
+    // #519: el webview vive en una pantalla hija, para que su zona segura (lo que la página lee
+    // con env(safe-area-inset-*)) pueda crecer con la barra de pestañas sin mover la barra.
+    rayContent = [UIViewController new];
+    rayContent.view.backgroundColor = UIColor.clearColor;
+    rayContent.view.frame = vc.view.bounds;
+    rayContent.view.autoresizingMask =
+        UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+    [vc addChildViewController:rayContent];
+    [vc.view addSubview:rayContent.view];
+    [rayContent didMoveToParentViewController:vc];
+    [rayContent.view addSubview:rayWebView];
     self.window.rootViewController = vc;
     [self.window makeKeyAndVisible];
+    if (rayLastTabs != nil) { rayApplyTabBar(rayLastTabs); } // reconexión: la barra que había
     if (rayLastURL != nil) { // reconexión: el programa ya entregó su URL
         [rayWebView loadRequest:[NSURLRequest requestWithURL:[NSURL URLWithString:rayLastURL]]];
     }
@@ -423,8 +663,9 @@ static void ray_eval(const char *js) {
         ray_ui_push_event("reduce_transparency", 0, now ? "true" : "false");
       }];
       ray_ui_set_handlers(ray_open, ray_eval);
-      ray_ui_set_pick_handler(ray_pick); // M382 /*RAY_ALARM_REGISTER*/
-      ray_ui_shell_capabilities(1);
+      ray_ui_set_pick_handler(ray_pick); // M382
+      ray_ui_set_request_handler(ray_request);
+      ray_ui_shell_capabilities(3);
       ray_start(); /*RAY_ALARM_STARTED*/
     });
     /*RAY_DEV_LINK_CONNECT*/
@@ -433,6 +674,10 @@ static void ray_eval(const char *js) {
 
 - (void)sceneDidDisconnect:(UIScene *)scene {
     rayWebView = nil; // la vista muere con la escena; el programa sigue
+    rayContent = nil;
+    rayTabController = nil; // la barra renace con la escena (rayLastTabs)
+    rayTabLook = nil;
+    rayTabHost = nil;
 }
 
 - (void)sceneDidEnterBackground:(UIScene *)scene {
@@ -1350,10 +1595,10 @@ pub fn write_project(
     // M448b (IDEAS §122): con std/alarm, el shell registra el atendedor de peticiones del runtime
     // (el canal genérico de M442) y las `alarm_*` van a `RayAlarm` (Swift); `ray_shell_started`
     // le dice a Swift si el programa ya corre (si no, la respuesta espera al siguiente arranque).
-    let (alarm_shell, alarm_register, alarm_started) = if alarm {
+    let (alarm_shell, alarm_request, alarm_started) = if alarm {
         (
-            "// M448b: std/alarm (AlarmKit, iOS 26) — RayAlarm.swift.\n#import \"RayShell-Swift.h\"\nextern void ray_ui_set_request_handler(void (*handler)(long long, const char *, const char *));\nextern void ray_ui_request_result(long long id, const char *value, const char *err);\nstatic int rayStarted = 0;\nint ray_shell_started(void) { return rayStarted; }\nstatic void ray_request(long long id, const char *op, const char *arg) {\n    NSString *o = [NSString stringWithUTF8String:op]; // copiar: válidos solo durante la llamada\n    NSString *a = [NSString stringWithUTF8String:arg];\n    if ([o hasPrefix:@\"alarm_\"]) {\n        [RayAlarm handle:id op:o arg:a];\n    } else {\n        ray_ui_request_result(id, NULL, \"ui: this shell does not answer that request\");\n    }\n}",
-            "\n      ray_ui_set_request_handler(ray_request); // M448b",
+            "// M448b: std/alarm (AlarmKit, iOS 26) — RayAlarm.swift.\n#import \"RayShell-Swift.h\"\nstatic int rayStarted = 0;\nint ray_shell_started(void) { return rayStarted; }",
+            "if ([o hasPrefix:@\"alarm_\"]) { [RayAlarm handle:id op:o arg:a]; return; } // M448b",
             "\n      rayStarted = 1;\n      [RayAlarm deliverPending]; // M448b: alarmas respondidas con la app cerrada",
         )
     } else {
@@ -1368,7 +1613,7 @@ pub fn write_project(
             ),
             None => ("", "", ""),
         };
-        write("Shell/SceneDelegate.m", &SCENE_DELEGATE_M.replace("/*RAY_DEVTOOLS*/", devtools_line).replace("/*RAY_DEV_EXTERN*/", dev_extern).replace("/*RAY_DEV_LINK_CONNECT*/", dev_connect).replace("/*RAY_DEV_LINK_METHOD*/", dev_method).replace("/*RAY_ALARM_SHELL*/", alarm_shell).replace(" /*RAY_ALARM_REGISTER*/", alarm_register).replace(" /*RAY_ALARM_STARTED*/", alarm_started))?;
+        write("Shell/SceneDelegate.m", &SCENE_DELEGATE_M.replace("/*RAY_DEVTOOLS*/", devtools_line).replace("/*RAY_DEV_EXTERN*/", dev_extern).replace("/*RAY_DEV_LINK_CONNECT*/", dev_connect).replace("/*RAY_DEV_LINK_METHOD*/", dev_method).replace("/*RAY_ALARM_SHELL*/", alarm_shell).replace("/*RAY_ALARM_REQUEST*/", alarm_request).replace(" /*RAY_ALARM_STARTED*/", alarm_started))?;
     }
     // M447 (pepa #334): la pantalla de arranque usa el color `LaunchBackground` del catálogo (con
     // su variante oscura) en vez del blanco del sistema.
@@ -1502,7 +1747,24 @@ mod tests {
         assert!(SCENE_DELEGATE_M.contains("stopURLSchemeTask:"));
         // pepa #328: el viewport mide la pantalla entera; las zonas seguras son de la página.
         assert!(SCENE_DELEGATE_M.contains("rayWebView.scrollView.contentInsetAdjustmentBehavior = UIScrollViewContentInsetAdjustmentNever;"));
-        assert!(SCENE_DELEGATE_M.contains("ray_ui_shell_capabilities(1);\n      ray_start();"), "capabilities before ray_start");
+        assert!(SCENE_DELEGATE_M.contains("ray_ui_shell_capabilities(3);\n      ray_start();"), "capabilities before ray_start");
+        // ray-elements #519: la barra de pestañas del sistema — el atendedor se registra antes de
+        // arrancar, el webview vive en su pantalla hija y la barra renace con la escena.
+        for needle in [
+            "ray_ui_set_request_handler(ray_request);\n      ray_ui_shell_capabilities(3);",
+            "[rayContent.view addSubview:rayWebView];",
+            "if (rayLastTabs != nil) { rayApplyTabBar(rayLastTabs); }",
+            "ray_ui_push_event(\"tab\", 0, rayTabTags[i].UTF8String);",
+            "rayContent.additionalSafeAreaInsets = extra;",
+            "if (hit == nil || hit == self || page == nil || [page isDescendantOfView:hit]) { return nil; }",
+            "[page setContentScrollView:rayWebView.scrollView forEdge:NSDirectionalRectEdgeBottom];",
+            "for (NSString *form in [icon componentsSeparatedByString:@\"|\"]) {",
+            "page.tabBarItem = [[UITabBarItem alloc] initWithTitle:items[i][1] image:rayNativeIcon(items[i][2]) tag:(NSInteger)i];",
+            "if (![look isEqualToString:rayTabLook]) {",
+            "NSData *data = [form hasPrefix:@\"ray://\"] ? rayMountedBytes(form) : [NSData dataWithContentsOfFile:form];",
+        ] {
+            assert!(SCENE_DELEGATE_M.contains(needle), "{needle}");
+        }
         assert!(SCENE_DELEGATE_M.contains("setenv(\"RAY_DEV_APP_NAME\""), "M343: the app label reaches the dev library");
         assert!(SCENE_DELEGATE_M.contains("if (![self->_stopped containsObject:key]) {\n            [task didFinish];"));
     }
@@ -1607,12 +1869,15 @@ mod tests {
         let (register, start, deliver) = (scene.find("ray_ui_set_request_handler(ray_request);").unwrap(), scene.find("ray_start();").unwrap(), scene.find("[RayAlarm deliverPending];").unwrap());
         assert!(register < start && start < deliver, "registrar antes de arrancar, entregar después");
         assert!(!scene.contains("/*RAY_ALARM"), "sin marcadores");
+        // #519: las `alarm_*` son una rama más del atendedor común, antes de la barra de pestañas.
+        let (alarm_branch, tabs_branch) = (scene.find("if ([o hasPrefix:@\"alarm_\"]) { [RayAlarm handle:id op:o arg:a]; return; }").unwrap(), scene.find("if ([o isEqualToString:@\"tab_bar\"]").unwrap());
+        assert!(alarm_branch < tabs_branch && scene.matches("static void ray_request(").count() == 1, "{scene}");
         // Sin std/alarm: el shell de siempre, en Objective-C.
         let _ = std::fs::remove_dir_all(&base);
         write_project(&base, "App", "org.example.app", "1.0.0", &Signing::default(), ShellOptions::default(), &[]).unwrap();
         assert!(!base.join("Shell/RayAlarm.swift").exists());
         let scene = std::fs::read_to_string(base.join("Shell/SceneDelegate.m")).unwrap();
-        assert!(!scene.contains("RayAlarm") && !scene.contains("/*RAY_ALARM") && scene.contains("ray_ui_shell_capabilities(1);\n      ray_start();\n"), "{scene}");
+        assert!(!scene.contains("RayAlarm") && !scene.contains("/*RAY_ALARM") && scene.contains("ray_ui_shell_capabilities(3);\n      ray_start();\n"), "{scene}");
         assert!(!std::fs::read_to_string(base.join("App.xcodeproj/project.pbxproj")).unwrap().contains("swift"));
         assert!(!std::fs::read_to_string(base.join("App.xcconfig")).unwrap().contains("SWIFT_"));
         let _ = std::fs::remove_dir_all(&base);

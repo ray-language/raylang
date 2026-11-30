@@ -285,6 +285,33 @@ public class MainActivity extends Activity {
     // páginas que traen tema oscuro propio: sin oscurecer algorítmicamente las demás.
     // rayplay #181: los iconos de las barras del sistema (hora, batería, navegación) siguen al
     // modo — oscuros sobre el fondo claro, claros sobre el oscuro. El tema lo pide al arrancar
+    // #519: la columna del WebView y la barra nativa que lleva debajo (null = ninguna).
+    private android.widget.LinearLayout rayColumn;
+    private android.view.View rayFrame;
+    private android.view.View rayBottomBar;
+
+    // Pone `bar` bajo el WebView (o la quita con null) y rehace los insets.
+    void raySetBottomBar(android.view.View bar) {
+        if (rayColumn == null || bar == rayBottomBar) {
+            return;
+        }
+        if (rayBottomBar != null) {
+            rayColumn.removeView(rayBottomBar);
+        }
+        rayBottomBar = bar;
+        if (bar != null) {
+            if (bar.getParent() instanceof android.view.ViewGroup) {
+                ((android.view.ViewGroup) bar.getParent()).removeView(bar);
+            }
+            rayColumn.addView(bar, new android.widget.LinearLayout.LayoutParams(
+                android.widget.LinearLayout.LayoutParams.MATCH_PARENT,
+                android.widget.LinearLayout.LayoutParams.WRAP_CONTENT));
+        }
+        if (rayFrame != null) {
+            rayFrame.requestApplyInsets();
+        }
+    }
+
     // (`windowLightStatusBar`), pero como la Activity no se recrea al cambiar de modo hay que
     // reaplicarlo a mano: API 30+ por WindowInsetsController; antes, por los flags de systemUi.
     @SuppressWarnings("deprecation")
@@ -403,7 +430,13 @@ public class MainActivity extends Activity {
         // de un FrameLayout que recibe como relleno las barras del sistema, el recorte de la
         // cámara y el teclado (API 30+; antes el sistema ya reserva esas zonas por su cuenta).
         android.widget.FrameLayout frame = new android.widget.FrameLayout(this);
-        frame.addView(web, new android.widget.FrameLayout.LayoutParams(
+        // #519: el WebView va en una columna, con sitio debajo para una barra nativa
+        // (`raySetBottomBar`); sin barra, el WebView la ocupa entera.
+        rayColumn = new android.widget.LinearLayout(this);
+        rayColumn.setOrientation(android.widget.LinearLayout.VERTICAL);
+        rayColumn.addView(web, new android.widget.LinearLayout.LayoutParams(
+            android.widget.LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f));
+        frame.addView(rayColumn, new android.widget.FrameLayout.LayoutParams(
             android.widget.FrameLayout.LayoutParams.MATCH_PARENT,
             android.widget.FrameLayout.LayoutParams.MATCH_PARENT));
         if (android.os.Build.VERSION.SDK_INT >= 30) {
@@ -414,15 +447,25 @@ public class MainActivity extends Activity {
                         android.view.WindowInsets.Type.systemBars()
                             | android.view.WindowInsets.Type.displayCutout()
                             | android.view.WindowInsets.Type.ime());
-                    v.setPadding(b.left, b.top, b.right, b.bottom);
+                    // #519: con barra inferior, la zona de la navegación del sistema es SUYA (la
+                    // barra se extiende hasta el borde con su color); con el teclado abierto la
+                    // barra se retira y el relleno vuelve al marco.
+                    boolean keyboard = insets.isVisible(android.view.WindowInsets.Type.ime());
+                    if (rayBottomBar != null) {
+                        rayBottomBar.setVisibility(keyboard ? android.view.View.GONE : android.view.View.VISIBLE);
+                        rayBottomBar.setPadding(0, 0, 0, keyboard ? 0 : b.bottom);
+                    }
+                    v.setPadding(b.left, b.top, b.right, rayBottomBar != null && !keyboard ? 0 : b.bottom);
                     return android.view.WindowInsets.CONSUMED;
                 }
             });
         }
+        rayFrame = frame;
         setContentView(frame);
         rayApplyTheme(getResources().getConfiguration()); // tras setContentView: ya hay decor view
         RayBridge.attach(web);
         rayCurrent = this;
+        /*RAY_TABS_RESTORE*/
         if (RayBridge.lastUrl != null) {
             web.loadUrl(RayBridge.lastUrl); // recreación: el programa sigue vivo, recargar
         }
@@ -786,7 +829,7 @@ public final class RayBridge {
     static void startOnce() {
         if (!started) {
             started = true;
-            capabilities(1); // Este shell sirve ray://app (RayScheme)
+            /*RAY_CAPABILITIES*/
             start(); // registra los handlers y lanza el programa raylang en su hilo
         }
     }
@@ -895,6 +938,7 @@ public final class RayBridge {
                 requestResult(Long.parseLong(id), null, "notify: the shell has no context yet");
                 return;
             }
+            /*RAY_TABS_REQUEST*/
             if (op.startsWith("midi_")) { // M467: std/midi
                 RayMidi.apply(c, Long.parseLong(id), op, arg);
             } else if (op.startsWith("alarm_")) { // M448: std/alarm
@@ -918,6 +962,184 @@ public final class RayBridge {
     }
 }
 "#;
+
+/// ray-elements #519: la barra de pestañas de Material 3 (`ui.tab_bar`). Solo entra al proyecto
+/// con `[android] material = true`: es la única clase del shell que toca la librería Material.
+/// La barra va DEBAJO del WebView (Material no la hace translúcida), en la columna que
+/// `MainActivity` mantiene; la elección del usuario vuelve como evento ("tab", 0, tag).
+const RAY_TABS_JAVA: &str = r#"package org.raylang.shell;
+
+import android.graphics.Bitmap;
+import android.graphics.BitmapFactory;
+import android.graphics.drawable.BitmapDrawable;
+import android.graphics.drawable.Drawable;
+import android.view.ContextThemeWrapper;
+import android.view.Menu;
+import android.view.MenuItem;
+import android.view.View;
+import com.google.android.material.badge.BadgeDrawable;
+import com.google.android.material.bottomnavigation.BottomNavigationView;
+import com.google.android.material.navigation.NavigationBarView;
+import java.io.ByteArrayOutputStream;
+
+final class RayTabs {
+    private static BottomNavigationView bar;
+    private static String[] tags = new String[0];
+    private static boolean hidden;
+    private static boolean applying; // la selección la mueve el programa: sin evento
+    private static String last;      // la última barra pedida (la Activity se recrea)
+
+    // Una petición `tab_bar` / `tab_bar_hidden` de RayBridge.onRequest, en el main thread.
+    static void apply(long id, String op, String arg) {
+        try {
+            if ("tab_bar".equals(op)) {
+                last = arg;
+                show(arg);
+            } else {
+                hidden = "1".equals(arg);
+                sync();
+            }
+            RayBridge.requestResult(id, "", null);
+        } catch (RuntimeException e) {
+            RayBridge.requestResult(id, null, "ui: tab_bar: " + e);
+        }
+    }
+
+    // La Activity renació (giro con recreación, proceso restaurado): la barra que había.
+    static void restore() {
+        bar = null;
+        if (last != null) {
+            show(last);
+        }
+    }
+
+    private static void sync() {
+        MainActivity a = MainActivity.rayCurrent;
+        if (a != null) {
+            a.raySetBottomBar(bar != null && !hidden ? bar : null);
+        }
+    }
+
+    // `spec`: registros separados por U+001E, campos por U+001F; el tag seleccionado primero.
+    private static void show(String spec) {
+        MainActivity a = MainActivity.rayCurrent;
+        if (a == null) {
+            return; // sin Activity todavía: `restore` la aplica al crearse
+        }
+        String[] records = spec.isEmpty() ? new String[0] : spec.split("\u001e", -1);
+        if (records.length < 2) {
+            bar = null;
+            tags = new String[0];
+            hidden = false; // una barra nueva nace a la vista
+            sync();
+            return;
+        }
+        if (bar == null) {
+            bar = new BottomNavigationView(new ContextThemeWrapper(a,
+                com.google.android.material.R.style.Theme_Material3_DayNight_NoActionBar));
+            bar.setLabelVisibilityMode(NavigationBarView.LABEL_VISIBILITY_LABELED);
+            bar.setOnItemSelectedListener(new NavigationBarView.OnItemSelectedListener() {
+                @Override
+                public boolean onNavigationItemSelected(MenuItem item) {
+                    if (!applying && item.getItemId() < tags.length) {
+                        RayBridge.pushEvent("tab", 0, tags[item.getItemId()]);
+                    }
+                    return true;
+                }
+            });
+            // Tocar la pestaña ya elegida también avisa (la app suele volver arriba).
+            bar.setOnItemReselectedListener(new NavigationBarView.OnItemReselectedListener() {
+                @Override
+                public void onNavigationItemReselected(MenuItem item) {
+                    if (!applying && item.getItemId() < tags.length) {
+                        RayBridge.pushEvent("tab", 0, tags[item.getItemId()]);
+                    }
+                }
+            });
+        }
+        int count = records.length - 1;
+        Menu menu = bar.getMenu();
+        applying = true;
+        try {
+            if (menu.size() != count) { // mismas pestañas mientras se pueda: sin parpadeo
+                menu.clear();
+                for (int i = 0; i < count; i++) {
+                    menu.add(Menu.NONE, i, i, "");
+                }
+            }
+            String[] next = new String[count];
+            int selected = 0;
+            for (int i = 0; i < count; i++) {
+                String[] f = records[i + 1].split("\u001f", -1);
+                next[i] = f.length > 0 ? f[0] : "";
+                if (next[i].equals(records[0])) {
+                    selected = i;
+                }
+                MenuItem item = menu.findItem(i);
+                item.setTitle(f.length > 1 ? f[1] : "");
+                item.setIcon(icon(a, f.length > 2 ? f[2] : ""));
+                item.setEnabled(f.length <= 4 || !"0".equals(f[4]));
+                String badge = f.length > 3 ? f[3] : "";
+                if (badge.isEmpty()) {
+                    bar.removeBadge(i);
+                } else {
+                    BadgeDrawable b = bar.getOrCreateBadge(i);
+                    b.setText(badge);
+                }
+            }
+            tags = next;
+            bar.setSelectedItemId(selected);
+        } finally {
+            applying = false;
+        }
+        sync();
+    }
+
+    // El icono de un control nativo: formas separadas por `|`, gana la primera que Android
+    // entiende — `ray://app/<ruta>` (un recurso montado) o la ruta de un archivo; `sf:` es de
+    // Apple y se salta. La imagen es una plantilla: Material la tiñe con el color del estado.
+    private static Drawable icon(android.content.Context c, String spec) {
+        for (String form : spec.split("\\|", -1)) {
+            if (form.isEmpty() || form.startsWith("sf:")) {
+                continue;
+            }
+            Bitmap bmp = form.startsWith("ray://") ? mounted(form) : BitmapFactory.decodeFile(form);
+            if (bmp != null) {
+                return new BitmapDrawable(c.getResources(), bmp);
+            }
+        }
+        return null;
+    }
+
+    // Los bytes de `ray://app/…`, del mismo resolvedor que sirve la página.
+    private static Bitmap mounted(String url) {
+        long h = RayBridge.schemeOpen(url, "GET", null, null);
+        if (h == 0) {
+            return null;
+        }
+        try {
+            if (RayBridge.schemeStatus(h) != 200) {
+                return null;
+            }
+            ByteArrayOutputStream out = new ByteArrayOutputStream();
+            for (byte[] chunk; (chunk = RayBridge.schemeRead(h)) != null && chunk.length > 0;) {
+                out.write(chunk, 0, chunk.length);
+            }
+            byte[] data = out.toByteArray();
+            return BitmapFactory.decodeByteArray(data, 0, data.length);
+        } finally {
+            RayBridge.schemeClose(h);
+        }
+    }
+
+    private RayTabs() {}
+}
+"#;
+
+/// Las reglas de R8 del shell (`[android] material`): el runtime nativo llama a las clases del
+/// shell POR NOMBRE (JNI: `RayBridge.onRequest`, `pushEvent`…) y el manifiesto las instancia;
+/// R8 no ve esos usos y las borraría o renombraría.
+const PROGUARD_RULES: &str = "# Generated by `ray bundle --android`. The native runtime calls the shell by name (JNI).\n-keep class org.raylang.shell.** { *; }\n";
 
 /// M442 (IDEAS §121): `std/notify` en Android. TODO el trabajo vive aquí, en Java, para que las
 /// notificaciones programadas se muestren también con el proceso raylang muerto: `AlarmManager`
@@ -2596,7 +2818,17 @@ final class RayScheme {
 /// secretos en ray.toml ni en este archivo; sin el properties, el bloque no aplica y el debug
 /// keystore de Gradle sigue mandando. `rootProject.file(...)` resuelve `storeFile` relativo a
 /// la raíz (donde el README manda crear ambos; el bundle los preserva al regenerar).
-fn app_build_gradle(app_id: &str, version: &str, build: u32, abis: &str) -> String {
+fn app_build_gradle(app_id: &str, version: &str, build: u32, abis: &str, material: bool) -> String {
+    // ray-elements #519: `[android] material` — la librería y, para que no pese 3,6 MB de más,
+    // R8 en el build de release (con las reglas que conservan el shell, `proguard-rules.pro`).
+    let (shrink, material_dep) = if material {
+        (
+            "\n            minifyEnabled true\n            shrinkResources true\n            proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'",
+            "\n    // [android] material = true: los controles nativos de Material 3 (ui.tab_bar).\n    implementation 'com.google.android.material:material:1.12.0'",
+        )
+    } else {
+        ("", "")
+    };
     format!(
         r#"plugins {{
     id 'com.android.application' version '9.0.0' // compatible con Gradle 9.x (AGP 8.x usa una API interna retirada en 9.6)
@@ -2635,7 +2867,7 @@ android {{
     }}
 
     buildTypes {{
-        release {{
+        release {{{shrink}
             if (keystorePropsFile.exists()) {{
                 signingConfig signingConfigs.release
             }}
@@ -2650,7 +2882,7 @@ android {{
 
 dependencies {{
     // WebViewCompat.addDocumentStartJavaScript (el shim window.ray antes de la página).
-    implementation 'androidx.webkit:webkit:1.12.1'
+    implementation 'androidx.webkit:webkit:1.12.1'{material_dep}
 }}
 "#
     )
@@ -2749,7 +2981,7 @@ mod devtools_tests {
         let base = std::env::temp_dir().join(format!("ray_android_devtools_{}", std::process::id()));
         for (devtools, want) in [(true, true), (false, false)] {
             let _ = std::fs::remove_dir_all(&base);
-            super::write_project(&base, "App", "org.example.app", "1.0.0", 1, "arm64-v8a", false, devtools, false, None, false, false, false).unwrap();
+            super::write_project(&base, "App", "org.example.app", "1.0.0", 1, "arm64-v8a", false, devtools, false, None, false, false, false, false).unwrap();
             let src = std::fs::read_to_string(base.join("app/src/main/java/org/raylang/shell/MainActivity.java")).unwrap();
             assert_eq!(src.contains("setWebContentsDebuggingEnabled(true)"), want, "devtools={devtools}");
             assert!(!src.contains("/*RAY_DEVTOOLS*/"), "el marcador no queda en el proyecto");
@@ -2774,6 +3006,8 @@ pub fn write_project(
     alarm: bool,
     // M465: `[android] record_audio` → RECORD_AUDIO en el manifest (audio.open_input).
     record_audio: bool,
+    // ray-elements #519: `[android] material` → Material Components y `RayTabs` (ui.tab_bar).
+    material: bool,
 ) -> Result<(), String> {
     let write = |rel: &str, content: &str| -> Result<(), String> {
         let p = dir.join(rel);
@@ -2784,7 +3018,20 @@ pub fn write_project(
     };
     write("settings.gradle", &settings_gradle(name))?;
     write("gradle.properties", GRADLE_PROPERTIES)?;
-    write("app/build.gradle", &app_build_gradle(app_id, version, build, abis))?;
+    write("app/build.gradle", &app_build_gradle(app_id, version, build, abis, material))?;
+    // Regenerar sin el opt-in no debe dejar atrás la clase que ya no compila.
+    let _ = std::fs::remove_file(dir.join("app/src/main/java/org/raylang/shell/RayTabs.java"));
+    let _ = std::fs::remove_file(dir.join("app/proguard-rules.pro"));
+    if material {
+        write("app/src/main/java/org/raylang/shell/RayTabs.java", RAY_TABS_JAVA)?;
+        write("app/proguard-rules.pro", PROGUARD_RULES)?;
+    }
+    // Con Material el shell declara la capacidad 2 (barra de pestañas) y atiende sus peticiones.
+    let (tabs_caps, tabs_request, tabs_restore) = if material {
+        ("capabilities(3); // ray://app (1) + barra de pestañas nativa (2)", "if (op.startsWith(\"tab_bar\")) { RayTabs.apply(Long.parseLong(id), op, arg); return; } // #519", "RayTabs.restore(); // #519: la barra que había")
+    } else {
+        ("capabilities(1); // Este shell sirve ray://app (RayScheme)", "", "")
+    };
     write("app/src/main/AndroidManifest.xml", &android_manifest(icon, background_audio, url_scheme, exact_alarms, alarm, record_audio))?;
     write("app/src/main/res/xml/network_security_config.xml", NETWORK_SECURITY_XML)?;
     write("app/src/main/res/values/strings.xml", &strings_xml(name))?;
@@ -2813,12 +3060,13 @@ pub fn write_project(
         .replace("/*RAY_BACKGROUND_AUDIO*/false", bg)
         .replace("/*RAY_DEV_LINK_ONCREATE*/", &dev_oncreate)
         .replace("/*RAY_DEV_LINK_NEWINTENT*/", &dev_newintent)
-        .replace("/*RAY_DEV_LINK_METHOD*/", &dev_method);
+        .replace("/*RAY_DEV_LINK_METHOD*/", &dev_method)
+        .replace("/*RAY_TABS_RESTORE*/", tabs_restore);
     write("app/src/main/java/org/raylang/shell/MainActivity.java", &main)?;
     // M325 (findings #99): siempre — MainActivity la referencia (tras la constante) y sin la clase
     // `gradle assembleDebug` fallaba con «cannot find symbol: variable RayPlaybackService».
     write("app/src/main/java/org/raylang/shell/RayPlaybackService.java", RAY_PLAYBACK_SERVICE_JAVA)?;
-    write("app/src/main/java/org/raylang/shell/RayBridge.java", &RAY_BRIDGE_JAVA.replace("/*RAY_DEV_NATIVE*/", &dev_native))?;
+    write("app/src/main/java/org/raylang/shell/RayBridge.java", &RAY_BRIDGE_JAVA.replace("/*RAY_DEV_NATIVE*/", &dev_native).replace("/*RAY_CAPABILITIES*/", tabs_caps).replace("/*RAY_TABS_REQUEST*/", tabs_request))?;
     write("app/src/main/java/org/raylang/shell/RayScheme.java", RAY_SCHEME_JAVA)?;
     write("app/src/main/java/org/raylang/shell/RayMedia.java", RAY_MEDIA_JAVA)?;
     write("app/src/main/java/org/raylang/shell/RayMidi.java", RAY_MIDI_JAVA)?;
@@ -2867,12 +3115,12 @@ mod tests {
         // M323 (ray808 #12): el shim como script de inicio de documento, con fallback a onPageStarted.
         assert!(MAIN_ACTIVITY_JAVA.contains("WebViewCompat.addDocumentStartJavaScript(web, RAY_SHIM, Collections.singleton(\"*\"))"));
         assert!(MAIN_ACTIVITY_JAVA.contains("if (!shimInjected) {\n                    v.evaluateJavascript(RAY_SHIM, null);"));
-        assert!(app_build_gradle("org.raylang.demo", "1.0.0", 1, "'arm64-v8a'").contains("implementation 'androidx.webkit:webkit:1.12.1'"));
+        assert!(app_build_gradle("org.raylang.demo", "1.0.0", 1, "'arm64-v8a'", false).contains("implementation 'androidx.webkit:webkit:1.12.1'"));
         assert!(android_manifest(false, false, None, false, false, false)
             .contains("android:networkSecurityConfig=\"@xml/network_security_config\""));
         assert!(NETWORK_SECURITY_XML.contains("127.0.0.1"));
         assert!(!android_manifest(false, false, None, false, false, false).contains("usesCleartextTraffic"));
-        let gradle = app_build_gradle("org.raylang.demo", "1.0.0", 1, "'arm64-v8a'");
+        let gradle = app_build_gradle("org.raylang.demo", "1.0.0", 1, "'arm64-v8a'", false);
         assert!(gradle.contains("namespace 'org.raylang.shell'"), "{gradle}");
         assert!(gradle.contains("applicationId \"org.raylang.demo\""), "{gradle}");
         assert!(gradle.contains("abiFilters 'arm64-v8a'"), "{gradle}");
@@ -2893,7 +3141,7 @@ mod tests {
             assert!(RAY_BRIDGE_JAVA.contains(native), "{native}");
         }
         assert!(RAY_BRIDGE_JAVA.contains("String target = RayScheme.alias(url);"));
-        assert!(RAY_BRIDGE_JAVA.contains("capabilities(1); // Este shell sirve ray://app"));
+        assert!(RAY_BRIDGE_JAVA.contains("/*RAY_CAPABILITIES*/\n            start();"));
         assert!(RAY_BRIDGE_JAVA.contains("public static native void capabilities(int caps)"));
         assert!(MAIN_ACTIVITY_JAVA.contains("public WebResourceResponse shouldInterceptRequest(WebView v, WebResourceRequest req)"));
         assert!(MAIN_ACTIVITY_JAVA.contains("return RayScheme.intercept(req);"));
@@ -2988,6 +3236,41 @@ mod tests {
         assert!(MAIN_ACTIVITY_JAVA.contains("RayNotify.recordPermissionResult(grantResults)"));
     }
 
+    /// ray-elements #519: `[android] material` es opt-in. Sin él, el shell no toca la librería
+    /// Material (ni clase, ni dependencia, ni R8) y declara solo la capacidad 1; con él trae
+    /// `RayTabs`, la dependencia, R8 con las reglas que conservan el shell y la capacidad 2.
+    /// Regenerar sin el opt-in retira lo que el anterior dejó.
+    #[test]
+    fn material_is_opt_in_and_brings_the_native_tab_bar() {
+        let base = std::env::temp_dir().join("ray_android_material");
+        let _ = std::fs::remove_dir_all(&base);
+        let read = |rel: &str| std::fs::read_to_string(base.join(rel)).unwrap();
+        let java = "app/src/main/java/org/raylang/shell";
+        write_project(&base, "App", "org.example.app", "1.0.0", 1, "'arm64-v8a'", false, false, false, None, false, false, false, true).unwrap();
+        let gradle = read("app/build.gradle");
+        assert!(gradle.contains("implementation 'com.google.android.material:material:1.12.0'") && gradle.contains("minifyEnabled true") && gradle.contains("'proguard-rules.pro'"), "{gradle}");
+        assert!(read("app/proguard-rules.pro").contains("-keep class org.raylang.shell.** { *; }"));
+        let tabs = read(&format!("{java}/RayTabs.java"));
+        for needle in ["new BottomNavigationView(new ContextThemeWrapper(a,", "RayBridge.pushEvent(\"tab\", 0, tags[item.getItemId()]);", "a.raySetBottomBar(bar != null && !hidden ? bar : null);", "form.startsWith(\"ray://\") ? mounted(form) : BitmapFactory.decodeFile(form)"] {
+            assert!(tabs.contains(needle), "{needle}");
+        }
+        let bridge = read(&format!("{java}/RayBridge.java"));
+        assert!(bridge.contains("capabilities(3);") && bridge.contains("if (op.startsWith(\"tab_bar\")) { RayTabs.apply(Long.parseLong(id), op, arg); return; }"), "{bridge}");
+        let main = read(&format!("{java}/MainActivity.java"));
+        assert!(main.find("rayCurrent = this;").unwrap() < main.find("RayTabs.restore();").unwrap(), "la barra renace con la Activity ya publicada");
+        // Sin el opt-in, sobre el MISMO directorio.
+        write_project(&base, "App", "org.example.app", "1.0.0", 1, "'arm64-v8a'", false, false, false, None, false, false, false, false).unwrap();
+        assert!(!base.join(format!("{java}/RayTabs.java")).exists() && !base.join("app/proguard-rules.pro").exists());
+        let gradle = read("app/build.gradle");
+        assert!(!gradle.contains("material") && !gradle.contains("minifyEnabled"), "{gradle}");
+        let (bridge, main) = (read(&format!("{java}/RayBridge.java")), read(&format!("{java}/MainActivity.java")));
+        assert!(bridge.contains("capabilities(1);") && !bridge.contains("RayTabs") && !main.contains("RayTabs"));
+        assert!(!bridge.contains("/*RAY_") && !main.contains("/*RAY_TABS"), "sin marcadores");
+        // La columna y la barra inferior son del shell base: no dependen de Material.
+        assert!(main.contains("void raySetBottomBar(android.view.View bar)") && main.contains("rayColumn.addView(web,"));
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
     /// M324 (ray808 #18): `[android] background_audio` declara el servicio de reproducción con sus
     /// permisos, escribe la clase y enciende el flag de MainActivity; sin él, nada de eso existe.
     #[test]
@@ -3007,7 +3290,7 @@ mod tests {
         let base = std::env::temp_dir().join(format!("ray_android_audio_{}", std::process::id()));
         for (bg, want) in [(true, true), (false, false)] {
             let _ = std::fs::remove_dir_all(&base);
-            write_project(&base, "App", "org.example.app", "1.0.0", 1, "'arm64-v8a'", false, false, bg, None, false, false, false).unwrap();
+            write_project(&base, "App", "org.example.app", "1.0.0", 1, "'arm64-v8a'", false, false, bg, None, false, false, false, false).unwrap();
             let main = std::fs::read_to_string(base.join("app/src/main/java/org/raylang/shell/MainActivity.java")).unwrap();
             assert_eq!(main.contains("RAY_BACKGROUND_AUDIO = true;"), want, "bg={bg}");
             assert!(!main.contains("/*RAY_BACKGROUND_AUDIO*/"), "sin marcador");
@@ -3022,7 +3305,7 @@ mod tests {
     fn the_release_signing_is_conditional_and_holds_no_secrets() {
         // M160: el bloque de firma existe pero SOLO aplica con keystore.properties presente;
         // ni una contraseña literal en la plantilla.
-        let gradle = app_build_gradle("org.raylang.demo", "1.0.0", 1, "'arm64-v8a'");
+        let gradle = app_build_gradle("org.raylang.demo", "1.0.0", 1, "'arm64-v8a'", false);
         assert!(gradle.contains("rootProject.file('keystore.properties')"), "{gradle}");
         assert!(gradle.contains("signingConfigs"), "{gradle}");
         assert!(gradle.contains("signingConfig signingConfigs.release"), "{gradle}");
@@ -3047,14 +3330,14 @@ mod tests {
         let base = std::env::temp_dir().join(format!("ray-android-devlink-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&base);
         std::fs::create_dir_all(&base).unwrap();
-        write_project(&base, "App", "org.example.app.dev", "1.0.0", 1, "'arm64-v8a'", false, true, false, Some("org.example.app.dev"), false, false, false).unwrap();
+        write_project(&base, "App", "org.example.app.dev", "1.0.0", 1, "'arm64-v8a'", false, true, false, Some("org.example.app.dev"), false, false, false, false).unwrap();
         let main = std::fs::read_to_string(base.join("app/src/main/java/org/raylang/shell/MainActivity.java")).unwrap();
         assert!(main.contains("rayDevLink(getIntent());"));
         assert!(main.contains("protected void onNewIntent(Intent intent)"));
         assert!(main.contains("\"org.example.app.dev\".equals(data.getScheme())"));
         let bridge = std::fs::read_to_string(base.join("app/src/main/java/org/raylang/shell/RayBridge.java")).unwrap();
         assert!(bridge.contains("public static native void devLink(String url);"));
-        write_project(&base, "App", "org.example.app", "1.0.0", 1, "'arm64-v8a'", false, false, false, None, false, false, false).unwrap();
+        write_project(&base, "App", "org.example.app", "1.0.0", 1, "'arm64-v8a'", false, false, false, None, false, false, false, false).unwrap();
         let main = std::fs::read_to_string(base.join("app/src/main/java/org/raylang/shell/MainActivity.java")).unwrap();
         assert!(!main.contains("rayDevLink"));
         assert!(main.contains("protected void onNewIntent(Intent intent)"), "M442: onNewIntent existe siempre");
@@ -3091,7 +3374,7 @@ mod tests {
         let base = std::env::temp_dir().join(format!("ray_android_alarm_{}", std::process::id()));
         for alarm in [true, false] {
             let _ = std::fs::remove_dir_all(&base);
-            write_project(&base, "App", "org.example.app", "1.0.0", 1, "'arm64-v8a'", false, false, false, None, false, alarm, false).unwrap();
+            write_project(&base, "App", "org.example.app", "1.0.0", 1, "'arm64-v8a'", false, false, false, None, false, alarm, false, false).unwrap();
             let java = std::fs::read_to_string(base.join("app/src/main/java/org/raylang/shell/RayAlarm.java")).unwrap();
             assert_eq!(java.contains("static final boolean ENABLED = true;"), alarm);
             for f in ["RayAlarmReceiver.java", "RayAlarmService.java", "RayAlarmActivity.java"] {
@@ -3149,7 +3432,7 @@ mod tests {
         let base = std::env::temp_dir().join(format!("ray_android_notify_{}", std::process::id()));
         for (exact, want) in [(true, "EXACT_ALARMS = true;"), (false, "EXACT_ALARMS = false;")] {
             let _ = std::fs::remove_dir_all(&base);
-            write_project(&base, "App", "org.example.app", "1.0.0", 1, "'arm64-v8a'", false, false, false, None, exact, false, false).unwrap();
+            write_project(&base, "App", "org.example.app", "1.0.0", 1, "'arm64-v8a'", false, false, false, None, exact, false, false, false).unwrap();
             let notify = std::fs::read_to_string(base.join("app/src/main/java/org/raylang/shell/RayNotify.java")).unwrap();
             assert!(notify.contains(want) && !notify.contains("/*RAY_EXACT_ALARMS*/"), "exact={exact}");
             assert!(base.join("app/src/main/java/org/raylang/shell/RayNotifyReceiver.java").is_file());

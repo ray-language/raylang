@@ -22874,3 +22874,121 @@ que el evento solo existe con una ventana abierta alguna vez.
 **Lo que no se hizo.** El ajuste «Transparente/Tintado» del Liquid Glass (iOS/macOS 26.1) no tiene
 API pública para leerlo; queda fuera. Tampoco se inyecta nada en la página: la app decide cómo
 contárselo (un atributo, una clase), que es lo que elements necesita para elegir.
+
+## 495. Controles nativos sobre la WebView: la barra de pestañas de iOS (ray-elements #519, nov 2026)
+
+**El hallazgo.** elements imita en HTML el «cromo» del sistema (`ray-bottom-nav` copia la barra
+de pestañas de iOS 26, Liquid Glass incluido), y cada versión del sistema deja la imitación
+atrás. Pide lo que ya pasa con menús y diálogos: que el sistema dibuje el control sobre la
+WebView y devuelva la elección como evento, con la página como fuente de verdad. Propone un
+mecanismo común y cinco componentes; el primero, la barra de pestañas, lo ejercita casi entero.
+
+**El mecanismo, que ya existía.** El canal de peticiones con respuesta al shell (M442,
+`ray_ui_set_request_handler` / `ray_ui_request_result`) y `ray_ui_push_event`. Lo nuevo:
+
+- El shell de iOS registra SIEMPRE su atendedor (antes solo con `std/alarm`, que ahora es una
+  rama más) y declara la capacidad 2 (`CAP_TAB_BAR`): un shell anterior da un `Err` que dice
+  cómo regenerarlo, sin esperar una respuesta que no llegará.
+- La barra viaja como texto por `__ui_window(h, "tab_bar", …)`, sin builtin nuevo. El runtime
+  la valida (`decode_tabs`) y se la pasa al shell con separadores U+001E/U+001F, para que el
+  ObjC la parta sin deshacer escapes.
+
+**La barra.** Un `UITabBarController` real, hijo del controlador raíz y superpuesto al webview:
+sus pantallas están vacías y son transparentes, y su vista va dentro de un `RayTabHost` cuyo
+`hitTest` devuelve los toques a la página salvo los que caen en la barra (lo que no es barra es
+una de las vistas que envuelven a la pantalla vacía). La primera versión preguntaba «¿es
+descendiente de `tabBar`?» y falló en el iPad: desde iPadOS 18 la barra es otra vista, flotante
+y arriba. Así la página conserva la pantalla
+entera y se ve a través del material (en iOS 26, el Liquid Glass de verdad). Se descartó un
+`UITabBar` suelto: no trae el comportamiento del controlador ni lo que cada iOS le añada.
+
+- **Los insets.** El webview pasó a vivir en una pantalla hija (`rayContent`); lo que la barra
+  tapa se pone en su `additionalSafeAreaInsets`, y WebKit lo publica como
+  `env(safe-area-inset-*)`. Ponerlo en el controlador raíz habría empujado también la barra.
+  La medida no sale del marco de `tabBar` sino de la zona segura que UIKit da a las pantallas de
+  la barra, menos la de la raíz: vale abajo (iPhone) y arriba (iPad), y cada pantalla avisa en
+  `viewSafeAreaInsetsDidChange`. Medido: iPhone, 83 px abajo con barra (49 + 34 del indicador) y
+  34 sin ella u oculta; iPad, 64 px más arriba.
+- **El fondo.** Cada pantalla vacía declara el scroll de la página como su `contentScrollView`:
+  UIKit decide con él cuándo la barra es transparente y cuándo lleva material. Sin eso, en
+  iOS 15–18 la barra salía transparente sobre el contenido y no se leía.
+- **Los eventos.** `tabBarController:didSelectViewController:` solo se llama con toques del
+  usuario, también sobre la pestaña ya elegida: `("tab", 0, tag)`. Mover la selección desde el
+  programa (otra llamada a `tab_bar`) no emite nada.
+- **La escena.** Si iOS desconecta y reconecta la escena, la barra renace con la última
+  petición (`rayLastTabs`), como la URL.
+- **Títulos e iconos, antes de entregar las pantallas.** UIKit mide cada botón al crearlo: la
+  primera versión creaba las pantallas vacías y ponía título e icono después, y en iOS 26 los
+  títulos salían cortados («Ho…») y a distinta altura (lo vio el usuario en una captura). Ahora
+  cada pantalla nace con su `UITabBarItem` completo; si título o icono cambian se rehacen las
+  pantallas, y si solo cambia la selección, un badge o `enabled`, se conservan.
+
+**Los iconos.** Un campo de texto con formas separadas por `|`; gana la primera que la
+plataforma entiende: `sf:<nombre>`, `ray://app/<ruta>` o una ruta de archivo. Un solo valor sirve
+así para iOS (el símbolo) y para Android (la imagen) sin campos por plataforma. La forma
+`ray://app/…` sale del resolvedor que el shell ya enlaza para servir la página, que es donde
+están los recursos embebidos de una app empaquetada. Una imagen propia es una plantilla PNG y se
+dibuja a 25 pt de alto: ninguna de las dos plataformas carga SVG en ejecución sin librerías.
+
+**La API.** `ui.tab_bar(h, items, selected)` crea, actualiza y (con `[]`) quita; `ui.hide_tab_bar`
+la oculta sin perderla. Una sola función idempotente en vez de las tres del hallazgo
+(`tab_bar`/`set_tab_bar`/`hide_tab_bar`): cambiar un badge o la selección es volver a declarar
+la barra, y el shell reutiliza las pantallas si el número de pestañas no cambia. Hasta 5: con
+más, UIKit las agrupa tras una «More» que abre una pantalla suya, que aquí estaría vacía.
+
+**Verificado** en simulador, iPhone con iOS 17.5 y 26.5 e iPad con iPadOS 26.5: aspecto,
+selección desde el programa, toques fuera de la barra hacia la página (una rejilla de `hitTest`
+sobre toda la pantalla), insets al mostrar, ocultar y quitar. El evento al elegir y al repetir
+se comprobó en los dos iPhone enviando la acción del botón, no con un dedo; en el iPad la barra
+es una colección sin botones y solo se comprobó que los toques le llegan.
+
+**Lo que queda** (IDEAS §135): la minimización al hacer scroll de iOS 26 y los otros cuatro
+componentes del hallazgo. Android, en §496.
+
+## 496. La barra de pestañas en Android: Material 3 como opt-in (ray-elements #519, nov 2026)
+
+**El problema.** Android no trae una barra de pestañas en el framework: la de Material 3
+(`BottomNavigationView` con tema Material 3) vive en la librería Material Components de Google.
+El shell de Android solo dependía de `androidx.webkit`.
+
+**La decisión** (del usuario, con la medida delante): opt-in, `[android] material = true`.
+APK de release de una app mínima, arm64:
+
+| Variante | APK |
+|---|---|
+| Shell de hoy | 2,32 MB |
+| + Material, sin minificar | 5,96 MB |
+| + Material y R8, con la barra en uso | 2,42 MB |
+
+Sin minificar la librería pesa más que todo el shell, así que el opt-in activa R8 y el recorte
+de recursos en el build de release. R8 exige una regla: el runtime nativo llama a las clases del
+shell por nombre (JNI) y el manifiesto las instancia, usos que R8 no ve
+(`-keep class org.raylang.shell.** { *; }`, en `proguard-rules.pro`). Activar R8 también sin
+Material ahorraría ~1 MB a cualquier app (1,36 MB medidos), pero cambia el build de todas y no
+se ha probado con std/notify, alarmas ni MIDI: queda fuera de este arco.
+
+**El diseño.**
+
+- `RayTabs.java` es la única clase que toca Material y solo se escribe con el opt-in (regenerar
+  sin él la retira). El resto del shell no sabe de Material: `MainActivity` mantiene una
+  columna con el WebView y un hueco para una barra inferior cualquiera (`raySetBottomBar`), y
+  `RayBridge` enruta las peticiones `tab_bar*` por un marcador que sin opt-in queda vacío.
+- La capacidad 2 del shell (`CAP_TAB_BAR`) solo se declara con el opt-in: sin él, el runtime
+  devuelve un `Err` que dice qué poner en `ray.toml`.
+- **La barra va debajo del WebView, no encima.** En Android la página no ocupa la pantalla
+  entera (el marco reserva las barras del sistema) y las barras de Material son opacas: no hay
+  nada que ver a través. La zona de la navegación del sistema pasa a ser de la barra, que se
+  extiende hasta el borde con su color; con el teclado abierto la barra se retira.
+- El tema de Material se aplica solo a la barra, con un `ContextThemeWrapper`: el tema de la
+  Activity no cambia.
+- Los eventos: `OnItemSelectedListener` y `OnItemReselectedListener`, con una bandera para que
+  mover la selección desde el programa no emita nada.
+- La barra renace con la Activity (`RayTabs.restore`, tras publicar `rayCurrent`).
+- Los iconos: las mismas formas que en iOS; `sf:` se salta y la imagen (`ray://app/…` o archivo)
+  se decodifica a un `Bitmap` que Material tiñe.
+
+**Verificado** en el emulador (Android 15): aspecto, selección y badge desde el programa, toques
+reales con `adb shell input tap` (evento al elegir y al repetir), ocultar, mostrar, quitar y
+volver a poner (la página pasa de 512 a 592 px y vuelve), el build de release con R8 instalado y
+en marcha, y el shell sin opt-in (compila, sin `RayTabs`, con su `Err`). No se probó el giro de
+pantalla ni el teclado.

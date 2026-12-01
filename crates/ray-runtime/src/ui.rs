@@ -912,10 +912,13 @@ fn reduce_transparency_platform() -> bool {
 
 #[cfg(target_os = "ios")]
 fn reduce_transparency_platform() -> bool {
+    // El enlace va declarado: la librería de desarrollo (`ray dev-lib`) se enlaza sola, sin el
+    // proyecto Xcode del shell que trae UIKit (sin esto falló el job dev-lib de la 1.27.120).
+    #[link(name = "UIKit", kind = "framework")]
     unsafe extern "C" {
         fn UIAccessibilityIsReduceTransparencyEnabled() -> bool;
     }
-    // SAFETY: función de UIKit sin argumentos (el shell enlaza UIKit); devuelve un BOOL.
+    // SAFETY: función de UIKit sin argumentos; devuelve un BOOL.
     unsafe { UIAccessibilityIsReduceTransparencyEnabled() }
 }
 

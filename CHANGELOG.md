@@ -6,6 +6,12 @@ Todas las versiones notables de raylang. El formato sigue el espíritu de
 
 ## Sin publicar
 
+## 1.27.121 — 2026-11-30
+
+- **La librería de desarrollo de iOS vuelve a construirse.** `ui.reduce_transparency` llama a
+  una función de UIKit sin declarar el enlace; el shell de `ray bundle --ios` lo trae por su
+  proyecto Xcode, pero `ray dev-lib` enlaza sola y fallaba. La 1.27.120 salió sin
+  `ray-dev-lib-aarch64-apple-ios` ni `-ios-sim`: para `ray dev --device` en iOS, usa esta.
 ## 1.27.120 — 2026-11-30
 
 - **En el teléfono, la ventana `0` vale para los controles nativos.** Los eventos del shell

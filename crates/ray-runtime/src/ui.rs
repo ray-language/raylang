@@ -1632,10 +1632,6 @@ fn app_appearance_pref() -> &'static Mutex<Option<Appearance>> {
     PREF.get_or_init(|| Mutex::new(None))
 }
 
-/// M441: la apariencia de TODA la app (`set_appearance(0, …)`): en macOS `NSApp.appearance`
-/// (también el panel About y las ventanas futuras); en Linux el ajuste GTK
-/// `gtk-application-prefer-dark-theme` (que ya es global); en Windows, cada ventana abierta y,
-/// vía `app_appearance_pref`, las que se abran después.
 /// ray-elements #519: la apariencia de las piezas nativas en el shell móvil (iOS: el estilo de
 /// la ventana, que siguen la barra de pestañas, la de navegación, los menús y las alertas). Un
 /// shell anterior, o Android (donde el modo lo fija el sistema), no hacen nada.
@@ -1651,6 +1647,10 @@ fn shell_appearance(a: Appearance) {
     }
 }
 
+/// M441: la apariencia de TODA la app (`set_appearance(0, …)`): en macOS `NSApp.appearance`
+/// (también el panel About y las ventanas futuras); en Linux el ajuste GTK
+/// `gtk-application-prefer-dark-theme` (que ya es global); en Windows, cada ventana abierta y,
+/// vía `app_appearance_pref`, las que se abran después.
 pub fn app_appearance(mode: &str) -> Result<(), String> {
     let a = Appearance::parse(mode).ok_or_else(|| format!("ui: unknown appearance '{mode}' (system | light | dark)"))?;
     *app_appearance_pref().lock().unwrap() = Some(a);
@@ -2424,7 +2424,9 @@ fn open_placed(id: i64, title: &str, url: &str, opts: &WindowOptions) -> Result<
 /// M309 (findings #38): los shells iOS/Android entregan los mensajes de la página con `window = 0`
 /// (no conocen el handle del programa), y `ui.reply(0, …)`/`eval_js(0, …)` buscaba la ventana 0:
 /// «not an open window», y la Promise de `window.ray.request` nunca resolvía. `0` es «la ventana
-/// del shell»: la única `Win::Shell` abierta.
+/// del shell»: la única `Win::Shell` abierta. Revisión 1.27.120: vale también para lo que el
+/// programa suele llamar con `e.window` al atender un evento en el teléfono (`popup_menu_at`,
+/// `share`, `tab_bar`, `nav_bar`).
 #[cfg(any(target_os = "ios", target_os = "android", feature = "ui-shell"))]
 fn shell_window_alias(id: i64) -> i64 {
     if id != 0 {
@@ -3030,6 +3032,7 @@ fn decode_tabs(arg: &str) -> Result<(String, Vec<TabItemSpec>), String> {
         if item.tag.is_empty() {
             return Err("ui: a tab needs a tag".to_string());
         }
+        wire_tag_check(&item.tag)?;
         if items.iter().any(|it| it.tag == item.tag) {
             return Err(format!("ui: two tabs share the tag '{}'", item.tag));
         }
@@ -3049,6 +3052,30 @@ fn decode_tabs(arg: &str) -> Result<(String, Vec<TabItemSpec>), String> {
     Ok((selected, items))
 }
 
+/// Un texto que viaja al shell móvil dentro de un registro: sin los separadores de sección
+/// (U+001D), de registro (U+001E) y de campo (U+001F), ni NUL.
+#[cfg_attr(not(any(target_os = "ios", target_os = "android", feature = "ui-shell")), allow(dead_code))]
+fn wire_clean(s: &str) -> String {
+    s.replace(['\u{1d}', '\u{1e}', '\u{1f}', '\0'], "")
+}
+
+/// Un tag es identidad: vuelve en el evento tal cual. Si llevara un separador del protocolo
+/// del shell, `wire_clean` lo cambiaría después de validarlo (y dos tags distintos podrían
+/// acabar iguales): se rechaza.
+fn wire_tag_check(tag: &str) -> Result<(), String> {
+    if tag.contains(['\u{1d}', '\u{1e}', '\u{1f}', '\0']) {
+        return Err("ui: a tag cannot contain the control characters U+0000 or U+001D to U+001F".to_string());
+    }
+    Ok(())
+}
+
+/// Las operaciones de ventana que aceptan `0` como «la ventana del shell móvil» (la que traen
+/// sus eventos). Lo consultan los dos motores antes de mirar su registro de handles: una sola
+/// lista. `popup_menu` también lo acepta, por su propio camino.
+pub fn accepts_shell_window(op: &str) -> bool {
+    matches!(op, "tab_bar" | "tab_bar_hidden" | "nav_bar" | "nav_bar_hidden" | "nav_bar_remove" | "share")
+}
+
 /// La barra como la recibe el shell: registros separados por U+001E y campos por U+001F (que se
 /// quitan de los textos), el tag seleccionado primero. Vacío = quitar la barra. Así el shell
 /// parte el texto sin deshacer escapes.
@@ -3056,7 +3083,7 @@ fn tabs_wire(selected: &str, items: &[TabItemSpec]) -> String {
     if items.is_empty() {
         return String::new();
     }
-    let clean = |s: &str| s.replace(['\u{1e}', '\u{1f}', '\0'], "");
+    let clean = wire_clean;
     let mut out = clean(selected);
     for it in items {
         out.push('\u{1e}');
@@ -3070,6 +3097,7 @@ fn tabs_wire(selected: &str, items: &[TabItemSpec]) -> String {
 /// como evento `("tab", 0, tag)`; lo que ocupa llega a la página por `env(safe-area-inset-bottom)`.
 /// En escritorio no existe: `Err`, y la página muestra la suya. Headless: traza y `Ok`.
 fn tab_bar_op(id: i64, op: &str, arg: &str) -> Result<(), String> {
+    let id = shell_window_alias(id);
     let wire = if op == "tab_bar" {
         let (selected, items) = decode_tabs(arg)?;
         tabs_wire(&selected, &items)
@@ -3123,6 +3151,7 @@ fn decode_share(arg: &str) -> Result<(String, Vec<String>), String> {
 /// que el usuario haga después no se informa (Android no lo dice). Al shell viaja el texto y
 /// luego un registro por archivo (U+001E). En escritorio no existe: `Err`. Headless: traza.
 fn share_op(id: i64, arg: &str) -> Result<(), String> {
+    let id = shell_window_alias(id);
     let (text, files) = decode_share(arg)?;
     if windows().lock().unwrap().get(&id).is_none_or(|w| w.closed) {
         return Err("ui: not an open window".to_string());
@@ -3361,18 +3390,11 @@ fn parent_native(parent: i64) -> Option<usize> {
     }
 }
 
-/// M259 (ray-sublime): menú CONTEXTUAL — los `items` (mismo codificado que `menu`) aparecen en la
-/// posición actual del puntero, sobre la ventana `id`. La llamada vuelve en cuanto el menú se
-/// muestra; la elección llega como evento `("menu", id, tag)` — los roles estándar (M255) actúan
-/// en nativo. El menú vive lo que dura abierto: sus tags se registran mientras (para
-/// `set_menu_item`) y se purgan al cerrarse. Patrón típico: la página captura `contextmenu`,
-/// manda un `"message"` y el programa responde con `popup_menu`. `Err` con ventana
-/// cerrada/desconocida o item inválido. Headless: registra los tags + traza.
 /// El diálogo de mensaje como lo recibe el shell móvil: `título·texto·estilo` y luego un
 /// registro por botón (campos por U+001F, registros por U+001E).
 #[cfg_attr(not(any(target_os = "ios", target_os = "android")), allow(dead_code))]
 fn message_wire(title: &str, text: &str, style: &str, buttons: &[String]) -> String {
-    let clean = |s: &str| s.replace(['\u{1e}', '\u{1f}', '\0'], "");
+    let clean = wire_clean;
     let mut out = [clean(title), clean(text), clean(style)].join("\u{1f}");
     for b in buttons {
         out.push('\u{1e}');
@@ -3401,7 +3423,7 @@ fn popup_wire(point: (i64, i64), items: &[MenuItemSpec]) -> String {
 /// de campo y de sección (U+001D) se quitan de los textos.
 #[cfg_attr(not(any(target_os = "ios", target_os = "android", feature = "ui-shell")), allow(dead_code))]
 fn items_wire(items: &[MenuItemSpec], depth: usize, out: &mut String) {
-    let clean = |s: &str| s.replace(['\u{1d}', '\u{1e}', '\u{1f}', '\0'], "");
+    let clean = wire_clean;
     for it in items {
         let kind = if it.is_separator() { "s" } else if it.submenu { "m" } else { "i" };
         out.push('\u{1e}');
@@ -3449,13 +3471,20 @@ fn decode_nav(arg: &str) -> Result<NavBarSpec, String> {
         trailing: decode_items(&items[leading_lines..])?,
     };
     let mut role = false;
+    let mut tags = Ok(());
     for side in [&spec.leading, &spec.trailing] {
         MenuItemSpec::each(side, &mut |it| role |= it.edit_role().is_some());
+        MenuItemSpec::each(side, &mut |it| {
+            if tags.is_ok() {
+                tags = wire_tag_check(&it.tag);
+            }
+        });
         // Un botón de la barra es un item o un submenú (botón con menú); un separador suelto no.
         if side.iter().any(|it| it.is_separator()) {
             return Err("ui: a nav bar button cannot be a separator".to_string());
         }
     }
+    tags?;
     if role {
         return Err("ui: the role:* items are not available in a nav bar".to_string());
     }
@@ -3473,7 +3502,7 @@ const MAX_NAV_BUTTONS: usize = 4;
 /// los de la derecha (`items_wire`).
 #[cfg_attr(not(any(target_os = "ios", target_os = "android", feature = "ui-shell")), allow(dead_code))]
 fn nav_wire(spec: &NavBarSpec) -> String {
-    let clean = |s: &str| s.replace(['\u{1d}', '\u{1e}', '\u{1f}', '\0'], "");
+    let clean = wire_clean;
     let mut out = [clean(&spec.title), (spec.large_title as u8).to_string(), (spec.back as u8).to_string(), (spec.search.is_some() as u8).to_string(), clean(spec.search.as_deref().unwrap_or(""))].join("\u{1f}");
     for side in [&spec.leading, &spec.trailing] {
         out.push('\u{1d}');
@@ -3487,6 +3516,7 @@ fn nav_wire(spec: &NavBarSpec) -> String {
 /// devuelve los toques como eventos: `("nav", 0, tag)` un botón, `("back", 0, "")` el de volver
 /// y `("search", 0, texto)` la búsqueda. En escritorio no existe: `Err`. Headless: traza y `Ok`.
 fn nav_bar_op(id: i64, op: &str, arg: &str) -> Result<(), String> {
+    let id = shell_window_alias(id);
     let wire = match op {
         "nav_bar" => nav_wire(&decode_nav(arg)?),
         "nav_bar_hidden" => if arg == "1" { "1" } else { "0" }.to_string(),
@@ -3511,7 +3541,15 @@ fn nav_bar_op(id: i64, op: &str, arg: &str) -> Result<(), String> {
     Err("ui: a native nav bar is unsupported on this platform (iOS and Android only); show your own in the page".to_string())
 }
 
+/// M259 (ray-sublime): menú CONTEXTUAL — los `items` (mismo codificado que `menu`) aparecen en la
+/// posición actual del puntero, sobre la ventana `id`. La llamada vuelve en cuanto el menú se
+/// muestra; la elección llega como evento `("menu", id, tag)` — los roles estándar (M255) actúan
+/// en nativo. El menú vive lo que dura abierto: sus tags se registran mientras (para
+/// `set_menu_item`) y se purgan al cerrarse. Patrón típico: la página captura `contextmenu`,
+/// manda un `"message"` y el programa responde con `popup_menu`. `Err` con ventana
+/// cerrada/desconocida o item inválido. Headless: registra los tags + traza.
 pub fn popup_menu(id: i64, items: &[String]) -> Result<(), String> {
+    let id = shell_window_alias(id); // 0 = la ventana del shell móvil, como en `eval_js`
     // ray-elements #519: el punto de `popup_menu_at`, en coordenadas de la página.
     let (point, items) = match items.first().and_then(|first| first.strip_prefix(POPUP_AT)) {
         Some(rest) => {
@@ -3551,7 +3589,14 @@ pub fn popup_menu(id: i64, items: &[String]) -> Result<(), String> {
                 return Err("ui: this app shell has no native menus (regenerate it with `ray bundle --ios` / `--android`, raylang 1.27.120 or newer)".to_string());
             }
             let mut role = false;
-            MenuItemSpec::each(&decoded, &mut |it| role |= it.edit_role().is_some());
+            let mut tags = Ok(());
+            MenuItemSpec::each(&decoded, &mut |it| {
+                role |= it.edit_role().is_some();
+                if tags.is_ok() {
+                    tags = wire_tag_check(&it.tag);
+                }
+            });
+            tags?;
             if role {
                 return Err("ui: the role:* items are not available in a menu on mobile".to_string());
             }
@@ -3621,10 +3666,19 @@ pub fn focus_window(id: i64) -> Result<(), String> {
     }
 }
 
+/// Recarga en caliente: al pedir la parada del programa, las peticiones al shell que esperan
+/// al usuario (un `ui.message` en pantalla) fallan en vez de retener al hilo hasta que el
+/// proceso se dé por colgado. Sin shell no hace nada.
+pub fn cancel_shell_requests() {
+    #[cfg(any(target_os = "ios", target_os = "android", feature = "ui-shell"))]
+    shell::cancel_pending();
+}
+
 /// D1 (hot reload móvil): deja la UI como al arrancar el proceso, para que el SIGUIENTE
 /// programa (la librería de desarrollo reinicia en el mismo proceso) empiece limpio: cierra las
 /// ventanas de escritorio, olvida las filas del shell móvil y de mesa SIN avisar al shell (su
-/// webview sigue en pantalla y el `ui.open` del programa nuevo lo recarga — sin parpadeo), vacía
+/// webview sigue en pantalla y el `ui.open` del programa nuevo lo recarga — sin parpadeo; las
+/// barras nativas y la apariencia pedida sí se retiran), vacía
 /// la cola de eventos (un `closed` del programa viejo no debe llegarle al nuevo) y los menús de
 /// mesa. Los montajes (`mount_dir`/`mount_bytes`) se conservan: los declara el programa al
 /// arrancar y los re-declara igual.
@@ -3644,6 +3698,18 @@ pub fn reset_for_restart() {
             windows().lock().unwrap().remove(&id);
         } else {
             close_window(id);
+        }
+    }
+    // ray-elements #519: las piezas nativas del shell sí se retiran (el webview no): una barra
+    // del programa anterior taparía la página del nuevo y le mandaría eventos con sus tags.
+    // Con plazo corto: esto corre al reiniciar, y un shell que no contesta no debe pararlo.
+    #[cfg(any(target_os = "ios", target_os = "android", feature = "ui-shell"))]
+    if shell::active() && !headless() {
+        let brief = Some(std::time::Duration::from_secs(2));
+        for (cap, op, arg) in [(shell::CAP_TAB_BAR, "tab_bar", ""), (shell::CAP_NAV_BAR, "nav_bar_remove", ""), (shell::CAP_APPEARANCE, "appearance", "system")] {
+            if shell::has_capability(cap) {
+                let _ = shell::request_within(op, arg, brief);
+            }
         }
     }
     {
@@ -4974,9 +5040,6 @@ mod mac {
         }
     }
 
-    /// M445 (pepa #331): `NSHapticFeedbackManager` — el trackpad Force Touch. Impactos →
-    /// `Generic` (0), `selection` → `Alignment` (1), notificaciones → `LevelChange` (2); con
-    /// `NSHapticFeedbackPerformanceTimeNow` (1). Sin hardware háptico el sistema lo ignora.
     /// #518: `NSWorkspace.accessibilityDisplayShouldReduceTransparency` (legible desde cualquier hilo).
     pub(super) fn reduce_transparency() -> bool {
         // SAFETY: mensajes estándar de AppKit; el getter devuelve un BOOL.
@@ -4988,6 +5051,9 @@ mod mac {
         }
     }
 
+    /// M445 (pepa #331): `NSHapticFeedbackManager` — el trackpad Force Touch. Impactos →
+    /// `Generic` (0), `selection` → `Alignment` (1), notificaciones → `LevelChange` (2); con
+    /// `NSHapticFeedbackPerformanceTimeNow` (1). Sin hardware háptico el sistema lo ignora.
     pub(super) fn haptic(kind: &str) {
         let pattern: i64 = match kind {
             "selection" => 1,
@@ -10342,6 +10408,17 @@ mod shell {
         }
     }
 
+    /// Hace fallar las peticiones que esperan respuesta (recarga en caliente: el programa que
+    /// se para puede estar dentro de un `ui.message`, que espera sin plazo).
+    pub(super) fn cancel_pending() {
+        let st = request_state();
+        let mut pending = st.pending.lock().unwrap();
+        for slot in pending.values_mut().filter(|slot| slot.is_none()) {
+            *slot = Some(Err("ui: the program is restarting".to_string()));
+        }
+        st.done.notify_all();
+    }
+
     #[cfg_attr(not(target_os = "android"), allow(dead_code))]
     pub(super) fn request(op: &str, arg: &str) -> Result<String, String> {
         request_within(op, arg, Some(std::time::Duration::from_secs(600)))
@@ -10376,7 +10453,8 @@ mod shell {
             let now = std::time::Instant::now();
             if now >= deadline {
                 pending.remove(&id);
-                return Err(format!("ui: the shell did not answer the '{op}' request in 10 minutes"));
+                let waited = limit.map_or(0, |d| d.as_secs());
+                return Err(format!("ui: the shell did not answer the '{op}' request in {waited} s"));
             }
             pending = st.done.wait_timeout(pending, deadline - now).unwrap().0;
         }

@@ -298,10 +298,13 @@ static RayPickDelegate *rayPickDelegate = nil;
 }
 @end
 
+static void rayWhenSettled(int attempt, void (^block)(void));
+
 static void ray_pick(long long id, const char *kind, const char *title, int multiple,
                      const char *exts) {
     NSString *e = [NSString stringWithUTF8String:exts ? exts : ""]; // copiar ANTES de despachar
-    dispatch_async(dispatch_get_main_queue(), ^{
+    // Tras elegir «Importar…» en un menú nativo, el menú aún se está cerrando: se espera.
+    dispatch_async(dispatch_get_main_queue(), ^{ rayWhenSettled(0, ^{
       if (rayPickDelegate != nil) {
           ray_ui_pick_result(id, "", "ui: a file picker is already open");
           return;
@@ -325,8 +328,13 @@ static void ray_pick(long long id, const char *kind, const char *title, int mult
       d.pickId = id;
       rayPickDelegate = d;
       picker.delegate = d;
+      while (root.presentedViewController != nil) { root = root.presentedViewController; }
       [root presentViewController:picker animated:YES completion:nil];
-    });
+      if (picker.presentingViewController == nil) { // UIKit no lo aceptó: el delegado no avisará
+          rayPickDelegate = nil;
+          ray_ui_pick_result(id, "", "ui: the system could not show the file picker");
+      }
+    }); });
 }
 
 // M447 (pepa #334): `#rrggbb` → UIColor (nil si no es un color).
@@ -446,6 +454,10 @@ static void rayUpdateTabInsets(void) {
     didSelectViewController:(UIViewController *)viewController {
     NSUInteger i = [controller.viewControllers indexOfObject:viewController];
     if (i != NSNotFound && i < rayTabTags.count) {
+        NSRange rest = [rayLastTabs rangeOfString:@"\x1e"]; // el tag elegido va primero
+        if (rest.location != NSNotFound) {
+            rayLastTabs = [rayTabTags[i] stringByAppendingString:[rayLastTabs substringFromIndex:rest.location]];
+        }
         ray_ui_push_event("tab", 0, rayTabTags[i].UTF8String);
     }
 }
@@ -479,6 +491,11 @@ static NSData *rayMountedBytes(NSString *url) {
 // la ruta de un archivo. Una imagen propia es una plantilla (cuenta su transparencia; el color
 // lo pone el sistema) y se dibuja a 25 pt de alto, tenga los píxeles que tenga.
 static UIImage *rayNativeIcon(NSString *icon, NSString *what) {
+    // Las imágenes ya leídas y escaladas: cada `nav_bar` y cada menú las pide todas otra vez,
+    // en el hilo principal.
+    // Vale mientras los bytes sean los mismos: un recurso montado puede cambiar.
+    static NSCache<NSString *, NSArray *> *cache; // forma → [bytes, imagen]
+    if (cache == nil) { cache = [NSCache new]; }
     for (NSString *form in [icon componentsSeparatedByString:@"|"]) {
         if (form.length == 0) { continue; }
         if ([form hasPrefix:@"sf:"]) {
@@ -487,11 +504,15 @@ static UIImage *rayNativeIcon(NSString *icon, NSString *what) {
             continue;
         }
         NSData *data = [form hasPrefix:@"ray://"] ? rayMountedBytes(form) : [NSData dataWithContentsOfFile:form];
+        NSArray *cached = [cache objectForKey:form];
+        if (cached != nil && data != nil && [(NSData *)cached[0] isEqualToData:data]) { return cached[1]; }
         UIImage *raw = data != nil ? [UIImage imageWithData:data] : nil;
         if (raw == nil || raw.size.height <= 0) { continue; }
         CGFloat scale = raw.size.height * raw.scale / rayTabIconHeight;
-        return [[UIImage imageWithCGImage:raw.CGImage scale:scale orientation:raw.imageOrientation]
+        UIImage *image = [[UIImage imageWithCGImage:raw.CGImage scale:scale orientation:raw.imageOrientation]
             imageWithRenderingMode:UIImageRenderingModeAlwaysTemplate];
+        [cache setObject:@[data, image] forKey:form];
+        return image;
     }
     if (icon.length > 0) { // pedía icono y ninguna forma sirve aquí: que no pase en silencio
         NSLog(@"[ray] ui: no usable icon for a %@ in '%@' (sf:<symbol>, ray://app/<path> or an image file)", what, icon);
@@ -634,6 +655,18 @@ static NSArray<UIMenuElement *> *rayMenuLevel(NSArray<NSString *> *records, NSUI
     return out;
 }
 
+// El ancla del menú: un botón de 1 pt en el punto pedido, que se queda en la página hasta el
+// menú siguiente. No recibe toques (el menú se abre por programa): un toque en ese mismo punto,
+// que es donde el usuario acaba de tocar, es de la página y no reabre el menú anterior.
+@interface RayMenuAnchor : UIButton
+@end
+
+@implementation RayMenuAnchor
+- (BOOL)pointInside:(CGPoint)point withEvent:(UIEvent *)event {
+    return NO;
+}
+@end
+
 // Abre el menú de `spec` (el punto primero, luego los items aplanados). Devuelve el error, o nil.
 static NSString *rayPopupMenu(NSString *spec) {
     if (rayWebView == nil) { return @"ui: no window to show the menu"; }
@@ -642,7 +675,7 @@ static NSString *rayPopupMenu(NSString *spec) {
         NSArray<NSString *> *point = [records[0] componentsSeparatedByString:@"\x1f"];
         if (point.count < 2) { return @"ui: malformed popup position"; }
         [rayMenuAnchor removeFromSuperview];
-        rayMenuAnchor = [UIButton buttonWithType:UIButtonTypeCustom];
+        rayMenuAnchor = [RayMenuAnchor buttonWithType:UIButtonTypeCustom];
         rayMenuAnchor.frame = CGRectMake(point[0].doubleValue, point[1].doubleValue, 1, 1);
         rayMenuAnchor.accessibilityElementsHidden = YES;
         NSUInteger index = 1;
@@ -760,7 +793,10 @@ static void rayRemoveNavBar(void) {
 static void rayApplyNavBar(NSString *spec) {
     rayLastNav = spec;
     UIViewController *root = rayWebView.window.rootViewController;
-    if (root == nil) { return; }
+    if (root == nil) {
+        if (spec == nil) { rayNavHidden = NO; } // quitada sin escena: la siguiente nace a la vista
+        return;
+    }
     if (spec == nil) {
         rayRemoveNavBar();
         return;
@@ -799,7 +835,8 @@ static void rayApplyNavBar(NSString *spec) {
     if ([field(2) isEqualToString:@"1"]) {
         UIBarButtonItem *back = [[UIBarButtonItem alloc] initWithImage:[UIImage systemImageNamed:@"chevron.backward"]
                                                                  style:UIBarButtonItemStylePlain target:rayNavTarget action:@selector(back:)];
-        back.accessibilityLabel = @"Back";
+        // «Atrás» en el idioma del sistema: el texto de UIKit para su propio botón.
+        back.accessibilityLabel = [[NSBundle bundleForClass:UINavigationBar.class] localizedStringForKey:@"Back" value:@"Back" table:nil];
         [left addObject:back];
     }
     [left addObjectsFromArray:rayNavButtons(sections.count > 1 ? sections[1] : @"", tags)];
@@ -817,7 +854,9 @@ static void rayApplyNavBar(NSString *spec) {
             item.hidesSearchBarWhenScrolling = NO;
             // Siempre arriba, bajo el título. iOS 26 la bajaría al pie de la pantalla, donde
             // esta barra (que no es hija de la de pestañas) taparía a la de pestañas.
-            item.preferredSearchBarPlacement = UINavigationItemSearchBarPlacementStacked;
+            if (@available(iOS 16.0, *)) { // en iOS 15 ya va bajo el título
+                item.preferredSearchBarPlacement = UINavigationItemSearchBarPlacementStacked;
+            }
         }
         item.searchController.searchBar.placeholder = field(4).length > 0 ? field(4) : nil;
     } else {
@@ -839,10 +878,60 @@ static void raySetNavBarHidden(BOOL hidden) {
 // Un UIAlertController: `spec` es `título·texto·estilo` y un registro por botón. La respuesta es
 // el índice del botón pulsado. Con dos o más, el último es el de cancelar (el estilo que iOS
 // destaca), como pide `ui.message`: «put Cancel last». iOS no pone icono: el estilo no cambia nada.
+// Presentar algo mientras otra cosa se abre o se cierra (un menú, un selector, otra alerta) no
+// funciona: UIKit lo descarta sin avisar, y `ui.message` esperaría para siempre. Típico: el
+// usuario elige «Borrar» en un menú y el programa pide confirmación en el acto. Se espera a
+// que la transición acabe (hasta unos 3 s).
+static void rayWhenSettled(int attempt, void (^block)(void)) {
+    BOOL busy = NO;
+    for (UIViewController *c = rayWebView.window.rootViewController; c != nil && !busy; c = c.presentedViewController) {
+        busy = c.isBeingDismissed || c.isBeingPresented;
+    }
+    if (busy && attempt < 30) {
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.1 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+          rayWhenSettled(attempt + 1, block);
+        });
+        return;
+    }
+    block();
+}
+
+static NSMutableDictionary<NSNumber *, NSNumber *> *rayOpenMessages; // id → índice de cancelar
+
+// La escena se va con alertas en pantalla: cada una contesta con su último botón (el de
+// cancelar), que es lo que ve el programa cuando el usuario la descarta. Sin esto `ui.message`,
+// que espera sin plazo, dejaría colgado al hilo del programa.
+static void rayAnswerOpenMessages(void) {
+    NSDictionary<NSNumber *, NSNumber *> *open = [rayOpenMessages copy];
+    [rayOpenMessages removeAllObjects];
+    for (NSNumber *key in open) {
+        ray_ui_request_result(key.longLongValue, open[key].stringValue.UTF8String, NULL);
+    }
+}
+
+// La alerta se presenta sobre lo que haya encima (un menú abierto, la búsqueda activa); si eso
+// se cierra, se la lleva sin llamar a ningún botón. Se vigila: vista dos veces seguidas sin
+// presentador y sin respuesta, contesta con el botón de cancelar.
+static void rayWatchMessage(long long id, __weak UIAlertController *alert, int gone) {
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.5 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+      NSNumber *cancel = rayOpenMessages[@(id)];
+      if (cancel == nil) { return; } // ya contestó
+      UIAlertController *shown = alert;
+      BOOL missing = shown == nil || (shown.presentingViewController == nil && !shown.isBeingPresented);
+      if (missing && gone >= 1) {
+          [rayOpenMessages removeObjectForKey:@(id)];
+          ray_ui_request_result(id, cancel.stringValue.UTF8String, NULL);
+          return;
+      }
+      rayWatchMessage(id, shown, missing ? gone + 1 : 0);
+    });
+}
+
 static void rayMessage(long long id, NSString *spec) {
     UIViewController *top = rayWebView.window.rootViewController;
     while (top.presentedViewController != nil) { top = top.presentedViewController; }
-    if (top == nil) {
+    // Sin ventana, UIKit no presenta nada y tampoco avisa.
+    if (top == nil || top.view.window == nil) {
         ray_ui_request_result(id, NULL, "ui: no window to show the message");
         return;
     }
@@ -857,10 +946,19 @@ static void rayMessage(long long id, NSString *spec) {
     for (NSUInteger i = 0; i < count; i++) {
         UIAlertActionStyle style = (count > 1 && i == count - 1) ? UIAlertActionStyleCancel : UIAlertActionStyleDefault;
         [alert addAction:[UIAlertAction actionWithTitle:records[i + 1] style:style handler:^(UIAlertAction *a) {
+          [rayOpenMessages removeObjectForKey:@(id)];
           ray_ui_request_result(id, [NSString stringWithFormat:@"%lu", (unsigned long)i].UTF8String, NULL);
         }]];
     }
+    if (rayOpenMessages == nil) { rayOpenMessages = [NSMutableDictionary new]; }
+    rayOpenMessages[@(id)] = @(count > 0 ? count - 1 : 0);
     [top presentViewController:alert animated:YES completion:nil];
+    if (alert.presentingViewController == nil) { // UIKit no la aceptó: nadie pulsará un botón
+        [rayOpenMessages removeObjectForKey:@(id)];
+        ray_ui_request_result(id, NULL, "ui: the system could not show the message");
+        return;
+    }
+    rayWatchMessage(id, alert, 0);
 }
 
 // ── ray-elements #519: la hoja de compartir del SISTEMA (`ui.share`) ───────────────────────────
@@ -890,6 +988,7 @@ static NSString *rayShare(NSString *spec) {
     sheet.popoverPresentationController.sourceRect =
         CGRectMake(CGRectGetMidX(rayWebView.bounds), CGRectGetMaxY(rayWebView.bounds) - 1, 1, 1);
     [top presentViewController:sheet animated:YES completion:nil];
+    if (sheet.presentingViewController == nil) { return @"ui: the system could not show the share sheet"; }
     return nil;
 }
 
@@ -907,7 +1006,7 @@ static void ray_request(long long id, const char *op, const char *arg) {
         return;
     }
     if ([o isEqualToString:@"message"]) { // contesta cuando el usuario pulsa un botón
-        dispatch_async(dispatch_get_main_queue(), ^{ rayMessage(id, a); });
+        dispatch_async(dispatch_get_main_queue(), ^{ rayWhenSettled(0, ^{ rayMessage(id, a); }); });
         return;
     }
     if ([o isEqualToString:@"appearance"]) { // ui.set_appearance: claro/oscuro de las piezas nativas
@@ -934,15 +1033,19 @@ static void ray_request(long long id, const char *op, const char *arg) {
     }
     if ([o isEqualToString:@"share"]) {
         dispatch_async(dispatch_get_main_queue(), ^{
-          NSString *err = rayShare(a);
-          ray_ui_request_result(id, "", err.UTF8String);
+          rayWhenSettled(0, ^{
+            NSString *err = rayShare(a);
+            ray_ui_request_result(id, "", err.UTF8String);
+          });
         });
         return;
     }
     if ([o isEqualToString:@"popup_menu"]) {
         dispatch_async(dispatch_get_main_queue(), ^{
-          NSString *err = rayPopupMenu(a);
-          ray_ui_request_result(id, "", err.UTF8String);
+          rayWhenSettled(0, ^{
+            NSString *err = rayPopupMenu(a);
+            ray_ui_request_result(id, "", err.UTF8String);
+          });
         });
         return;
     }
@@ -1040,6 +1143,15 @@ static void ray_request(long long id, const char *op, const char *arg) {
 /*RAY_DEV_LINK_METHOD*/
 
 - (void)sceneDidDisconnect:(UIScene *)scene {
+    rayAnswerOpenMessages(); // las alertas mueren con la escena: que el programa no las espere
+    if (rayPickDelegate != nil) { // el selector muere con la escena sin avisar a su delegado
+        ray_ui_pick_result(rayPickDelegate.pickId, "", NULL);
+        rayPickDelegate = nil;
+    }
+    if (rayNavTarget.lastSearch.length > 0) { // el campo renace vacío: que la página lo sepa
+        rayNavTarget.lastSearch = @"";
+        ray_ui_push_event("search", 0, "");
+    }
     rayWebView = nil; // la vista muere con la escena; el programa sigue
     rayContent = nil;
     rayNavController = nil; // las barras renacen con la escena (rayLastNav, rayLastTabs)
@@ -2123,6 +2235,15 @@ mod tests {
         for needle in [
             "ray_ui_set_request_handler(ray_request);\n      ray_ui_shell_capabilities(127);",
             "rayWebView.window.overrideUserInterfaceStyle = rayAppearance;",
+            // Revisión 1.27.120: API de iOS 16 tras su guarda (el destino es 15) y las alertas
+            // que mueren con la escena contestan.
+            "if (@available(iOS 16.0, *)) { // en iOS 15 ya va bajo el título",
+            "rayAnswerOpenMessages(); // las alertas mueren con la escena: que el programa no las espere",
+            "rayWhenSettled(0, ^{ rayMessage(id, a); });",
+            "rayWatchMessage(id, alert, 0);",
+            "dispatch_async(dispatch_get_main_queue(), ^{ rayWhenSettled(0, ^{\n      if (rayPickDelegate != nil) {",
+            "rayLastTabs = [rayTabTags[i] stringByAppendingString:[rayLastTabs substringFromIndex:rest.location]];",
+            "rayMenuAnchor = [RayMenuAnchor buttonWithType:UIButtonTypeCustom];",
             // La hoja de compartir (`ui.share`); en el iPad es un popover y necesita su ancla.
             "if ([o isEqualToString:@\"share\"]) {",
             "sheet.popoverPresentationController.sourceView = rayWebView;",

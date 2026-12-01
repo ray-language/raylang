@@ -6,6 +6,13 @@ Todas las versiones notables de raylang. El formato sigue el espíritu de
 
 ## Sin publicar
 
+## 1.27.120 — 2026-11-30
+
+- **En el teléfono, la ventana `0` vale para los controles nativos.** Los eventos del shell
+  llegan con `window = 0`; `ui.popup_menu_at`, `ui.share`, `ui.tab_bar` y `ui.nav_bar` la
+  aceptan, como ya hacían `ui.eval_js` y `ui.reply`. En escritorio sigue siendo `Err`.
+- **Un tag con U+0000 o U+001D–U+001F es `Err`** en `tab_bar`, `nav_bar` y `popup_menu_at`:
+  son los separadores con que esos controles viajan al shell.
 - **`std/ui` — `tab_bar` y `hide_tab_bar`: la barra de pestañas del sistema en iOS y Android**
   (ray-elements #519). `ui.tab_bar(h, [ui.tab("home", "Home", "sf:house.fill"), …], "home")`
   muestra sobre la página la barra real de la plataforma, un `UITabBarController` con su
@@ -60,6 +67,8 @@ Todas las versiones notables de raylang. El formato sigue el espíritu de
   símbolo en iOS y la imagen en Android). Una imagen propia es un PNG con transparencia que el
   sistema tiñe con sus colores.
 
+- **Dependencias: `curve25519-dalek` 5.0.0 → 5.1.0** (RUSTSEC-2026-0620, que `cargo audit`
+  señalaba). Solo cambia el `Cargo.lock`.
 - **`std/ui` — `reduce_transparency()`** (ray-elements #518). Dice si el usuario pidió menos
   transparencia al sistema: «Reducir transparencia» en macOS e iOS, «Efectos de transparencia»
   apagados en Windows; `false` en Linux y Android. La página no puede saberlo sola dentro del

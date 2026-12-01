@@ -308,14 +308,15 @@ pub const UNSUPPORTED: &str = "alarm: system alarms are not available on this pl
 
 // ── Android e iOS: el shell (RayAlarm.java / RayAlarm.swift sobre AlarmKit, iOS 26) por la
 // petición genérica de M442. Un shell de iOS sin la pieza de alarmas (el programa no importaba
-// std/alarm al empaquetar, o es anterior a 1.27.94) no registra el atendedor: `unsupported`. ──
+// std/alarm al empaquetar, o es anterior a 1.27.94) no atiende la petición (hasta 1.27.119 ni
+// registraba el atendedor): `unsupported`. ──
 #[cfg(any(target_os = "android", target_os = "ios"))]
 mod backend {
     use super::{Alarm, Trigger};
 
     fn ask(op: &str, arg: &str) -> Result<String, String> {
         crate::ui::shell_request(op, arg).map_err(|e| {
-            if cfg!(target_os = "ios") && e.contains("predates") {
+            if cfg!(target_os = "ios") && (e.contains("predates") || e.contains("does not answer that request")) {
                 "alarm: this iOS shell has no alarm support (bundle a program that imports std/alarm with raylang 1.27.94 or newer)".to_string()
             } else {
                 e

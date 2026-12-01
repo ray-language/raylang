@@ -765,7 +765,7 @@ pub fn tab(tag: string, title: string, icon: string) -> TabItem {
 
 // Un tag de pestaña viaja en una línea: además de `escaped`, el salto de línea va como `\n`.
 fn tab_field(text: string) -> string {
-    escaped(text).replace("\r", "").replace("\n", "\\n")
+    escaped(text).replace("\n", "\\n")
 }
 
 /// Shows the SYSTEM tab bar of window `h`, or updates the one it has: the real control of the

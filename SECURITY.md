@@ -481,6 +481,12 @@ documentada:
   llama a `fflush(NULL)` y termina con `_exit(código)`: los manejadores de salida registrados
   antes (los de WebKitGTK, que abortaban) no corren. Solo se registra cuando un cierre deja el
   programa sin ventanas, y solo actúa si al salir no hay ninguna abierta.
+- **`crates/ray-runtime/src/ui.rs`, «reducir transparencia»** (ray-elements #518) — lecturas
+  sin estado de un ajuste del sistema: en macOS,
+  `NSWorkspace.accessibilityDisplayShouldReduceTransparency` por `objc_msgSend` y un observador
+  de su notificación en la clase del delegado; en iOS, `UIAccessibilityIsReduceTransparencyEnabled`
+  (una función C sin argumentos); en Windows, `RegGetValueW` sobre `EnableTransparency`, con un
+  búfer `u32` propio y su tamaño. Ninguna guarda punteros.
 - **`crates/ray-runtime/src/ui.rs`, texto de atajo de un item** (ray-sublime #511) — GTK:
   `gtk_bin_get_child`/`gtk_container_remove`/`gtk_label_new`/`gtk_label_set_text` y
   `g_object_set_data`/`g_object_get_data` (símbolos opcionales, por `dlsym`) sobre widgets

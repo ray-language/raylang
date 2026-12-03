@@ -3076,7 +3076,7 @@ fn wire_tag_check(tag: &str) -> Result<(), String> {
 /// sus eventos). Lo consultan los dos motores antes de mirar su registro de handles: una sola
 /// lista. `popup_menu` también lo acepta, por su propio camino.
 pub fn accepts_shell_window(op: &str) -> bool {
-    matches!(op, "tab_bar" | "tab_bar_hidden" | "nav_bar" | "nav_bar_hidden" | "nav_bar_remove" | "share")
+    matches!(op, "tab_bar" | "tab_bar_hidden" | "nav_bar" | "nav_bar_hidden" | "nav_bar_remove" | "share" | "accent")
 }
 
 /// La barra como la recibe el shell: registros separados por U+001E y campos por U+001F (que se
@@ -3126,6 +3126,31 @@ fn tab_bar_op(id: i64, op: &str, arg: &str) -> Result<(), String> {
         return shell::request(op, &wire).map(|_| ());
     }
     Err("ui: a native tab bar is unsupported on this platform (iOS and Android only); show your own in the page".to_string())
+}
+
+/// pepa #525: `ui.set_accent` — el color de marca en las piezas nativas del shell (iOS: el
+/// tinte de la ventana, que siguen la pestaña elegida, los botones de la barra de navegación,
+/// las alertas y los menús; Android: la pestaña elegida). `""` = el del sistema. En escritorio
+/// no hay nada que teñir: `Ok` sin efecto, para que la página lo llame sin mirar dónde corre.
+fn accent_op(id: i64, arg: &str) -> Result<(), String> {
+    let id = shell_window_alias(id);
+    if !arg.is_empty() && parse_rgb(arg).is_none() {
+        return Err(format!("ui: unsupported accent color '{arg}' (expected #rrggbb, or \"\" for the system's)"));
+    }
+    if windows().lock().unwrap().get(&id).is_none_or(|w| w.closed) {
+        return Err("ui: not an open window".to_string());
+    }
+    if ui_trace() {
+        eprintln!("[ui] accent {id} {}", if arg.is_empty() { "system" } else { arg });
+    }
+    #[cfg(any(target_os = "ios", target_os = "android", feature = "ui-shell"))]
+    if !headless() && shell::active() {
+        if !shell::has_capability(shell::CAP_ACCENT) {
+            return Err("ui: this app shell cannot set the accent color (regenerate it with `ray bundle --ios` / `--android`, raylang 1.27.122 or newer)".to_string());
+        }
+        return shell::request("accent", arg).map(|_| ());
+    }
+    Ok(())
 }
 
 /// `std/ui` manda lo que se comparte como texto: la primera línea es el número de archivos,
@@ -3185,6 +3210,9 @@ pub fn window_op(id: i64, op: &str, arg: &str) -> Result<(), String> {
     let on = arg == "1" || arg == "true";
     if op == "share" {
         return share_op(id, arg);
+    }
+    if op == "accent" {
+        return accent_op(id, arg);
     }
     if matches!(op, "nav_bar" | "nav_bar_hidden" | "nav_bar_remove") {
         return nav_bar_op(id, op, arg);
@@ -3709,7 +3737,7 @@ pub fn reset_for_restart() {
     #[cfg(any(target_os = "ios", target_os = "android", feature = "ui-shell"))]
     if shell::active() && !headless() {
         let brief = Some(std::time::Duration::from_secs(2));
-        for (cap, op, arg) in [(shell::CAP_TAB_BAR, "tab_bar", ""), (shell::CAP_NAV_BAR, "nav_bar_remove", ""), (shell::CAP_APPEARANCE, "appearance", "system")] {
+        for (cap, op, arg) in [(shell::CAP_TAB_BAR, "tab_bar", ""), (shell::CAP_NAV_BAR, "nav_bar_remove", ""), (shell::CAP_APPEARANCE, "appearance", "system"), (shell::CAP_ACCENT, "accent", "")] {
             if shell::has_capability(cap) {
                 let _ = shell::request_within(op, arg, brief);
             }
@@ -10224,6 +10252,9 @@ mod shell {
     /// ray-elements #519: bit 64 = el shell aplica `set_appearance` a sus piezas nativas.
     #[cfg_attr(not(any(target_os = "ios", target_os = "android", feature = "ui-shell")), allow(dead_code))]
     pub const CAP_APPEARANCE: i32 = 64;
+    /// pepa #525: bit 128 = el shell aplica `set_accent` a sus piezas nativas.
+    #[cfg_attr(not(any(target_os = "ios", target_os = "android", feature = "ui-shell")), allow(dead_code))]
+    pub const CAP_ACCENT: i32 = 128;
     static CAPS: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(0);
 
     #[unsafe(no_mangle)]

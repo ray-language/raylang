@@ -120,7 +120,7 @@ extern int ray_ui_scheme_status(long long h);
 extern const char *ray_ui_scheme_headers(long long h);
 extern long long ray_ui_scheme_read(long long h, unsigned char *buf, long long cap);
 extern void ray_ui_scheme_close(long long h);
-extern void ray_ui_shell_capabilities(int caps); // 1 = este shell sirve ray://app · 2 = barra de pestañas nativa · 4 = menú contextual nativo · 8 = diálogos de mensaje · 16 = compartir · 32 = barra de navegación · 64 = apariencia
+extern void ray_ui_shell_capabilities(int caps); // 1 = este shell sirve ray://app · 2 = barra de pestañas nativa · 4 = menú contextual nativo · 8 = diálogos de mensaje · 16 = compartir · 32 = barra de navegación · 64 = apariencia · 128 = color de acento
 // Peticiones del runtime con respuesta (`ui.tab_bar`; con std/alarm, también las `alarm_*`).
 extern void ray_ui_set_request_handler(void (*handler)(long long, const char *, const char *));
 extern void ray_ui_request_result(long long id, const char *value, const char *err);
@@ -721,6 +721,9 @@ static NSString *rayLastNav;            // la última barra pedida (reconexión 
 // `ui.set_appearance`: el estilo de la ventana, que siguen todas las piezas nativas (y la página,
 // en su `prefers-color-scheme`, como en el escritorio).
 static UIUserInterfaceStyle rayAppearance = UIUserInterfaceStyleUnspecified;
+// `ui.set_accent`: el tinte de la ventana, que heredan la pestaña elegida, los botones de la
+// barra de navegación, las alertas y los menús (nil = el del sistema).
+static UIColor *rayAccent;
 
 @implementation RayNav
 - (void)button:(UIBarButtonItem *)sender {
@@ -1018,6 +1021,14 @@ static void ray_request(long long id, const char *op, const char *arg) {
         });
         return;
     }
+    if ([o isEqualToString:@"accent"]) { // ui.set_accent: el color de marca en lo nativo
+        dispatch_async(dispatch_get_main_queue(), ^{
+          rayAccent = rayColorFromHex(a.UTF8String);
+          rayWebView.window.tintColor = rayAccent;
+          ray_ui_request_result(id, "", NULL);
+        });
+        return;
+    }
     if ([o hasPrefix:@"nav_bar"]) {
         dispatch_async(dispatch_get_main_queue(), ^{
           if ([o isEqualToString:@"nav_bar"]) {
@@ -1107,6 +1118,7 @@ static void ray_request(long long id, const char *op, const char *arg) {
     [rayContent.view addSubview:rayWebView];
     self.window.rootViewController = vc;
     self.window.overrideUserInterfaceStyle = rayAppearance; // reconexión: la apariencia pedida
+    self.window.tintColor = rayAccent;                      // y el color de acento
     [self.window makeKeyAndVisible];
     if (rayLastTabs != nil) { rayApplyTabBar(rayLastTabs); } // reconexión: la barra que había
     if (rayLastNav != nil) { rayApplyNavBar(rayLastNav); }
@@ -1135,7 +1147,7 @@ static void ray_request(long long id, const char *op, const char *arg) {
       ray_ui_set_handlers(ray_open, ray_eval);
       ray_ui_set_pick_handler(ray_pick); // M382
       ray_ui_set_request_handler(ray_request);
-      ray_ui_shell_capabilities(127);
+      ray_ui_shell_capabilities(255);
       ray_start(); /*RAY_ALARM_STARTED*/
     });
     /*RAY_DEV_LINK_CONNECT*/
@@ -2229,12 +2241,14 @@ mod tests {
         assert!(SCENE_DELEGATE_M.contains("stopURLSchemeTask:"));
         // pepa #328: el viewport mide la pantalla entera; las zonas seguras son de la página.
         assert!(SCENE_DELEGATE_M.contains("rayWebView.scrollView.contentInsetAdjustmentBehavior = UIScrollViewContentInsetAdjustmentNever;"));
-        assert!(SCENE_DELEGATE_M.contains("ray_ui_shell_capabilities(127);\n      ray_start();"), "capabilities before ray_start");
+        assert!(SCENE_DELEGATE_M.contains("ray_ui_shell_capabilities(255);\n      ray_start();"), "capabilities before ray_start");
         // ray-elements #519: la barra de pestañas del sistema — el atendedor se registra antes de
         // arrancar, el webview vive en su pantalla hija y la barra renace con la escena.
         for needle in [
-            "ray_ui_set_request_handler(ray_request);\n      ray_ui_shell_capabilities(127);",
+            "ray_ui_set_request_handler(ray_request);\n      ray_ui_shell_capabilities(255);",
             "rayWebView.window.overrideUserInterfaceStyle = rayAppearance;",
+            "rayWebView.window.tintColor = rayAccent;",
+            "self.window.tintColor = rayAccent;",
             // Revisión 1.27.120: API de iOS 16 tras su guarda (el destino es 15) y las alertas
             // que mueren con la escena contestan.
             "if (@available(iOS 16.0, *)) { // en iOS 15 ya va bajo el título",
@@ -2386,7 +2400,7 @@ mod tests {
         write_project(&base, "App", "org.example.app", "1.0.0", &Signing::default(), ShellOptions::default(), &[]).unwrap();
         assert!(!base.join("Shell/RayAlarm.swift").exists());
         let scene = std::fs::read_to_string(base.join("Shell/SceneDelegate.m")).unwrap();
-        assert!(!scene.contains("RayAlarm") && !scene.contains("/*RAY_ALARM") && scene.contains("ray_ui_shell_capabilities(127);\n      ray_start();\n"), "{scene}");
+        assert!(!scene.contains("RayAlarm") && !scene.contains("/*RAY_ALARM") && scene.contains("ray_ui_shell_capabilities(255);\n      ray_start();\n"), "{scene}");
         assert!(!std::fs::read_to_string(base.join("App.xcodeproj/project.pbxproj")).unwrap().contains("swift"));
         assert!(!std::fs::read_to_string(base.join("App.xcconfig")).unwrap().contains("SWIFT_"));
         let _ = std::fs::remove_dir_all(&base);

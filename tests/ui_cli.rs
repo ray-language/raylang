@@ -2169,6 +2169,36 @@ fn main() {
     }
 }
 
+/// pepa #525: `ui.set_accent` — valida el color antes de tocar nada, acepta la ventana y deja
+/// su traza; sin shell no hay nada que teñir y es `Ok`. En VM e intérprete.
+#[test]
+fn set_accent_validates_the_color_and_traces() {
+    let base = tmp("set_accent");
+    std::fs::write(
+        base.join("prog.ray"),
+        r##"import std/ui;
+fn show(r: Result<int, string>) { match (r) { Result.Ok(_) => print("ok"), Result.Err(e) => print(e) } }
+fn main() {
+    let w = ui.open("t", "about:blank", 300, 200).unwrap();
+    show(ui.set_accent(w, "#2e7d32"));
+    show(ui.set_accent(w, ""));
+    show(ui.set_accent(w, "green"));
+    show(ui.set_accent(w, "#2e7d3"));
+    let _ = close(w);
+    show(ui.set_accent(w, "#2e7d32"));
+}
+"##,
+    )
+    .unwrap();
+    const WANT: &str = "ok\nok\nui: unsupported accent color 'green' (expected #rrggbb, or \"\" for the system's)\nui: unsupported accent color '#2e7d3' (expected #rrggbb, or \"\" for the system's)\nui: not an open window\n";
+    for engine in [&["run", "prog.ray"][..], &["run", "--interp", "prog.ray"][..]] {
+        let out = Command::new(env!("CARGO_BIN_EXE_ray")).args(engine).current_dir(&base).env("RAY_UI_BACKEND", "headless").env("RAY_UI_TRACE", "1").output().unwrap();
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(String::from_utf8_lossy(&out.stdout), WANT, "{engine:?}\n{err}");
+        assert!(err.contains(" #2e7d32") && err.contains("[ui] accent ") && err.contains(" system"), "{engine:?}\n{err}");
+    }
+}
+
 /// ray-elements #519: `ui.popup_menu_at` — el punto viaja con los items (sin builtin nuevo); en
 /// headless queda en la traza y `popup_menu` sigue como estaba, en VM e intérprete.
 #[test]

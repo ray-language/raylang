@@ -23164,3 +23164,28 @@ próxima pieza nativa del shell:
 Quedó sin hacer, a propósito: fundir `tab_bar_op`, `nav_bar_op` y `share_op` en un esqueleto
 común, y sacar el punto de `popup_menu_at` de la lista de items. Son limpiezas, no defectos.
 Los textos de accesibilidad de la barra («Back», «Search») salen del sistema, en su idioma.
+
+## 502. El color de marca en las barras nativas: `ui.set_accent` (pepa #525, dic 2026)
+
+Con la barra de pestañas del sistema, pepa salía con la pestaña elegida en el azul de iOS: no
+había color en `tab_bar`, ni en `set_appearance`, ni una clave de `ray.toml`.
+
+**Una llamada, no una clave de `ray.toml`.** El hallazgo proponía `[ios] accent` (el
+`AccentColor` del catálogo) y, como alternativa, una llamada. Se eligió la llamada sola: el
+color de marca depende del tema de la página (claro, oscuro, o uno que elige el usuario), y eso
+solo lo sabe el programa en ejecución. Las barras no existen hasta que el programa las pide,
+así que no hay un instante de arranque que una clave estática cubra mejor. Si aparece una pieza
+nativa anterior al programa que necesite el color, la clave se añade entonces.
+
+**Qué pinta.** iOS: `tintColor` de la ventana, el mecanismo del sistema; lo heredan la pestaña
+elegida, los botones de la barra de navegación, las alertas, los menús y, como efecto no
+buscado pero coherente, el cursor y la selección del webview. Android: solo la pestaña elegida
+de la `BottomNavigationView` (icono y texto con el color, el indicador con el color al 20 %);
+el resto de Material sigue el tema del sistema, porque en Android una barra de herramientas no
+se tiñe con el color de marca. La barra se rehace al cambiar el color, como al cambiar entre
+modo claro y oscuro: sus colores se leen del tema al construirla.
+
+**En escritorio es `Ok`.** A diferencia de `tab_bar` (`Err`: la página tiene que mostrar su
+propia barra), aquí no hay nada que la página deba compensar. Un shell anterior sí es `Err`:
+ahí el color no llega y conviene saberlo. Bit de capacidad 128, también en el shell de Android
+sin Material, que lo acepta sin hacer nada.

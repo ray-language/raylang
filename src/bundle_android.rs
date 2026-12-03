@@ -1547,13 +1547,17 @@ final class RayTabs {
     private static boolean hidden;
     private static boolean applying; // la selección la mueve el programa: sin evento
     private static String last;      // la última barra pedida (la Activity se recrea)
+    private static Integer accent;   // ui.set_accent: el color de la pestaña elegida (null = el del tema)
 
-    // Una petición `tab_bar` / `tab_bar_hidden` de RayBridge.onRequest, en el main thread.
+    // Una petición `tab_bar` / `tab_bar_hidden` / `accent` de RayBridge.onRequest, en el main thread.
     static void apply(long id, String op, String arg) {
         try {
             if ("tab_bar".equals(op)) {
                 last = arg;
                 show(arg);
+            } else if ("accent".equals(op)) {
+                accent = arg.isEmpty() ? null : Integer.valueOf(android.graphics.Color.parseColor(arg));
+                restore(); // los colores del tema se leen al construir la barra: se rehace
             } else {
                 hidden = "1".equals(arg);
                 sync();
@@ -1619,6 +1623,20 @@ final class RayTabs {
                     }
                 }
             });
+            if (accent != null) {
+                // La pestaña elegida con el color de la app (icono, texto y, atenuado, su
+                // indicador); las demás conservan el color del tema.
+                android.content.res.ColorStateList base = bar.getItemIconTintList();
+                int idle = base != null
+                    ? base.getColorForState(new int[] {android.R.attr.state_enabled}, base.getDefaultColor())
+                    : 0xff808080;
+                android.content.res.ColorStateList tint = new android.content.res.ColorStateList(
+                    new int[][] {{android.R.attr.state_checked}, {}}, new int[] {accent, idle});
+                bar.setItemIconTintList(tint);
+                bar.setItemTextColor(tint);
+                bar.setItemActiveIndicatorColor(
+                    android.content.res.ColorStateList.valueOf((accent & 0x00ffffff) | 0x33000000));
+            }
         }
         int count = records.length - 1;
         Menu menu = bar.getMenu();
@@ -3561,9 +3579,9 @@ pub fn write_project(
     }
     // Con Material el shell declara la capacidad 2 (barra de pestañas) y atiende sus peticiones.
     let (tabs_caps, tabs_request, tabs_restore) = if material {
-        ("capabilities(63); // ray://app (1) + pestañas (2) + menú contextual (4) + diálogos (8) + compartir (16) + navegación (32)", "if (op.startsWith(\"tab_bar\")) { RayTabs.apply(Long.parseLong(id), op, arg); return; } // #519", "RayTabs.restore(); // #519: la barra que había")
+        ("capabilities(191); // ray://app (1) + pestañas (2) + menú contextual (4) + diálogos (8) + compartir (16) + navegación (32) + acento (128)", "if (op.startsWith(\"tab_bar\") || op.equals(\"accent\")) { RayTabs.apply(Long.parseLong(id), op, arg); return; } // #519, pepa #525", "RayTabs.restore(); // #519: la barra que había")
     } else {
-        ("capabilities(61); // ray://app (1) + menú contextual (4) + diálogos (8) + compartir (16) + navegación (32)", "", "")
+        ("capabilities(189); // ray://app (1) + menú contextual (4) + diálogos (8) + compartir (16) + navegación (32) + acento (128)", "if (op.equals(\"accent\")) { requestResult(Long.parseLong(id), \"\", null); return; } // pepa #525: sin barra de pestañas no hay nada que teñir", "")
     };
     write("app/src/main/AndroidManifest.xml", &android_manifest(icon, background_audio, url_scheme, exact_alarms, alarm, record_audio))?;
     write("app/src/main/res/xml/network_security_config.xml", NETWORK_SECURITY_XML)?;
@@ -3805,7 +3823,8 @@ mod tests {
             assert!(tabs.contains(needle), "{needle}");
         }
         let bridge = read(&format!("{java}/RayBridge.java"));
-        assert!(bridge.contains("capabilities(63);") && bridge.contains("if (op.startsWith(\"tab_bar\")) { RayTabs.apply(Long.parseLong(id), op, arg); return; }"), "{bridge}");
+        assert!(bridge.contains("capabilities(191);") && bridge.contains("if (op.startsWith(\"tab_bar\") || op.equals(\"accent\")) { RayTabs.apply(Long.parseLong(id), op, arg); return; }"), "{bridge}");
+        assert!(tabs.contains("bar.setItemIconTintList(tint);") && tabs.contains("accent = arg.isEmpty() ? null : Integer.valueOf(android.graphics.Color.parseColor(arg));"));
         let main = read(&format!("{java}/MainActivity.java"));
         assert!(main.find("rayCurrent = this;").unwrap() < main.rfind("RayTabs.restore();").unwrap(), "la barra renace con la Activity ya publicada");
         // Sin el opt-in, sobre el MISMO directorio.
@@ -3815,7 +3834,7 @@ mod tests {
         let gradle = read("app/build.gradle");
         assert!(!gradle.contains("material") && !gradle.contains("minifyEnabled"), "{gradle}");
         let (bridge, main) = (read(&format!("{java}/RayBridge.java")), read(&format!("{java}/MainActivity.java")));
-        assert!(bridge.contains("capabilities(61);") && !bridge.contains("RayTabs") && !main.contains("RayTabs"));
+        assert!(bridge.contains("capabilities(189);") && bridge.contains("if (op.equals(\"accent\")) {") && !bridge.contains("RayTabs") && !main.contains("RayTabs"));
         // La barra de navegación (`ui.nav_bar`): Toolbar del framework, en el shell base.
         let nav = read(&format!("{java}/RayNav.java"));
         assert!(bridge.contains("if (op.startsWith(\"nav_bar\")) {") && main.contains("void raySetTopBar(android.view.View bar)") && main.contains("RayNav.restore();"));

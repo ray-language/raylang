@@ -1810,25 +1810,27 @@ pub fn set_background(id: i64, color: &str) -> Result<(), String> {
         }
         #[cfg(any(target_os = "ios", target_os = "android", feature = "ui-shell"))]
         Some(WinState { win: Win::Shell, .. }) => Ok(()),
+        // ray-surf #550: en una ventana sin página (un contenedor de vistas) el webview no se
+        // ve: el color es el de la ventana.
         #[cfg(target_os = "macos")]
         Some(WinState { win: Win::Mac { window, webview, .. }, .. }) => {
             let (w, v) = (*window, *webview);
             drop(map);
-            mac::set_background_async(w, v, rgb);
+            mac::set_background_async(w, v, rgb, pageless().lock().unwrap().contains(&id));
             Ok(())
         }
         #[cfg(target_os = "linux")]
-        Some(WinState { win: Win::Gtk { webview, alive, .. }, .. }) => {
-            let (v, alive) = (*webview, alive.clone());
+        Some(WinState { win: Win::Gtk { window, webview, alive }, .. }) => {
+            let (w, v, alive) = (*window, *webview, alive.clone());
             drop(map);
-            gtk::set_background_async(v, alive, rgb);
+            gtk::set_background_async(if pageless().lock().unwrap().contains(&id) { w } else { 0 }, v, alive, rgb);
             Ok(())
         }
         #[cfg(windows)]
         Some(WinState { win: Win::Windows { hwnd, alive }, .. }) => {
             let (h, alive) = (*hwnd, alive.clone());
             drop(map);
-            win::set_background_async(h, alive, rgb);
+            win::set_background_async(h, alive, rgb, pageless().lock().unwrap().contains(&id));
             Ok(())
         }
     }
@@ -4257,10 +4259,13 @@ pub fn popup_menu(id: i64, items: &[String]) -> Result<(), String> {
     // menú sale en su ventana, y el punto, que la página da en SUS coordenadas, se pasa a las
     // de la ventana.
     let (id, point) = match (view_window(id), point) {
-        (Ok(window), Some((x, y))) => {
+        // El punto solo lo usa la traza de headless (los escritorios abren el menú en el
+        // ratón): fuera de ahí no merece un viaje al hilo de UI.
+        (Ok(window), Some((x, y))) if headless() => {
             let (vx, vy, _, _) = window_frame(id)?;
             (window, Some((x + vx, y + vy)))
         }
+        (Ok(window), point @ Some(_)) => (window, point),
         (Ok(window), None) => (window, None),
         (Err(_), point) => (id, point),
     };
@@ -7918,15 +7923,18 @@ mod mac {
     /// referencias son nuestras (+1) hasta `remove_view_async`.
     #[derive(Clone, Copy, Debug)]
     pub(super) struct ViewHandles {
+        /// El id de la vista: la clave de `live_views` (un puntero se reutiliza; un id, no).
+        pub id: i64,
         pub view: usize,
         pub webview: usize,
         pub delegate: usize,
     }
 
-    /// Las vistas vivas, por puntero de su caja. `remove_view_async` saca la suya ANTES de
-    /// encolar la liberación: una orden encolada después (otra fibra) la ve fuera y no toca nada.
-    fn live_views() -> &'static std::sync::Mutex<std::collections::HashSet<usize>> {
-        static SET: std::sync::OnceLock<std::sync::Mutex<std::collections::HashSet<usize>>> = std::sync::OnceLock::new();
+    /// Las vistas vivas, por id. `remove_view_async` saca la suya ANTES de encolar la
+    /// liberación: una orden encolada después (otra fibra) la ve fuera y no toca nada. Por id y
+    /// no por puntero: la caja de una vista nueva puede caer en la dirección de una liberada.
+    fn live_views() -> &'static std::sync::Mutex<std::collections::HashSet<i64>> {
+        static SET: std::sync::OnceLock<std::sync::Mutex<std::collections::HashSet<i64>>> = std::sync::OnceLock::new();
         SET.get_or_init(Default::default)
     }
 
@@ -8070,8 +8078,8 @@ mod mac {
                     (webview, delegate)
                 };
                 set_id(content, sel(b"addSubview:\0"), view);
-                live_views().lock().unwrap().insert(view as usize);
-                Ok(ViewHandles { view: view as usize, webview: webview as usize, delegate: delegate as usize })
+                live_views().lock().unwrap().insert(id);
+                Ok(ViewHandles { id, view: view as usize, webview: webview as usize, delegate: delegate as usize })
             }
         })
     }
@@ -8080,7 +8088,7 @@ mod mac {
     pub(super) fn view_eval_js(h: ViewHandles, js: &str) {
         let js = js.to_string();
         on_main(move || {
-            if h.webview == 0 || !live_views().lock().unwrap().contains(&h.view) {
+            if h.webview == 0 || !live_views().lock().unwrap().contains(&h.id) {
                 return;
             }
             // SAFETY: hilo principal; el webview es nuestro (+1) mientras la vista está viva.
@@ -8094,7 +8102,7 @@ mod mac {
     /// Las órdenes de una vista, en el hilo principal.
     pub(super) fn view_command(h: ViewHandles, cmd: super::ViewCmd) {
         on_main(move || {
-            if !live_views().lock().unwrap().contains(&h.view) {
+            if !live_views().lock().unwrap().contains(&h.id) {
                 return; // ya se quitó (o se está quitando)
             }
             // SAFETY: hilo principal; la vista es nuestra (+1) hasta `remove_view_async`.
@@ -8150,7 +8158,7 @@ mod mac {
     /// El marco actual de una vista, en las coordenadas de `std/ui` (origen arriba a la izquierda).
     pub(super) fn view_frame(h: ViewHandles) -> Result<(i64, i64, i64, i64), String> {
         on_main_sync(move || {
-            if !live_views().lock().unwrap().contains(&h.view) {
+            if !live_views().lock().unwrap().contains(&h.id) {
                 return Err("ui: not an open view".to_string());
             }
             // SAFETY: hilo principal; la vista es nuestra (+1).
@@ -8168,7 +8176,7 @@ mod mac {
 
     /// Quita la vista de su ventana y suelta lo nuestro.
     pub(super) fn remove_view_async(h: ViewHandles) {
-        live_views().lock().unwrap().remove(&h.view);
+        live_views().lock().unwrap().remove(&h.id);
         on_main(move || {
             // SAFETY: hilo principal; las tres referencias son nuestras (+1) y se sueltan una vez
             // (la fila de la vista ya salió del mapa).
@@ -8741,8 +8749,8 @@ mod mac {
     }
 
     /// M327: `set_background` sobre una ventana abierta (en el hilo principal); solo el webview.
-    pub(super) fn set_background_async(window: usize, webview: usize, rgb: Option<(u8, u8, u8)>) {
-        on_main(move || unsafe { apply_background(window as Id, webview as Id, rgb, false) });
+    pub(super) fn set_background_async(window: usize, webview: usize, rgb: Option<(u8, u8, u8)>, window_too: bool) {
+        on_main(move || unsafe { apply_background(window as Id, webview as Id, rgb, window_too) });
     }
 
     const NS_FLOATING_WINDOW_LEVEL: i64 = 3;
@@ -9728,10 +9736,17 @@ mod gtk {
     }
 
     /// M327: `set_background` sobre una ventana abierta (en el hilo gtk; anti use-after-destroy).
-    pub(super) fn set_background_async(webview: usize, alive: Arc<AtomicBool>, rgb: Option<(u8, u8, u8)>) {
+    pub(super) fn set_background_async(window: usize, webview: usize, alive: Arc<AtomicBool>, rgb: Option<(u8, u8, u8)>) {
         on_main(move || {
             if !alive.load(Ordering::SeqCst) {
                 return;
+            }
+            // `window != 0`: una ventana sin página; el color (o, sin color, el del tema: NULL
+            // quita el que hubiera) es el de la propia ventana.
+            if window != 0 && let Some(f) = view_api().override_background {
+                let rgba = rgb.map(|c| gdk_rgba(Some(c)));
+                // SAFETY: la bandera de vida garantiza que la ventana sigue siendo nuestra.
+                unsafe { f(window as Widget, 0, rgba.as_ref().map_or(std::ptr::null(), |c| c as *const GdkRgba)) };
             }
             if let Ok(api) = api().as_ref()
                 && let Some(f) = api.webview_set_background_color
@@ -10942,6 +10957,26 @@ mod gtk {
         drop(unsafe { Box::from_raw(data as *mut Arc<AtomicBool>) });
     }
 
+    /// El tamaño contra el que se mide un marco recién pedido. Si el marco cabe en el overlay,
+    /// el del overlay: es el espacio de `ui.frame(vista)`, y leer un marco y volver a ponerlo
+    /// no lo cambia. Si no cabe (o el overlay aún no tiene tamaño), el de la VENTANA: el
+    /// programa lo calculó desde `ui.frame(ventana)`, que con barra de menús es más alta que el
+    /// contenido, y la diferencia la absorben los anclajes.
+    fn base_for(frame: (i64, i64, i64, i64), overlay: Widget) -> (i64, i64) {
+        let va = view_api();
+        let (x, y, w, h) = frame;
+        if !overlay.is_null()
+            && let (Some(aw), Some(ah)) = (va.allocated_width, va.allocated_height)
+        {
+            // SAFETY: (del llamador) overlay vivo en el hilo gtk.
+            let (ow, oh) = unsafe { (aw(overlay) as i64, ah(overlay) as i64) };
+            if ow > 1 && oh > 1 && x + w <= ow && y + h <= oh {
+                return (ow, oh);
+            }
+        }
+        window_size_of(overlay)
+    }
+
     /// El tamaño de la VENTANA de un widget (el que `ui.frame` da al programa), o `(0, 0)`.
     /// Es contra lo que el programa mide el marco de una vista: con barra de menús el overlay
     /// es más bajo que la ventana, y la diferencia la absorben los anclajes.
@@ -11024,7 +11059,7 @@ mod gtk {
                 // repartido; si aún no (la ventana se acaba de abrir), en su primer reparto.
                 layouts().lock().unwrap().insert(
                     widget as usize,
-                    super::ViewLayout { frame: (opts.x, opts.y, opts.width, opts.height), base: window_size_of(overlay as Widget), anchor: opts.anchored() },
+                    super::ViewLayout { frame: (opts.x, opts.y, opts.width, opts.height), base: base_for((opts.x, opts.y, opts.width, opts.height), overlay as Widget), anchor: opts.anchored() },
                 );
                 // 5: la vista muere con su ventana (el botón de cerrar la destruye por debajo):
                 // su marco sale del mapa ahí, antes de que otro widget reutilice la dirección.
@@ -11056,7 +11091,10 @@ mod gtk {
                         if let Some(l) = layouts().lock().unwrap().get_mut(&h.widget) {
                             // El marco nuevo se mide desde el tamaño que el overlay tiene ahora.
                             l.frame = (x, y, w, hh);
-                            l.base = window_size_of(widget);
+                            l.base = match va.get_parent {
+                                Some(parent) => base_for((x, y, w, hh), parent(widget)),
+                                None => (0, 0),
+                            };
                         }
                         if let Some(f) = va.queue_resize {
                             f(widget);
@@ -15835,7 +15873,7 @@ window.chrome.webview.postMessageWithAdditionalObjects('\u001fray-drop:'+Math.ro
     }
 
     /// M327: `set_background` sobre una ventana abierta (en el hilo 1): WebView2 y el borrado del HWND.
-    pub(super) fn set_background_async(hwnd: usize, alive: Arc<AtomicBool>, rgb: Option<(u8, u8, u8)>) {
+    pub(super) fn set_background_async(hwnd: usize, alive: Arc<AtomicBool>, rgb: Option<(u8, u8, u8)>, pageless: bool) {
         on_main(move || {
             if !alive.load(Ordering::SeqCst) {
                 return;
@@ -15844,7 +15882,9 @@ window.chrome.webview.postMessageWithAdditionalObjects('\u001fray-drop:'+Math.ro
             unsafe {
                 let ctx_ptr = GetWindowLongPtrW(HWND(hwnd as *mut _), GWLP_USERDATA) as *mut WinCtx;
                 if !ctx_ptr.is_null() {
-                    (*ctx_ptr).background = rgb.map(colorref);
+                    // Una ventana sin página siempre borra su fondo: sin color, el del sistema.
+                    (*ctx_ptr).background =
+                        rgb.map(colorref).or_else(|| pageless.then(|| windows::Win32::Graphics::Gdi::GetSysColor(windows::Win32::Graphics::Gdi::COLOR_WINDOW)));
                     if let Some(c) = &(*ctx_ptr).controller {
                         apply_webview_background(c, rgb);
                     }

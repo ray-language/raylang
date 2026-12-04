@@ -505,6 +505,17 @@ documentada:
   de su notificación en la clase del delegado; en iOS, `UIAccessibilityIsReduceTransparencyEnabled`
   (una función C sin argumentos); en Windows, `RegGetValueW` sobre `EnableTransparency`, con un
   búfer `u32` propio y su tamaño. Ninguna guarda punteros.
+- **`crates/ray-runtime/src/ui.rs`, vistas dentro de una ventana** (ray-surf #550) — AppKit: un
+  `NSBox` y, si la vista lleva página, un `WKWebView` y su delegate, creados por `objc_msgSend`
+  en el hilo principal; las tres referencias son nuestras (+1) desde `add_view` hasta
+  `remove_view_async`, que además quita observadores y el handler de mensajes antes de
+  soltarlas. GTK: símbolos de `GtkOverlay` y de widget por `dlsym` (opcionales: sin ellos la
+  ventana no admite vistas); el handler de `get-child-position` se castea al alias de
+  `g_signal_connect_data` y escribe en el `GdkRectangle` de salida de la señal; toda orden
+  sobre una vista re-chequea el `alive` de su VENTANA, y el `destroy` de la vista saca su marco
+  del mapa. Windows: una ventana hija con su propio `WinCtx` (el mismo `Box` en
+  `GWLP_USERDATA` que una ventana, liberado en su `WM_DESTROY`); los mapas de marcos y de foco
+  guardan HWND como enteros y se consultan solo mientras la vista vive.
 - **`crates/ray-runtime/src/ui.rs`, eventos de página** (ray-surf #528) — AppKit: el delegado de
   la ventana es también `WKNavigationDelegate` (referencia débil del webview) y observador KVO
   de `title` y `URL`; los observadores se quitan antes de que el webview muera, por los dos

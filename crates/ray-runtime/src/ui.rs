@@ -725,6 +725,15 @@ pub struct ViewOptions {
     pub user_script: String,
 }
 
+impl ViewOptions {
+    /// Los bordes a los que la vista está anclada: (izquierda, arriba, derecha, abajo).
+    fn anchored(&self) -> (bool, bool, bool, bool) {
+        let has = |edge: &str| self.anchor.split(',').any(|a| a.trim() == edge);
+        (has("left"), has("top"), has("right"), has("bottom"))
+    }
+}
+
+/// Deshace el escapado de un valor del texto de opciones (`%25`, `%3B`, `%0A`, `%0D`).
 fn unescape_option(v: &str) -> String {
     v.replace("%3B", ";").replace("%0A", "\n").replace("%0D", "\r").replace("%25", "%")
 }
@@ -751,7 +760,7 @@ fn parse_view_options(spec: &str) -> Result<ViewOptions, String> {
         }
     }
     check_view_frame(o.x, o.y, o.width, o.height)?;
-    if !o.anchor.split(',').all(|a| matches!(a.trim(), "left" | "top" | "right" | "bottom")) {
+    if !o.anchor.is_empty() && !o.anchor.split(',').all(|a| matches!(a.trim(), "left" | "top" | "right" | "bottom")) {
         return Err(format!("ui: unsupported anchor '{}' (a list of left, top, right, bottom)", o.anchor));
     }
     if !o.background.is_empty() && parse_rgb(&o.background).is_none() {
@@ -2014,7 +2023,7 @@ pub fn apply_extra(opts: &mut WindowOptions, text: &str) -> Result<(), String> {
             "corner_radius" => opts.corner_radius = int()?,
             "corners" => opts.corners = v.to_string(),
             // Viaja con `%`, `;` y los saltos de línea escapados (`%25`, `%3B`, `%0A`, `%0D`).
-            "user_script" => opts.user_script = v.replace("%3B", ";").replace("%0A", "\n").replace("%0D", "\r").replace("%25", "%"),
+            "user_script" => opts.user_script = unescape_option(v),
             _ => return Err(format!("ui: unknown window option '{k}'")),
         }
     }
@@ -4011,6 +4020,12 @@ fn parent_native(parent: i64) -> Option<usize> {
         return None;
     }
     let map = windows().lock().unwrap();
+    // ray-surf #550: el handle de una vista (el que llega en los eventos de su página) vale
+    // como dueña: la dueña es su ventana.
+    let parent = match map.get(&parent) {
+        Some(WinState { win: Win::View { parent: window, .. }, closed: false, .. }) => *window,
+        _ => parent,
+    };
     match map.get(&parent) {
         #[cfg(target_os = "macos")]
         Some(WinState { win: Win::Mac { window, .. }, closed: false, .. }) => Some(*window),
@@ -4309,7 +4324,8 @@ pub fn focus_window(id: i64) -> Result<(), String> {
             if let Some(h) = native_win {
                 win::view_command(h, win::ViewCmd::Focus);
             }
-            push_event("focused", id, "");
+            // Sin evento: `focused` es «esta VENTANA pasó a ser la activa», y entrar en una
+            // vista con el ratón tampoco lo emite.
             Ok(())
         }
         #[cfg(target_os = "macos")]
@@ -7823,7 +7839,6 @@ mod mac {
         })
     }
 
-    /// Crea la ventana + webview EN EL HILO PRINCIPAL y devuelve sus punteros retenidos.
     /// ray-surf #528/#530: puntero (de ventana o de webview) → id, apuntado en el hilo principal
     /// ANTES de cargar la página y de mostrar la ventana. El mapa de ventanas lo rellena el hilo
     /// del programa cuando la apertura vuelve, y para entonces AppKit ya pudo avisar de que la
@@ -7913,14 +7928,14 @@ mod mac {
                 // MaxXMargin = 4, MinYMargin = 8, HeightSizable = 16, MaxYMargin = 32; en AppKit
                 // MinY es el margen de ABAJO). Anclada a dos bordes opuestos, se estira; a uno, se
                 // queda a esa distancia de él; a ninguno, reparte el margen.
-                let has = |edge: &str| opts.anchor.split(',').any(|a| a.trim() == edge);
-                let horizontal = match (has("left"), has("right")) {
+                let (left, top, right, bottom) = opts.anchored();
+                let horizontal = match (left, right) {
                     (true, true) => 2,
                     (true, false) => 4,
                     (false, true) => 1,
                     (false, false) => 1 | 4,
                 };
-                let vertical = match (has("top"), has("bottom")) {
+                let vertical = match (top, bottom) {
                     (true, true) => 16,
                     (true, false) => 8,
                     (false, true) => 32,
@@ -10695,9 +10710,6 @@ mod gtk {
         drop(unsafe { Box::from_raw(data as *mut MsgCtx) });
     }
 
-    /// Crea la ventana + webview EN EL HILO DEL LOOP. GTK posee los widgets (container_add
-    /// sinkea el floating ref del webview; la toplevel es de GTK hasta gtk_widget_destroy):
-    /// NO tomamos refs — el flag `alive` protege todo acceso posterior.
     // ── ray-surf #550: vistas dentro de una ventana ─────────────────────────────────────────
     // La página de la ventana va dentro de un GtkOverlay y cada vista es un hijo superpuesto.
     // El overlay pregunta dónde va cada hijo (`get-child-position`) en cada reparto de tamaño:
@@ -10814,6 +10826,23 @@ mod gtk {
 
     extern "C" fn drop_nothing(_data: *mut c_void, _closure: *mut c_void) {}
 
+    /// `destroy` de una vista: su marco deja de existir con ella.
+    extern "C" fn on_view_destroy(widget: Widget, _data: *mut c_void) {
+        layouts().lock().unwrap().remove(&(widget as usize));
+    }
+
+    /// El tamaño repartido a un overlay, o `(0, 0)` si todavía no tiene (1×1 antes de mapearse).
+    fn overlay_size(overlay: Widget) -> (i64, i64) {
+        let va = view_api();
+        let (Some(aw), Some(ah)) = (va.allocated_width, va.allocated_height) else { return (0, 0) };
+        if overlay.is_null() {
+            return (0, 0);
+        }
+        // SAFETY: (del llamador) overlay vivo en el hilo gtk.
+        let (w, h) = unsafe { (aw(overlay) as i64, ah(overlay) as i64) };
+        if w > 1 && h > 1 { (w, h) } else { (0, 0) }
+    }
+
     /// Crea la vista dentro del overlay de la ventana `parent`, encima de las que hubiera.
     pub(super) fn add_view(id: i64, parent: i64, parent_alive: Arc<AtomicBool>, opts: super::ViewOptions) -> Result<ViewHandles, String> {
         let url = std::ffi::CString::new(opts.url.replace('\0', "")).unwrap();
@@ -10829,7 +10858,6 @@ mod gtk {
             let (Some(overlay_add), Some(event_box_new)) = (va.overlay_add, va.event_box_new) else {
                 return Err("ui: this window cannot hold views (this GTK has no GtkOverlay)".to_string());
             };
-            let has = |edge: &str| opts.anchor.split(',').any(|a| a.trim() == edge);
             // SAFETY: hilo gtk; overlay vivo (parent_alive); widgets recién creados.
             unsafe {
                 let has_page = !opts.url.is_empty();
@@ -10858,10 +10886,15 @@ mod gtk {
                     }
                     widget
                 };
+                // El tamaño de partida de los anclajes se toma YA si el overlay tiene sitio
+                // repartido; si aún no (la ventana se acaba de abrir), en su primer reparto.
                 layouts().lock().unwrap().insert(
                     widget as usize,
-                    super::ViewLayout { frame: (opts.x, opts.y, opts.width, opts.height), base: (0, 0), anchor: (has("left"), has("top"), has("right"), has("bottom")) },
+                    super::ViewLayout { frame: (opts.x, opts.y, opts.width, opts.height), base: overlay_size(overlay as Widget), anchor: opts.anchored() },
                 );
+                // 5: la vista muere con su ventana (el botón de cerrar la destruye por debajo):
+                // su marco sale del mapa ahí, antes de que otro widget reutilice la dirección.
+                (api.signal_connect)(widget, c"destroy".as_ptr(), on_view_destroy, std::ptr::null_mut(), drop_nothing, 0);
                 overlay_add(overlay as Widget, widget);
                 (api.show_all)(widget);
                 Ok(ViewHandles { widget: widget as usize, parent_alive })
@@ -10884,7 +10917,10 @@ mod gtk {
                         if let Some(l) = layouts().lock().unwrap().get_mut(&h.widget) {
                             // El marco nuevo se mide desde el tamaño que el overlay tiene ahora.
                             l.frame = (x, y, w, hh);
-                            l.base = (0, 0);
+                            l.base = match va.get_parent {
+                                Some(parent) => overlay_size(parent(widget)),
+                                None => (0, 0),
+                            };
                         }
                         if let Some(f) = va.queue_resize {
                             f(widget);
@@ -13527,7 +13563,7 @@ mod win {
     use webview2_com::{
         AddScriptToExecuteOnDocumentCreatedCompletedHandler, CallDevToolsProtocolMethodCompletedHandler, CoTaskMemPWSTR,
         CreateCoreWebView2ControllerCompletedHandler, CreateCoreWebView2EnvironmentCompletedHandler,
-        ContentLoadingEventHandler, DocumentTitleChangedEventHandler, ExecuteScriptCompletedHandler, NavigationCompletedEventHandler, NavigationStartingEventHandler,
+        ContentLoadingEventHandler, DocumentTitleChangedEventHandler, ExecuteScriptCompletedHandler, FocusChangedEventHandler, NavigationCompletedEventHandler, NavigationStartingEventHandler,
         SourceChangedEventHandler, WebMessageReceivedEventHandler, WebResourceRequestedEventHandler,
     };
     use windows::core::{HSTRING, PCWSTR, PWSTR};
@@ -13723,8 +13759,16 @@ mod win {
                                 // SAFETY: hilo 1, ventana viva (estamos en su WndProc).
                                 None => unsafe { let _ = PostMessageW(Some(hwnd), WM_CLOSE, WPARAM(0), LPARAM(0)); },
                                 Some(key) => {
-                                    if let Some(wv) = &ctx.webview {
-                                        send_edit_command(wv, key);
+                                    // A la página que tuvo el foco por última vez: la de una vista
+                                    // de esta ventana, o la de la ventana.
+                                    // SAFETY: hilo 1, ventana viva (estamos en su WndProc).
+                                    match unsafe { focused_page(hwnd) } {
+                                        Some(wv) => send_edit_command(&wv, key),
+                                        None => {
+                                            if let Some(wv) = &ctx.webview {
+                                                send_edit_command(wv, key);
+                                            }
+                                        }
                                     }
                                 }
                             }
@@ -13792,6 +13836,7 @@ mod win {
                     unsafe {
                         SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
                         view_layouts().lock().unwrap().remove(&(hwnd.0 as usize));
+                        last_focus().lock().unwrap().remove(&(hwnd.0 as usize));
                         let ctx = Box::from_raw(ctx_ptr);
                         // Un solo `closed` por ventana. Si la cerró el programa (`close(h)`), ya lo
                         // emitió y su fila ya no está: aquí no se repite (antes salía dos veces).
@@ -14727,10 +14772,18 @@ mod win {
                             // clic no-cliente de la barra de título, sintetizado (el mismo truco de
                             // Electron); no llegan al programa.
                             if text == super::SHIM_DRAG || text == super::SHIM_ZOOM {
-                                let hwnd_of = super::windows().lock().unwrap().get(&id).and_then(|w| match &w.win {
-                                    Win::Windows { hwnd, .. } => Some(*hwnd),
-                                    _ => None,
-                                });
+                                // La ventana: la propia, o la de la vista cuya página lo pide.
+                                let hwnd_of = {
+                                    let map = super::windows().lock().unwrap();
+                                    let window = match map.get(&id).map(|w| &w.win) {
+                                        Some(Win::View { parent, .. }) => *parent,
+                                        _ => id,
+                                    };
+                                    map.get(&window).and_then(|w| match &w.win {
+                                        Win::Windows { hwnd, .. } => Some(*hwnd),
+                                        _ => None,
+                                    })
+                                };
                                 if let Some(h) = hwnd_of {
                                     let h = HWND(h as *mut _);
                                     // SAFETY: mensajes estándar sobre nuestro hwnd en el hilo 1.
@@ -14772,7 +14825,9 @@ mod win {
                                 let ctrl = GetKeyState(VK_CONTROL.0 as i32) < 0;
                                 let alt = GetKeyState(VK_MENU.0 as i32) < 0;
                                 let shift = GetKeyState(VK_SHIFT.0 as i32) < 0;
-                                let ctx_ptr = GetWindowLongPtrW(HWND(hwnd_key as *mut _), GWLP_USERDATA) as *mut WinCtx;
+                                // Los atajos son de la VENTANA: si este webview es el de una vista
+                                // (una ventana hija), se miran los de su ventana raíz.
+                                let ctx_ptr = GetWindowLongPtrW(GetAncestor(HWND(hwnd_key as *mut _), GA_ROOT), GWLP_USERDATA) as *mut WinCtx;
                                 if !ctx_ptr.is_null() {
                                     let ctx = &*ctx_ptr;
                                     if let Some((_, _, _, _, tag)) = ctx.accels.iter().find(|(k, c, a, s, _)| *k as u32 == vk && *c == ctrl && *a == alt && *s == shift) {
@@ -14821,6 +14876,46 @@ mod win {
         MAP.get_or_init(Default::default)
     }
 
+    /// La última página que tuvo el foco en cada ventana raíz: HWND raíz → HWND de la vista (o la
+    /// propia raíz). El HWND con el foco dentro de un WebView2 es de otro proceso y `GetFocus` no
+    /// lo ve, así que lo dice el evento `GotFocus` de cada controlador.
+    fn last_focus() -> &'static std::sync::Mutex<HashMap<usize, usize>> {
+        static MAP: std::sync::OnceLock<std::sync::Mutex<HashMap<usize, usize>>> = std::sync::OnceLock::new();
+        MAP.get_or_init(Default::default)
+    }
+
+    /// El webview de la vista de `root` que tuvo el foco por última vez, si sigue viva.
+    unsafe fn focused_page(root: HWND) -> Option<ICoreWebView2> {
+        let view = last_focus().lock().unwrap().get(&(root.0 as usize)).copied()?;
+        if !view_layouts().lock().unwrap().contains_key(&view) {
+            return None; // era la propia ventana, o la vista ya no existe
+        }
+        // SAFETY: (del llamador) hilo 1; la vista sigue en el mapa, luego su ctx vive.
+        unsafe {
+            let ctx_ptr = GetWindowLongPtrW(HWND(view as *mut _), GWLP_USERDATA) as *mut WinCtx;
+            if ctx_ptr.is_null() { None } else { (*ctx_ptr).webview.clone() }
+        }
+    }
+
+    /// Apunta que la página de `hwnd` (una ventana o una vista) tiene el foco.
+    unsafe fn watch_focus(controller: &ICoreWebView2Controller, hwnd: HWND) {
+        let key = hwnd.0 as usize;
+        let mut token = 0i64;
+        // SAFETY: (del llamador) controlador vivo en el hilo 1; el handler vive lo que él.
+        unsafe {
+            let _ = controller.add_GotFocus(
+                &FocusChangedEventHandler::create(Box::new(move |_sender, _args| {
+                    let hwnd = HWND(key as *mut _);
+                    // SAFETY: el controlador solo avisa mientras su HWND vive.
+                    let root = unsafe { GetAncestor(hwnd, GA_ROOT) };
+                    last_focus().lock().unwrap().insert(root.0 as usize, key);
+                    Ok(())
+                })),
+                &mut token,
+            );
+        }
+    }
+
     unsafe fn client_size(hwnd: HWND) -> (i64, i64) {
         let mut rc = RECT::default();
         // SAFETY: (del llamador) hwnd vivo en el hilo 1.
@@ -14857,8 +14952,7 @@ mod win {
             unsafe {
                 let parent = HWND(parent as *mut _);
                 let instance = GetModuleHandleW(None).map_err(|e| format!("ui: GetModuleHandle: {e}"))?;
-                let has = |edge: &str| opts.anchor.split(',').any(|a| a.trim() == edge);
-                let mut layout = super::ViewLayout { frame: (opts.x, opts.y, opts.width, opts.height), base: (0, 0), anchor: (has("left"), has("top"), has("right"), has("bottom")) };
+                let mut layout = super::ViewLayout { frame: (opts.x, opts.y, opts.width, opts.height), base: (0, 0), anchor: opts.anchored() };
                 let (pw, ph) = client_size(parent);
                 let (x, y, w, h) = super::layout_rect(&mut layout, pw, ph);
                 let hwnd = CreateWindowExW(
@@ -14879,7 +14973,7 @@ mod win {
                 // Sin página, el HWND se borra de su color: el pedido o, por defecto, el de
                 // ventana del sistema (COLOR_WINDOW), como COLORREF 0x00BBGGRR.
                 let background = match super::parse_rgb(&opts.background) {
-                    Some((r, g, b)) => (b as u32) << 16 | (g as u32) << 8 | r as u32,
+                    Some(rgb) => colorref(rgb),
                     None => windows::Win32::Graphics::Gdi::GetSysColor(windows::Win32::Graphics::Gdi::COLOR_WINDOW),
                 };
                 let ctx = Box::new(WinCtx {
@@ -14906,6 +15000,7 @@ mod win {
                             if let Some(rgb) = super::parse_rgb(&opts.background) {
                                 apply_webview_background(&controller, Some(rgb));
                             }
+                            watch_focus(&controller, hwnd);
                             let ctx_ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut WinCtx;
                             if !ctx_ptr.is_null() {
                                 (*ctx_ptr).controller = Some(controller);
@@ -15109,6 +15204,7 @@ mod win {
                         if background.is_some() {
                             apply_webview_background(&controller, background);
                         }
+                        watch_focus(&controller, hwnd);
                         let ctx_ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut WinCtx;
                         if !ctx_ptr.is_null() {
                             (*ctx_ptr).controller = Some(controller);

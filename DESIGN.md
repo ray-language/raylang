@@ -23593,3 +23593,34 @@ macOS (no se pueden mandar pulsaciones desde la sesión de pruebas), y la app qu
 tampoco lo sabía: se defiende de recibir la tecla dos veces. En vez de documentar una
 suposición, la doc dice que ese orden es de WebKit y no es contrato, y da la regla que funciona
 en los tres: cada atajo, en un solo sitio.
+
+## 512. Revisión antes de la 1.27.124 (dic 2026)
+
+Tandas de `/code-review high` sobre lo nuevo desde la 1.27.123 (§510–§511). Lo que cambió:
+
+**Lo que es de la ventana sigue siéndolo con el foco en una vista (Windows).** Una vista es una
+ventana hija con su propio contexto, y dos cosas miraban ese contexto en vez del de la ventana:
+los atajos de menú (el WebView2 de una vista no encontraba ninguno) y los comandos de edición
+del menú (iban a la página de la ventana, no a la de la vista con el foco). Los atajos se
+buscan ahora en la ventana raíz. Para la edición hace falta saber qué página tiene el foco, y
+`GetFocus` no lo dice (el HWND con el foco dentro de un WebView2 es de otro proceso): cada
+controlador apunta su `GotFocus`. El arrastre de ventana desde una zona `data-ray-drag` de la
+página de una vista mueve su ventana.
+
+**Una vista como dueña.** El handle que llega en los eventos de la página de una vista es el de
+la vista, y un programa lo pasa como `parent` al abrir un diálogo: se abría sin dueña y sin
+error. Ahora la dueña es la ventana de la vista.
+
+**`focus(vista)` no emite `focused`.** Emitía uno sintético con el handle de la vista, que no
+sale cuando el usuario entra en la vista con el ratón: un programa que guarda «la ventana
+activa» de ese evento acababa con una vista.
+
+**Anclajes.** `anchor = ""` (ningún borde) se rechazaba aunque los tres backends lo implementan.
+En GTK el tamaño de partida de los anclajes se toma al pedir el marco si el overlay ya tiene
+sitio repartido (antes siempre en el reparto siguiente, y un cambio de tamaño inmediato se
+convertía en la línea base); con la ventana recién abierta sigue siendo el primer reparto. El
+marco de una vista sale del mapa en su `destroy`, no solo al cerrarla el programa.
+
+**Pruebas e inventario.** El test de las vistas compila y corre también el binario nativo
+(el espejo de `add_view` en el runtime emitido no lo ejercitaba nadie), y SECURITY tiene la
+entrada del `unsafe` de las vistas.

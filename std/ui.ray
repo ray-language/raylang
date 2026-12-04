@@ -298,14 +298,17 @@ fn escape_option(s: string) -> string {
 /// content. `anchor` lists the window edges the view stays attached to when the window is
 /// resized (`left`, `top`, `right`, `bottom`, comma separated): with two opposite edges it
 /// stretches (`"left,top,right,bottom"` fills the window minus its margins), with one it keeps
-/// its distance to that edge; the default is `"left,top"`. `background` is `"#rrggbb"`, or `""`
+/// its distance to that edge, and with none on an axis (`""` = no edge at all) it stays centred
+/// where it was; the default is `"left,top"`. `background` is `"#rrggbb"`, or `""`
 /// for the theme's default background, which follows light and dark mode. `corner_radius` and
 /// `corners` round the view as in `WindowOptions`. `bridge`, `page_events` and `user_script`
 /// are those of `WindowOptions`, for the view's page.
 ///
 /// A view's handle works where a window's does for what a view has: `eval_js`, `reply`,
-/// `focus`, `frame`, `set_visible` and the prelude's `close(h)`; its page's `message` events and
-/// its `closed` carry the view's handle in `window`. Closing a window closes its views first.
+/// `focus` (the keyboard goes to the view; no `focused` event, which is about windows), `frame`,
+/// `set_visible` and the prelude's `close(h)`; its page's `message` events and its `closed`
+/// carry the view's handle in `window`. As the `parent` of a new window it stands for its own
+/// window. Closing a window closes its views first.
 /// Desktop only (`Err` in the mobile shells). `corner_radius` rounds a view on macOS only.
 pub struct ViewOptions {
     x: int,

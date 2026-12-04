@@ -2247,6 +2247,9 @@ fn main() {
     show("raise", ui.raise_view(c));
     show("hide", ui.set_visible(s, false));
     show("nested", ui.add_view(p, ui.view_options(0, 0, 10, 10)).map(fn(h: int) -> int { 0 }));
+    var free = ui.view_options(0, 0, 10, 10);
+    free.anchor = "";
+    show("no anchor", ui.add_view(w, free).map(fn(h: int) -> int { 0 }));
     var bad = ui.view_options(0, 0, 10, 10);
     bad.anchor = "middle";
     show("anchor", ui.add_view(w, bad).map(fn(h: int) -> int { 0 }));
@@ -2259,12 +2262,25 @@ fn main() {
 "##,
     )
     .unwrap();
-    const WANT: &str = "1 2 3 4\nfalse true 1 0\nload 3 start\nnavigation 3 https://example.org/a;b\nload 3 finish\neval page ok\neval side ui: this view has no page\ntitle ui: 'set_title' works on a window, not on a view\nframe ok\nResult.Ok((20, 20, 120, 60))\nlower ok\nraise ok\nhide ok\nnested ui: a view cannot hold other views (add it to the window)\nanchor ui: unsupported anchor 'middle' (a list of left, top, right, bottom)\nfalse\nclosed 4 \nclosed 2 \nclosed 3 \nclosed 1 \nafter ui: not an open window\n";
+    const WANT: &str = "1 2 3 4\nfalse true 1 0\nload 3 start\nnavigation 3 https://example.org/a;b\nload 3 finish\neval page ok\neval side ui: this view has no page\ntitle ui: 'set_title' works on a window, not on a view\nframe ok\nResult.Ok((20, 20, 120, 60))\nlower ok\nraise ok\nhide ok\nnested ui: a view cannot hold other views (add it to the window)\nno anchor ok\nanchor ui: unsupported anchor 'middle' (a list of left, top, right, bottom)\nfalse\nclosed 4 \nclosed 2 \nclosed 3 \nclosed 6 \nclosed 1 \nafter ui: not an open window\n";
     for engine in [&["run", "prog.ray"][..], &["run", "--interp", "prog.ray"][..]] {
         let out = Command::new(env!("CARGO_BIN_EXE_ray")).args(engine).current_dir(&base).env("RAY_UI_BACKEND", "headless").env("RAY_UI_TRACE", "1").output().unwrap();
         let err = String::from_utf8_lossy(&out.stderr);
         assert_eq!(String::from_utf8_lossy(&out.stdout), WANT, "{engine:?}\n{err}");
         assert!(err.contains("[ui] view 2 in 1 at 0,0 160x400 anchor left,top,bottom (no page)") && err.contains("[ui] view 4 lower") && err.contains("[ui] eval 3 go()"), "{engine:?}\n{err}");
+    }
+    // El nativo: `add_view` y `view_window` tienen su espejo escrito a mano en el runtime que
+    // emite el transpilador; solo compilándolo se sabe que sigue igual que la VM.
+    if Command::new("rustc").arg("--version").output().map(|o| o.status.success()).unwrap_or(false) {
+        let bin = base.join(format!("prog_bin{}", std::env::consts::EXE_SUFFIX));
+        let st = Command::new(env!("CARGO_BIN_EXE_ray"))
+            .args(["build", "prog.ray", "--native", "-o", bin.to_str().unwrap()])
+            .current_dir(&base)
+            .output()
+            .expect("build nativo");
+        assert!(st.status.success(), "build --native ok\n{}", String::from_utf8_lossy(&st.stderr));
+        let out = Command::new(&bin).current_dir(&base).env("RAY_UI_BACKEND", "headless").output().unwrap();
+        assert_eq!(String::from_utf8_lossy(&out.stdout), WANT, "nativo ≡ VM\n{}", String::from_utf8_lossy(&out.stderr));
     }
 }
 

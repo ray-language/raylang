@@ -825,8 +825,9 @@ pub fn hide_tab_bar(h: int, hidden: bool) -> Result<int, string> {
 
 /// Sets the app's accent color on the native pieces of a phone app, so the system's bars carry
 /// the brand color instead of the system's blue: `color` is `"#rrggbb"`, or `""` to go back to
-/// the system's. `h` is the window (`0` = the app's window on a phone). Call it again when the
-/// page switches theme, with the color of that theme.
+/// the system's. `h` is the window (`0` = the app's window on a phone), already open: on a
+/// phone, before `ui.open` it is an `Err`. Call it again when the page switches theme, with
+/// the color of that theme.
 ///
 /// iOS: the tint of the app's window — the selected tab of `tab_bar`, the buttons of `nav_bar`
 /// (up to iOS 18; iOS 26 draws them in one color whatever the tint) and of alerts (the items

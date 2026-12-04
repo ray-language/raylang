@@ -2192,7 +2192,7 @@ fn main() {
 "##,
     )
     .unwrap();
-    const WANT: &str = "ok\nok\nui: unsupported accent color 'green' (expected #rrggbb, or \"\" for the system's)\nui: unsupported accent color '#2e7d3' (expected #rrggbb, or \"\" for the system's)\nui: not an open window\nok\nui: unsupported accent color 'nope' (expected #rrggbb, or \"\" for the system's)\n";
+    const WANT: &str = "ok\nok\nui: unsupported accent color 'green' (expected #rrggbb, or \"\" for the app's default)\nui: unsupported accent color '#2e7d3' (expected #rrggbb, or \"\" for the app's default)\nui: not an open window\nok\nui: unsupported accent color 'nope' (expected #rrggbb, or \"\" for the app's default)\n";
     for engine in [&["run", "prog.ray"][..], &["run", "--interp", "prog.ray"][..]] {
         let out = Command::new(env!("CARGO_BIN_EXE_ray")).args(engine).current_dir(&base).env("RAY_UI_BACKEND", "headless").env("RAY_UI_TRACE", "1").output().unwrap();
         let err = String::from_utf8_lossy(&out.stderr);

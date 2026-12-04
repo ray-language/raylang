@@ -3130,13 +3130,13 @@ fn tab_bar_op(id: i64, op: &str, arg: &str) -> Result<(), String> {
 
 /// pepa #525: `ui.set_accent` — el color de marca en las piezas nativas del shell (iOS: el
 /// tinte de la ventana, que siguen la pestaña elegida, los botones de la barra de navegación,
-/// y los de las alertas; Android: la pestaña elegida). `""` = el del sistema. En escritorio no
+/// y los de las alertas; Android: la pestaña elegida). `""` = el de `[app] accent`, o el del sistema. En escritorio no
 /// hay nada que teñir: `Ok` sin efecto, para que la página lo llame sin mirar dónde corre —
 /// también con la ventana `0`, que ahí no es ninguna.
 fn accent_op(id: i64, arg: &str) -> Result<(), String> {
     let id = shell_window_alias(id);
     if !arg.is_empty() && parse_rgb(arg).is_none() {
-        return Err(format!("ui: unsupported accent color '{arg}' (expected #rrggbb, or \"\" for the system's)"));
+        return Err(format!("ui: unsupported accent color '{arg}' (expected #rrggbb, or \"\" for the app's default)"));
     }
     // La ventana `0` solo se perdona donde no hay shell: en el teléfono, sin ventana abierta
     // es el mismo `Err` que dan `tab_bar` y `nav_bar`.

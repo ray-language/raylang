@@ -825,7 +825,7 @@ pub fn hide_tab_bar(h: int, hidden: bool) -> Result<int, string> {
 
 /// Sets the app's accent color on the native pieces of a phone app, so the system's bars carry
 /// the brand color instead of the system's blue: `color` is `"#rrggbb"`, or `""` to go back to
-/// the system's. `h` is the window (`0` = the app's window on a phone), already open: on a
+/// the app's default (the one of `[app] accent` in `ray.toml`, or the system's without it). `h` is the window (`0` = the app's window on a phone), already open: on a
 /// phone, before `ui.open` it is an `Err`. Call it again when the page switches theme, with
 /// the color of that theme.
 ///
@@ -836,7 +836,8 @@ pub fn hide_tab_bar(h: int, hidden: bool) -> Result<int, string> {
 /// `caret-color` and `accent-color` in CSS to keep your own). Android (`[android] material = true`): the
 /// selected tab of `tab_bar`, its icon, label and indicator; the rest follows the system's
 /// theme. Needs a shell of raylang 1.27.122 or newer (`Err` on an older one). On the desktop
-/// there is nothing to tint: `Ok`, no effect. A malformed color is an `Err` everywhere.
+/// there is nothing to tint: `Ok`, no effect (a closed window is still an `Err`). A malformed
+/// color is an `Err` everywhere.
 ///
 /// A color that never changes needs no call: `[app] accent = "#rrggbb"` in `ray.toml` (and
 /// `accent_dark` for dark mode) is the color the app starts with, and the one `""` goes back to.

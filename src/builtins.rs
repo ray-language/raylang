@@ -2005,6 +2005,14 @@ pub fn ui_window_value(h: i64, op: &str, arg: &str) -> Result<String, String> {
         let (x, y, w, hh) = ray_runtime::ui::window_frame(win)?;
         return Ok(format!("{x},{y},{w},{hh}"));
     }
+    // ray-surf #550: `view_window` — la ventana de una vista (su handle es su id).
+    if op == "view_window" {
+        let view = match registry().lock().unwrap().open.get(&h) {
+            Some(OpenHandle::Window(w)) => w.0,
+            _ => return Err("ui: not an open view".to_string()),
+        };
+        return ray_runtime::ui::view_window(view).map(|w| w.to_string());
+    }
     // ray-surf #550: `add_view` — una vista dentro de la ventana `h`. Tiene su propio handle, del
     // mismo tipo que el de una ventana: `close(h)`, `eval_js` y `reply` valen para los dos.
     if op == "add_view" {

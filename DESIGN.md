@@ -23492,3 +23492,57 @@ se busca también por su consulta y el documento principal nunca se sirve condic
 - Los métodos de `char` en la VM: una llamada de trait y una comparación de cadenas por
   consulta, y cuatro reservas por `to_upper`. Sin medir.
 - Windows y GTK de este arco no se ejecutaron: comprobación de tipos y CI.
+
+## 510. Vistas dentro de una ventana (ray-surf #550, dic 2026)
+
+En §508 la vista embebida se dejó en IDEAS por tamaño. Volvió como hallazgo propio, con un
+consumidor (ray-surf apila una ventana hija por pestaña y hereda sus problemas de foco, orden,
+forma y retraso al mover) y con la dirección del usuario: «una ventana nativa con vistas hijas
+ordenables y redimensionables dentro de la ventana principal; si llevan dentro un webview o no
+dependerá de la app».
+
+**La vista es el objeto nuevo, no el webview.** Un rectángulo del área de contenido de una
+ventana, con marco, orden, visibilidad y esquinas. Su contenido es una página o nada: sin página
+lleva su fondo, que por defecto es el del tema (decisión del usuario para esta versión; los
+controles nativos quedan para después). Una ventana lleva muchas, y puede abrirse sin página
+propia (url `""`), como puro contenedor.
+
+**Anclajes.** Con marcos a mano, el programa recoloca cada vista tras el evento `frame` y se ve
+el retraso: era una de las quejas. `anchor` nombra los bordes de la ventana a los que la vista
+queda sujeta, y el sistema la mueve en el mismo ciclo de dibujo que la ventana. En macOS es la
+máscara de autoajuste de la vista.
+
+**El handle, compartido con la ventana.** Una vista con página necesita lo mismo que la página
+de una ventana (`eval_js`, `reply`, `close`, `focus`, `set_visible`, eventos `message`).
+Duplicar esa media docena de funciones y añadir un campo `view` al evento cambiaba lo que
+reciben todas las apps. Se le preguntó al usuario, que eligió el punto medio: el handle es del
+mismo tipo, el evento lleva el handle de la vista en `window`, y dos consultas
+(`ui.is_view`, `ui.view_window`) dicen qué es un handle y de qué ventana cuelga. Lo que es de
+ventana da `Err` sobre una vista. En el runtime la vista es una fila más del mapa de ventanas
+(`Win::View`), con su ventana y su marco.
+
+**Sin builtin nuevo.** `add_view` es una orden de `__ui_window` que devuelve el handle: las
+capas del host (VM/intérprete y el runtime que emite el transpilador) reservan el id como hacen
+al abrir una ventana.
+
+**macOS.** La vista es un `NSBox` sin adornos (su relleno es un `NSColor`, y el de la ventana
+sigue solo al modo claro/oscuro) añadido al contenido de la ventana; con página, su contenido
+es un `WKWebView` creado por la misma función que el de una ventana (`new_webview`, sacada de
+`open_window` para esto), con su propio delegate. Subir y bajar es volver a añadir la subvista;
+«abajo» es justo encima de la página de la ventana, no debajo.
+
+**Lo que falta.**
+- Linux y Windows: `add_view` es `Err`. GTK necesita un contenedor con posiciones a mano y
+  recolocar en cada cambio de tamaño; Windows, un controlador de WebView2 por vista.
+- En headless los anclajes no se simulan: el marco de una vista no cambia al cambiar el tamaño
+  de la ventana.
+- Vistas dentro de vistas, eventos de ratón o de marco de una vista sin página, y un modo
+  `http` para la página de una vista.
+- `corner_radius` de una ventana y de una vista repiten el cálculo de la máscara de esquinas.
+
+**Comprobado** en headless (test) y con una ventana real en macOS: tres vistas en una ventana
+sin página; la página de una vista manda `message` con el handle de la vista y recibe `eval_js`;
+mover, subir, bajar, ocultar, cerrar; al crecer la ventana de 600×400 a 800×500 la lateral
+crece en alto, la de la página se estira y la tarjeta conserva su distancia a la esquina. En
+una captura de la ventana, la vista sin página tiene el fondo del tema y la tarjeta su color,
+encima de la vista con página. El contenido web no sale en las capturas de esta sesión.

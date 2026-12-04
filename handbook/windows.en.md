@@ -434,6 +434,43 @@ whole app. `set_visible(h, false)` hides a window without closing it and `set_vi
 shows it again without giving it the keyboard: keep several ready and show one, like the tabs of
 a browser.
 
+### Views inside a window
+
+A window can hold several **views**: rectangles of its content area, each with its own handle. A
+view shows a page or, with no page, just its background. They do what used to take a stack of
+child windows: the tabs of a browser, a side panel, a card floating over the content.
+
+```rust
+import std/ui;
+
+fn main() {
+    let w = ui.open_with("Browser", "ray://app/chrome.html", ui.options(1100, 720)).unwrap();
+    var tab = ui.view_options(240, 48, 860, 672);
+    tab.url = "https://example.org";
+    tab.anchor = "left,top,right,bottom";   // stretches with the window
+    tab.bridge = "off";                      // foreign web
+    tab.page_events = true;
+    let view = ui.add_view(w, tab).unwrap();
+    print(ui.is_view(view));
+}
+```
+
+- **Position and anchors.** `x`, `y`, `width` and `height` are in points from the top-left corner
+  of the content. `anchor` says which window edges the view stays attached to: with two opposite
+  edges it stretches, with one it keeps its distance to it. The system moves it when the window
+  is resized, without going through your program. `set_view_frame` moves it by hand.
+- **Order.** Views stack in the order they are added, the newest on top, and over the window's
+  own page. `raise_view` and `lower_view` change that; `set_visible` hides one without closing it.
+- **Content.** With `url`, a page: its `eval_js`, its `reply` and its `message` events use the
+  view's handle. Without `url`, the background: `background` or, by default, the theme's.
+- **Window with no page.** `ui.open_with(title, "", o)` opens a window that only holds views.
+- **What a handle is.** A view's handle is the same kind as a window's: `ui.is_view(h)` and
+  `ui.view_window(view)` tell what you have and which window it belongs to. Window-only calls
+  (title, menus, full screen) are an `Err` on a view.
+
+Closing a window closes its views first, and each one emits its `closed`. For now views exist on
+macOS only; on Linux and Windows `add_view` returns an `Err`.
+
 ### Windows that show foreign web
 
 A window can load pages you did not write: a browser tab, an OAuth login, a reader. Four
@@ -520,4 +557,4 @@ subsystem out of a binary that opens no windows.
 
 The notes leave the device: a [**server-rendered site**](ssr.en.md).
 
-<!-- sync: sha256:f9a43adbf440 -->
+<!-- sync: sha256:055e92d8dd3b -->

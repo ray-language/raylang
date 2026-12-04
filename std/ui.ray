@@ -381,6 +381,22 @@ pub fn add_view(window: int, o: ViewOptions) -> Result<int, string> {
     }
 }
 
+/// The window an open view belongs to, or `None` when `h` is not an open view (it is a window,
+/// or a closed handle). A view's handle and a window's are the same kind of handle, and the
+/// events of a view's page carry the VIEW's handle in `window`: this tells which window that is.
+pub fn view_window(h: int) -> Option<int> {
+    let r = __ui_window(h, "view_window", "");
+    if (r[0] == "ok") { parse_int(r[1]) } else { Option.None }
+}
+
+/// Whether `h` is an open view (`false` for a window or a closed handle).
+pub fn is_view(h: int) -> bool {
+    match (view_window(h)) {
+        Option.Some(_) => true,
+        Option.None => false,
+    }
+}
+
 /// Moves and resizes a view: its new frame, in points from the top-left corner of the window's
 /// content. Its anchors keep working from the new frame.
 pub fn set_view_frame(view: int, x: int, y: int, width: int, height: int) -> Result<int, string> {

@@ -680,6 +680,15 @@ fn mark_closed(id: i64) {
     }
 }
 
+/// ray-surf #550: la ventana de una vista abierta. `Err` si `id` no es una vista abierta (es
+/// una ventana, o no es nada): así el programa distingue qué tiene entre manos.
+pub fn view_window(id: i64) -> Result<i64, String> {
+    match windows().lock().unwrap().get(&id) {
+        Some(WinState { win: Win::View { parent, .. }, closed: false, .. }) => Ok(*parent),
+        _ => Err("ui: not an open view".to_string()),
+    }
+}
+
 /// ray-surf #550: los ids de las vistas de una ventana (abiertas o ya marcadas como cerradas).
 fn views_of(window: i64) -> Vec<i64> {
     let mut ids: Vec<i64> = windows().lock().unwrap().iter().filter(|(_, v)| matches!(&v.win, Win::View { parent, .. } if *parent == window)).map(|(k, _)| *k).collect();

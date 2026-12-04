@@ -1329,6 +1329,11 @@ pub(super) fn emit_runtime_features(out: &mut String, t: &mut Transpiler) {
             // cierre/salida); `intercept_quit` no exige ventana.
             "fn __ray_ui_window(h: i64, op: &str, arg: &str) -> Rc<std::cell::RefCell<Vec<Rc<str>>>> {\n",
             // ray-surf #550: `add_view` reserva el handle de la vista (espejo de builtins::ui_window_value).
+            "    if op == \"view_window\" {\n",
+            "        let known = matches!(__ray_reg().lock().unwrap().open.get(&h), Some(__RayHandle::Window(_)));\n",
+            "        let r = if known { ray_runtime::ui::view_window(h).map(|w| w.to_string()) } else { Err(\"ui: not an open view\".to_string()) };\n",
+            "        return Rc::new(std::cell::RefCell::new(match r { Ok(v) => vec![Rc::<str>::from(\"ok\"), Rc::<str>::from(v.as_str())], Err(e) => vec![Rc::<str>::from(\"err\"), Rc::<str>::from(e.as_str())] }));\n",
+            "    }\n",
             "    if op == \"add_view\" {\n",
             "        if !matches!(__ray_reg().lock().unwrap().open.get(&h), Some(__RayHandle::Window(_))) { return Rc::new(std::cell::RefCell::new(vec![Rc::<str>::from(\"err\"), Rc::<str>::from(\"ui: not an open window\")])); }\n",
             "        let id = { let mut reg = __ray_reg().lock().unwrap(); let id = reg.next; reg.next += 1; id };\n",

@@ -2308,8 +2308,18 @@ fn main() {
     assert!(send("nope", "forged").starts_with("HTTP/1.1 403"));
     // El script de usuario va detrás del shim, con su `</script` partido; y una ventana que no
     // existe no recibe mensajes.
-    assert!(page.contains("<script>window.early = '<\\/script>';</script><title>"), "{page}");
+    assert!(page.contains("<script>if(window===window.top){\nwindow.early = '<\\/script>';\n}</script><title>"), "{page}");
     assert!(request(format!("POST /__ray/send?w=99&t={token} HTTP/1.1\r\nHost: 127.0.0.1:{port}"), "ghost").unwrap().starts_with("HTTP/1.1 404"));
+    // Una pestaña que conecta su flujo y se va (una recarga): lo que el programa le mande
+    // después no se pierde, vuelve a la cola para la pestaña siguiente.
+    {
+        let mut gone = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
+        gone.set_read_timeout(Some(std::time::Duration::from_secs(10))).unwrap();
+        gone.write_all(format!("GET /__ray/events?w=1&t={token} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n").as_bytes()).unwrap();
+        let mut status = String::new();
+        BufReader::new(gone).read_line(&mut status).unwrap();
+        assert!(status.starts_with("HTTP/1.1 200"), "{status}");
+    }
     assert!(send(&token, "ping").starts_with("HTTP/1.1 204"));
     // El flujo: el `eval_js` del programa llega como una línea `data:` con el texto en JSON.
     let mut events = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();

@@ -755,12 +755,12 @@ fn parse_view_options(spec: &str) -> Result<ViewOptions, String> {
             "y" => o.y = int()?,
             "width" => o.width = int()?,
             "height" => o.height = int()?,
-            "anchor" => o.anchor = v.to_string(),
+            "anchor" => o.anchor = unescape_option(v),
             "url" => o.url = unescape_option(v),
-            "background" => o.background = v.to_string(),
+            "background" => o.background = unescape_option(v),
             "corner_radius" => o.corner_radius = int()?,
-            "corners" => o.corners = v.to_string(),
-            "bridge" => o.bridge = v.to_string(),
+            "corners" => o.corners = unescape_option(v),
+            "bridge" => o.bridge = unescape_option(v),
             "page_events" => o.page_events = v == "1",
             "user_script" => o.user_script = unescape_option(v),
             _ => return Err(format!("ui: unknown view option '{k}'")),
@@ -2033,16 +2033,16 @@ pub fn apply_extra(opts: &mut WindowOptions, text: &str) -> Result<(), String> {
         let (k, v) = pair.split_once('=').ok_or_else(|| format!("ui: malformed window option '{pair}'"))?;
         let int = || v.trim().parse::<i64>().map_err(|_| format!("ui: window option '{k}' expects an integer, not '{v}'"));
         match k {
-            "place" => opts.place = v.to_string(),
+            "place" => opts.place = unescape_option(v),
             "x" => opts.x = int()?,
             "y" => opts.y = int()?,
-            "titlebar" => opts.titlebar = v.to_string(),
-            "menu_bar" => opts.menu_bar = v.to_string(),
-            "bridge" => opts.bridge = v.to_string(),
+            "titlebar" => opts.titlebar = unescape_option(v),
+            "menu_bar" => opts.menu_bar = unescape_option(v),
+            "bridge" => opts.bridge = unescape_option(v),
             "page_events" => opts.page_events = v == "1",
             "transparent" => opts.transparent = v == "1",
             "corner_radius" => opts.corner_radius = int()?,
-            "corners" => opts.corners = v.to_string(),
+            "corners" => opts.corners = unescape_option(v),
             // Viaja con `%`, `;` y los saltos de línea escapados (`%25`, `%3B`, `%0A`, `%0D`).
             "user_script" => opts.user_script = unescape_option(v),
             _ => return Err(format!("ui: unknown window option '{k}'")),
@@ -4249,11 +4249,20 @@ pub fn popup_menu(id: i64, items: &[String]) -> Result<(), String> {
         None => (None, items),
     };
     let decoded = decode_items(items)?;
+    // ray-surf #550: con el handle de una vista (el que llega en los eventos de su página) el
+    // menú sale en su ventana, y el punto, que la página da en SUS coordenadas, se pasa a las
+    // de la ventana.
+    let (id, point) = match view_window(id) {
+        Ok(window) => {
+            let (vx, vy, _, _) = window_frame(id)?;
+            (window, point.map(|(x, y)| (x + vx, y + vy)))
+        }
+        Err(_) => (id, point),
+    };
     let map = windows().lock().unwrap();
     match map.get(&id) {
         None => Err("ui: not an open window".to_string()),
         Some(WinState { closed: true, .. }) => Err("ui: not an open window".to_string()),
-        // ray-surf #550: esto es de una ventana.
         Some(WinState { win: Win::View { .. }, .. }) => Err("ui: this works on a window, not on a view".to_string()),
         Some(WinState { win: Win::Headless { .. }, .. }) => {
             let mut tags = headless_menu_tags().lock().unwrap();
@@ -7908,6 +7917,13 @@ mod mac {
         pub delegate: usize,
     }
 
+    /// Las vistas vivas, por puntero de su caja. `remove_view_async` saca la suya ANTES de
+    /// encolar la liberación: una orden encolada después (otra fibra) la ve fuera y no toca nada.
+    fn live_views() -> &'static std::sync::Mutex<std::collections::HashSet<usize>> {
+        static SET: std::sync::OnceLock<std::sync::Mutex<std::collections::HashSet<usize>>> = std::sync::OnceLock::new();
+        SET.get_or_init(Default::default)
+    }
+
     /// El marco pedido (origen arriba a la izquierda del contenido) → el rect de AppKit dentro
     /// de `container` (origen abajo a la izquierda).
     unsafe fn view_rect(container: Id, x: i64, y: i64, w: i64, h: i64) -> CGRect {
@@ -8042,6 +8058,7 @@ mod mac {
                     (webview, delegate)
                 };
                 set_id(content, sel(b"addSubview:\0"), view);
+                live_views().lock().unwrap().insert(view as usize);
                 Ok(ViewHandles { view: view as usize, webview: webview as usize, delegate: delegate as usize })
             }
         })
@@ -8050,6 +8067,9 @@ mod mac {
     /// Las órdenes de una vista, en el hilo principal.
     pub(super) fn view_command(h: ViewHandles, cmd: super::ViewCmd) {
         on_main(move || {
+            if !live_views().lock().unwrap().contains(&h.view) {
+                return; // ya se quitó (o se está quitando)
+            }
             // SAFETY: hilo principal; la vista es nuestra (+1) hasta `remove_view_async`.
             unsafe {
                 let view = h.view as Id;
@@ -8072,7 +8092,15 @@ mod mac {
                             let place: unsafe extern "C" fn(Id, Sel, Id, i64, Id) = std::mem::transmute(msg_send());
                             let base = get(get(container, sel(b"subviews\0")), sel(b"firstObject\0"));
                             let lower = matches!(cmd, super::ViewCmd::Lower) && !base.is_null() && base != view;
+                            // Recolocar es quitar y volver a poner: quien tenía el teclado dentro
+                            // de la vista lo pierde. Se le devuelve.
+                            let window = get(view, sel(b"window\0"));
+                            let first = if window.is_null() { std::ptr::null_mut() } else { get(window, sel(b"firstResponder\0")) };
                             place(container, sel(b"addSubview:positioned:relativeTo:\0"), view, 1, if lower { base } else { std::ptr::null_mut() });
+                            if !first.is_null() && first != window {
+                                let make_first: MsgBoolId = std::mem::transmute(msg_send());
+                                let _ = make_first(window, sel(b"makeFirstResponder:\0"), first);
+                            }
                         }
                     }
                     super::ViewCmd::Visible(on) => set_bool(view, sel(b"setHidden:\0"), !on as u8),
@@ -8081,6 +8109,8 @@ mod mac {
                         if !window.is_null() {
                             let first: MsgBoolId = std::mem::transmute(msg_send());
                             let target = if h.webview != 0 { h.webview as Id } else { view };
+                            let app = get(cls(b"NSApplication\0"), sel(b"sharedApplication\0"));
+                            set_bool(app, sel(b"activateIgnoringOtherApps:\0"), 1);
                             set_id(window, sel(b"makeKeyAndOrderFront:\0"), std::ptr::null_mut());
                             let _ = first(window, sel(b"makeFirstResponder:\0"), target);
                         }
@@ -8093,6 +8123,9 @@ mod mac {
     /// El marco actual de una vista, en las coordenadas de `std/ui` (origen arriba a la izquierda).
     pub(super) fn view_frame(h: ViewHandles) -> Result<(i64, i64, i64, i64), String> {
         on_main_sync(move || {
+            if !live_views().lock().unwrap().contains(&h.view) {
+                return Err("ui: not an open view".to_string());
+            }
             // SAFETY: hilo principal; la vista es nuestra (+1).
             unsafe {
                 let get: MsgId = std::mem::transmute(msg_send());
@@ -8108,6 +8141,7 @@ mod mac {
 
     /// Quita la vista de su ventana y suelta lo nuestro.
     pub(super) fn remove_view_async(h: ViewHandles) {
+        live_views().lock().unwrap().remove(&h.view);
         on_main(move || {
             // SAFETY: hilo principal; las tres referencias son nuestras (+1) y se sueltan una vez
             // (la fila de la vista ya salió del mapa).
@@ -10086,9 +10120,14 @@ mod gtk {
                 return;
             };
             let target = match super::windows().lock().unwrap().get(&ctx.window) {
-                Some(super::WinState { win: super::Win::Gtk { webview, alive, .. }, .. }) => Some((*webview, alive.clone())),
+                Some(super::WinState { win: super::Win::Gtk { window, webview, alive }, .. }) => Some((*window, *webview, alive.clone())),
                 _ => None,
             };
+            // La página que tiene el teclado: la de una vista de esta ventana, o la de la ventana.
+            let target = target.map(|(window, webview, alive)| {
+                let page = if alive.load(Ordering::SeqCst) { focused_view_page(window) } else { None };
+                (page.unwrap_or(webview), alive)
+            });
             if let Some((webview, alive)) = target
                 && alive.load(Ordering::SeqCst)
                 && let Some(exec) = item_api().execute_editing_command
@@ -10760,6 +10799,9 @@ mod gtk {
     pub(super) struct ViewHandles {
         pub widget: usize,
         pub parent_alive: Arc<AtomicBool>,
+        /// La apaga `remove_view_async` ANTES de encolar la destrucción: una orden encolada
+        /// después (otra fibra) no toca el widget destruido.
+        pub alive: Arc<AtomicBool>,
     }
 
     struct ViewApi {
@@ -10777,6 +10819,8 @@ mod gtk {
         get_parent: Option<unsafe extern "C" fn(Widget) -> Widget>,
         set_no_show_all: Option<unsafe extern "C" fn(Widget, i32)>,
         grab_focus: Option<unsafe extern "C" fn(Widget)>,
+        window_get_focus: Option<unsafe extern "C" fn(Widget) -> Widget>,
+        get_toplevel: Option<unsafe extern "C" fn(Widget) -> Widget>,
         show: Option<unsafe extern "C" fn(Widget)>,
         hide: Option<unsafe extern "C" fn(Widget)>,
     }
@@ -10810,6 +10854,8 @@ mod gtk {
                     get_parent: opt(c"gtk_widget_get_parent").map(|p| std::mem::transmute::<*mut c_void, unsafe extern "C" fn(Widget) -> Widget>(p)),
                     set_no_show_all: opt(c"gtk_widget_set_no_show_all").map(|p| std::mem::transmute::<*mut c_void, unsafe extern "C" fn(Widget, i32)>(p)),
                     grab_focus: opt(c"gtk_widget_grab_focus").map(|p| std::mem::transmute::<*mut c_void, unsafe extern "C" fn(Widget)>(p)),
+                    window_get_focus: opt(c"gtk_window_get_focus").map(|p| std::mem::transmute::<*mut c_void, unsafe extern "C" fn(Widget) -> Widget>(p)),
+                    get_toplevel: opt(c"gtk_widget_get_toplevel").map(|p| std::mem::transmute::<*mut c_void, unsafe extern "C" fn(Widget) -> Widget>(p)),
                     show: opt(c"gtk_widget_show").map(|p| std::mem::transmute::<*mut c_void, unsafe extern "C" fn(Widget)>(p)),
                     hide: opt(c"gtk_widget_hide").map(|p| std::mem::transmute::<*mut c_void, unsafe extern "C" fn(Widget)>(p)),
                 }
@@ -10858,6 +10904,22 @@ mod gtk {
     /// `destroy` de una vista: su marco deja de existir con ella.
     extern "C" fn on_view_destroy(widget: Widget, _data: *mut c_void) {
         layouts().lock().unwrap().remove(&(widget as usize));
+        view_pages().lock().unwrap().remove(&(widget as usize));
+    }
+
+    /// Las vistas que llevan página: su widget ES su webview. Para saber si lo que tiene el
+    /// teclado en una ventana es la página de una de sus vistas.
+    fn view_pages() -> &'static std::sync::Mutex<std::collections::HashSet<usize>> {
+        static SET: std::sync::OnceLock<std::sync::Mutex<std::collections::HashSet<usize>>> = std::sync::OnceLock::new();
+        SET.get_or_init(Default::default)
+    }
+
+    /// El webview de la vista de `window` que tiene el teclado, si lo tiene una.
+    fn focused_view_page(window: usize) -> Option<usize> {
+        let get_focus = view_api().window_get_focus?;
+        // SAFETY: (del llamador) ventana viva en el hilo gtk.
+        let focused = unsafe { get_focus(window as Widget) } as usize;
+        (focused != 0 && view_pages().lock().unwrap().contains(&focused)).then_some(focused)
     }
 
     /// El tamaño repartido a un overlay, o `(0, 0)` si todavía no tiene (1×1 antes de mapearse).
@@ -10926,7 +10988,10 @@ mod gtk {
                 (api.signal_connect)(widget, c"destroy".as_ptr(), on_view_destroy, std::ptr::null_mut(), drop_nothing, 0);
                 overlay_add(overlay as Widget, widget);
                 (api.show_all)(widget);
-                Ok(ViewHandles { widget: widget as usize, parent_alive })
+                if has_page {
+                    view_pages().lock().unwrap().insert(widget as usize);
+                }
+                Ok(ViewHandles { widget: widget as usize, parent_alive, alive: Arc::new(AtomicBool::new(true)) })
             }
         })
     }
@@ -10934,7 +10999,7 @@ mod gtk {
     /// Las órdenes de una vista, en el hilo gtk.
     pub(super) fn view_command(h: ViewHandles, cmd: super::ViewCmd) {
         on_main(move || {
-            if !h.parent_alive.load(Ordering::SeqCst) {
+            if !h.parent_alive.load(Ordering::SeqCst) || !h.alive.load(Ordering::SeqCst) {
                 return;
             }
             let va = view_api();
@@ -10971,6 +11036,15 @@ mod gtk {
                         }
                     }
                     super::ViewCmd::Focus => {
+                        // Como `focus` de una ventana: primero al frente, luego el teclado.
+                        if let (Some(toplevel), Ok(api)) = (va.get_toplevel, api().as_ref())
+                            && let Some(present) = api.window_present
+                        {
+                            let window = toplevel(widget);
+                            if !window.is_null() {
+                                present(window);
+                            }
+                        }
                         if let Some(f) = va.grab_focus {
                             f(widget);
                         }
@@ -10983,7 +11057,7 @@ mod gtk {
     /// El marco actual de una vista (con sus anclajes aplicados al tamaño de ahora).
     pub(super) fn view_frame(h: ViewHandles) -> Result<(i64, i64, i64, i64), String> {
         on_main_sync(move || {
-            if !h.parent_alive.load(Ordering::SeqCst) {
+            if !h.parent_alive.load(Ordering::SeqCst) || !h.alive.load(Ordering::SeqCst) {
                 return Err("ui: not an open view".to_string());
             }
             let va = view_api();
@@ -11005,8 +11079,10 @@ mod gtk {
 
     /// Quita la vista de su ventana.
     pub(super) fn remove_view_async(h: ViewHandles) {
+        h.alive.store(false, Ordering::SeqCst);
         on_main(move || {
             layouts().lock().unwrap().remove(&h.widget);
+            view_pages().lock().unwrap().remove(&h.widget);
             if !h.parent_alive.load(Ordering::SeqCst) {
                 return; // la ventana ya se destruyó, y la vista con ella
             }
@@ -15224,6 +15300,11 @@ mod win {
                     Ok((controller, webview)) => {
                         if background.is_some() {
                             apply_webview_background(&controller, background);
+                        }
+                        // Una ventana sin página no enseña su WebView2 (se ve el fondo de la
+                        // ventana, como en macOS y GTK).
+                        if url.is_empty() {
+                            let _ = controller.SetIsVisible(false);
                         }
                         watch_focus(&controller, hwnd);
                         let ctx_ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut WinCtx;

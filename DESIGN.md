@@ -23641,3 +23641,28 @@ entrada del `unsafe` de las vistas.
 - Una sola enumeración de órdenes de vista (`ViewCmd`) para los tres backends.
 - Sin cambiar, documentado: en Windows el fondo por defecto de una vista es el color de ventana
   del sistema, que no sigue al modo oscuro.
+
+**Tercera tanda.**
+- Memoria: una orden sobre una vista, encolada desde otra fibra justo después de cerrarla, se
+  ejecutaba en el hilo de UI tras la destrucción y tocaba un widget (GTK) o una caja (macOS)
+  ya liberados. Cada vista tiene ahora su propia señal de vida, que se apaga ANTES de encolar
+  la destrucción (en Windows ya la tenía).
+- Los valores de texto de las opciones (`anchor`, `background`, `corners`, `bridge`, y los de
+  una ventana) viajan escapados: un `;` dentro de uno ya no cuela otra opción, da error.
+- Linux: los roles de edición del menú (copiar, pegar…) van a la página de la vista que tiene
+  el teclado, como en Windows; `focus(vista)` trae su ventana al frente, como en macOS.
+- macOS: subir o bajar una vista devuelve el teclado a quien lo tenía; `focus(vista)` activa
+  la app, como `focus(ventana)`.
+- `popup_menu` con el handle de una vista (el que llega en los eventos de su página) sale en
+  su ventana, con el punto pasado de las coordenadas de la vista a las de la ventana.
+- Windows: el WebView2 de una ventana sin página no se enseña.
+
+**Deuda que queda anotada.**
+- El host guarda un handle por vista y no lo suelta al cerrar la ventana, solo al cerrar la
+  vista: un entero por vista. Soltarlo pide que el cierre de la ventana recorra sus vistas en
+  el registro del host (VM y runtime emitido).
+- `Win::View` lleva un campo por backend y cada consumidor repite el mismo bloque tres veces;
+  `parse_view_options` repite validaciones de `apply_extra`; el cálculo de la máscara de
+  esquinas está dos veces en macOS.
+- Una ventana sin página crea igualmente su webview, que no se enseña.
+- En Windows el fondo por defecto de una vista no sigue al modo oscuro.

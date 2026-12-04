@@ -261,17 +261,17 @@ pub fn cascade(o: WindowOptions) -> WindowOptions {
 // opción más no cambia la aridad del primitivo en los tres motores.
 fn extra_text(o: WindowOptions) -> string {
     "place="
-        + o.place
+        + escape_option(o.place)
         + ";x="
         + to_string(o.x)
         + ";y="
         + to_string(o.y)
         + ";titlebar="
-        + o.titlebar
+        + escape_option(o.titlebar)
         + ";menu_bar="
-        + o.menu_bar
+        + escape_option(o.menu_bar)
         + ";bridge="
-        + o.bridge
+        + escape_option(o.bridge)
         + ";page_events="
         + if (o.page_events) { "1" } else { "0" }
         + ";transparent="
@@ -279,7 +279,7 @@ fn extra_text(o: WindowOptions) -> string {
         + ";corner_radius="
         + to_string(o.corner_radius)
         + ";corners="
-        + o.corners
+        + escape_option(o.corners)
         + ";user_script="
         + escape_option(o.user_script)
 }
@@ -360,15 +360,15 @@ pub fn add_view(window: int, o: ViewOptions) -> Result<int, string> {
         + ";height="
         + to_string(o.height)
         + ";anchor="
-        + o.anchor
+        + escape_option(o.anchor)
         + ";background="
-        + o.background
+        + escape_option(o.background)
         + ";corner_radius="
         + to_string(o.corner_radius)
         + ";corners="
-        + o.corners
+        + escape_option(o.corners)
         + ";bridge="
-        + o.bridge
+        + escape_option(o.bridge)
         + ";page_events="
         + if (o.page_events) { "1" } else { "0" }
         + ";url="

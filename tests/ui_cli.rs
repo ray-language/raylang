@@ -2253,6 +2253,8 @@ fn main() {
     var bad = ui.view_options(0, 0, 10, 10);
     bad.anchor = "middle";
     show("anchor", ui.add_view(w, bad).map(fn(h: int) -> int { 0 }));
+    bad.anchor = "left;x=5";
+    show("inject", ui.add_view(w, bad).map(fn(h: int) -> int { 0 }));
     let _ = close(c);
     print(ui.is_view(c));
     let _ = close(w);
@@ -2262,7 +2264,7 @@ fn main() {
 "##,
     )
     .unwrap();
-    const WANT: &str = "1 2 3 4\nfalse true 1 0\nload 3 start\nnavigation 3 https://example.org/a;b\nload 3 finish\neval page ok\neval side ui: this view has no page\ntitle ui: 'set_title' works on a window, not on a view\nframe ok\nResult.Ok((20, 20, 120, 60))\nlower ok\nraise ok\nhide ok\nnested ui: a view cannot hold other views (add it to the window)\nno anchor ok\nanchor ui: unsupported anchor 'middle' (a list of left, top, right, bottom)\nfalse\nclosed 4 \nclosed 2 \nclosed 3 \nclosed 6 \nclosed 1 \nafter ui: not an open window\n";
+    const WANT: &str = "1 2 3 4\nfalse true 1 0\nload 3 start\nnavigation 3 https://example.org/a;b\nload 3 finish\neval page ok\neval side ui: this view has no page\ntitle ui: 'set_title' works on a window, not on a view\nframe ok\nResult.Ok((20, 20, 120, 60))\nlower ok\nraise ok\nhide ok\nnested ui: a view cannot hold other views (add it to the window)\nno anchor ok\nanchor ui: unsupported anchor 'middle' (a list of left, top, right, bottom)\ninject ui: unsupported anchor 'left;x=5' (a list of left, top, right, bottom)\nfalse\nclosed 4 \nclosed 2 \nclosed 3 \nclosed 6 \nclosed 1 \nafter ui: not an open window\n";
     for engine in [&["run", "prog.ray"][..], &["run", "--interp", "prog.ray"][..]] {
         let out = Command::new(env!("CARGO_BIN_EXE_ray")).args(engine).current_dir(&base).env("RAY_UI_BACKEND", "headless").env("RAY_UI_TRACE", "1").output().unwrap();
         let err = String::from_utf8_lossy(&out.stderr);

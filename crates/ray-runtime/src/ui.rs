@@ -581,6 +581,17 @@ fn bridge_off() -> &'static Mutex<std::collections::HashSet<i64>> {
     SET.get_or_init(Default::default)
 }
 
+/// ray-surf #528: `page_events` y `user_script` de las ventanas que los pidieron, por id.
+fn page_setups() -> &'static Mutex<HashMap<i64, (bool, String)>> {
+    static MAP: OnceLock<Mutex<HashMap<i64, (bool, String)>>> = OnceLock::new();
+    MAP.get_or_init(Default::default)
+}
+
+#[cfg_attr(not(windows), allow(dead_code))]
+fn page_setup(id: i64) -> (bool, String) {
+    page_setups().lock().unwrap().get(&id).cloned().unwrap_or_default()
+}
+
 fn bridge_is_off(id: i64) -> bool {
     bridge_off().lock().unwrap().contains(&id)
 }
@@ -595,6 +606,7 @@ fn push_page_message(id: i64, body: &str) {
 
 fn mark_closed(id: i64) {
     bridge_off().lock().unwrap().remove(&id);
+    page_setups().lock().unwrap().remove(&id);
     let mut map = windows().lock().unwrap();
     if let Some(w) = map.get_mut(&id)
         && !w.closed
@@ -1517,6 +1529,11 @@ pub struct WindowOptions {
     /// ray-surf #529: `"off"` = la página de esta ventana no habla con el programa (ni
     /// `window.ray` ni mensajes): para ventanas que muestran web ajena. `""` = como siempre.
     pub bridge: String,
+    /// ray-surf #528: la ventana emite `load` / `navigation` / `title` cuando su página navega.
+    pub page_events: bool,
+    /// ray-surf #528: JavaScript que corre al INICIO de cada documento que la ventana cargue
+    /// (marco principal), antes que los scripts de la página.
+    pub user_script: String,
 }
 
 impl WindowOptions {
@@ -1551,6 +1568,8 @@ impl WindowOptions {
             titlebar: String::new(),
             menu_bar: String::new(),
             bridge: String::new(),
+            page_events: false,
+            user_script: String::new(),
         }
     }
 }
@@ -1583,6 +1602,9 @@ pub fn apply_extra(opts: &mut WindowOptions, text: &str) -> Result<(), String> {
             "titlebar" => opts.titlebar = v.to_string(),
             "menu_bar" => opts.menu_bar = v.to_string(),
             "bridge" => opts.bridge = v.to_string(),
+            "page_events" => opts.page_events = v == "1",
+            // Viaja con `%`, `;` y los saltos de línea escapados (`%25`, `%3B`, `%0A`, `%0D`).
+            "user_script" => opts.user_script = v.replace("%3B", ";").replace("%0A", "\n").replace("%0D", "\r").replace("%25", "%"),
             _ => return Err(format!("ui: unknown window option '{k}'")),
         }
     }
@@ -2383,6 +2405,9 @@ pub fn open_window_with(id: i64, title: &str, url: &str, opts: &WindowOptions) -
 }
 
 fn open_placed(id: i64, title: &str, url: &str, opts: &WindowOptions) -> Result<(), String> {
+    if opts.page_events || !opts.user_script.is_empty() {
+        page_setups().lock().unwrap().insert(id, (opts.page_events, opts.user_script.clone()));
+    }
     // ray-surf #529: antes de abrir, para que el backend ya no inyecte el shim.
     if opts.bridge == "off" {
         bridge_off().lock().unwrap().insert(id);
@@ -2415,6 +2440,16 @@ fn open_placed(id: i64, title: &str, url: &str, opts: &WindowOptions) -> Result<
         // NO emite `focused`: abrir no produce eventos en headless (las pruebas del aparcado
         // cuentan con una cola en silencio tras `open`); `focus(h)` sí lo emite.
         headless_key_window().store(id, std::sync::atomic::Ordering::SeqCst);
+        // ray-surf #528: con `page_events`, la carga de apertura como la contaría un backend
+        // real (sin título: no hay página). La ventana lo pidió, así que abrir sí deja eventos.
+        if ui_trace() && !opts.user_script.is_empty() {
+            eprintln!("[ui] user script {id} {} bytes", opts.user_script.len());
+        }
+        if opts.page_events {
+            push_event("load", id, "start");
+            push_event("navigation", id, url);
+            push_event("load", id, "finish");
+        }
         // M152: el inyector de MENSAJES para pruebas (precedente RAY_UI_PICK): con la
         // variable seteada y no vacía, cada ventana headless "recibe" ese window.ray.send
         // al abrir — la batería de 3 motores asevera el kind "message" byte-idéntico.
@@ -5925,6 +5960,94 @@ mod mac {
                     if c.is_null() { String::new() } else { std::ffi::CStr::from_ptr(c).to_string_lossy().into_owned() }
                 }
             }
+            // ray-surf #528: WKNavigationDelegate — la carga de la página, como eventos de la
+            // ventana. Solo se instala con `page_events`. El id sale del puntero del webview,
+            // como en `script_message`; push_event va con el lock ya suelto.
+            fn page_event(webview: Id, kind: &str, tag: &str) {
+                let found = {
+                    let map = super::windows().lock().unwrap();
+                    map.iter().find_map(|(id, w)| match &w.win {
+                        Win::Mac { webview: wv, .. } if *wv == webview as usize && !w.closed => Some(*id),
+                        _ => None,
+                    })
+                };
+                if let Some(id) = found {
+                    super::push_event(kind, id, tag);
+                }
+            }
+            /// El texto de un NSString (o "" si es nil), copiado.
+            fn text_of(s: Id) -> String {
+                if s.is_null() {
+                    return String::new();
+                }
+                // SAFETY: `s` es un NSString vivo durante la llamada; el C string se copia.
+                unsafe {
+                    let utf8: MsgCStr = std::mem::transmute(msg_send());
+                    let c = utf8(s, sel(b"UTF8String\0"));
+                    if c.is_null() { String::new() } else { std::ffi::CStr::from_ptr(c).to_string_lossy().into_owned() }
+                }
+            }
+            extern "C" fn nav_started(_this: Id, _sel: Sel, webview: Id, _navigation: Id) {
+                page_event(webview, "load", "start");
+            }
+            extern "C" fn nav_committed(_this: Id, _sel: Sel, webview: Id, _navigation: Id) {
+                // SAFETY: mensajes estándar de WKWebView/NSURL en el hilo principal.
+                let url = unsafe {
+                    let get: MsgId = std::mem::transmute(msg_send());
+                    let u = get(webview, sel(b"URL\0"));
+                    if u.is_null() { String::new() } else { text_of(get(u, sel(b"absoluteString\0"))) }
+                };
+                last_urls().lock().unwrap().insert(webview as usize, url.clone());
+                page_event(webview, "navigation", &url);
+            }
+            extern "C" fn nav_finished(_this: Id, _sel: Sel, webview: Id, _navigation: Id) {
+                page_event(webview, "load", "finish");
+            }
+            // KVO de `title` y `URL` del webview. El título no se puede leer en `didFinish`
+            // (WebKit lo publica después: llegaba vacío), y un cambio de URL sin carga
+            // (`history.pushState`, un `#ancla`) no pasa por el delegado de navegación.
+            extern "C" fn observe_value(_this: Id, _sel: Sel, key_path: Id, object: Id, _change: Id, _context: *mut c_void) {
+                let key = text_of(key_path);
+                // SAFETY: mensajes estándar de WKWebView/NSURL en el hilo principal.
+                unsafe {
+                    let get: MsgId = std::mem::transmute(msg_send());
+                    if key == "title" {
+                        let title = text_of(get(object, sel(b"title\0")));
+                        // El título vacío de entre dos documentos no es un título.
+                        if !title.is_empty() {
+                            page_event(object, "title", &title);
+                        }
+                    } else if key == "URL" {
+                        // Durante una carga la URL ya la cuenta `didCommit`; aquí solo el
+                        // cambio que la página hace por su cuenta.
+                        let loading: MsgBool = std::mem::transmute(msg_send());
+                        if loading(object, sel(b"isLoading\0")) == 0 {
+                            let u = get(object, sel(b"URL\0"));
+                            if !u.is_null() {
+                                // Tras una carga fallida la URL vuelve a la que ya se contó:
+                                // no es una navegación.
+                                let url = text_of(get(u, sel(b"absoluteString\0")));
+                                let changed = last_urls().lock().unwrap().insert(object as usize, url.clone()).as_deref() != Some(url.as_str());
+                                if changed {
+                                    page_event(object, "navigation", &url);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            extern "C" fn nav_failed(_this: Id, _sel: Sel, webview: Id, _navigation: Id, error: Id) {
+                // NSURLErrorCancelled (-999): la canceló una navegación más nueva, que cuenta
+                // su propio `start`; no es un fallo de la página.
+                // SAFETY: `code` es un mensaje estándar de NSError.
+                let code = unsafe {
+                    let get: MsgI64 = std::mem::transmute(msg_send());
+                    if error.is_null() { 0 } else { get(error, sel(b"code\0")) }
+                };
+                if code != -999 {
+                    page_event(webview, "load", "fail");
+                }
+            }
             extern "C" fn window_will_close(_this: Id, _sel: Sel, notification: Id) {
                 // SAFETY: el run loop entrega una NSNotification válida; `object` es la ventana.
                 let win = unsafe {
@@ -5938,7 +6061,16 @@ mod mac {
                     Win::Mac { window, .. } if *window == win as usize => Some(*id),
                     _ => None,
                 });
+                let webview = found.and_then(|id| match map.get(&id).map(|w| &w.win) {
+                    Some(Win::Mac { webview, .. }) => Some(*webview),
+                    _ => None,
+                });
                 drop(map);
+                // ray-surf #528: el webview muere con la ventana; sus observadores, antes.
+                if let Some(webview) = webview {
+                    // SAFETY: la ventana aún no se ha liberado (`windowWillClose:`); hilo principal.
+                    unsafe { stop_observing(webview) };
+                }
                 if let Some(id) = found {
                     super::mark_closed(id);
                 }
@@ -6219,6 +6351,18 @@ mod mac {
                     sel(b"userContentController:didReceiveScriptMessage:\0"),
                     script_message as extern "C" fn(Id, Sel, Id, Id) as *const c_void,
                     c"v@:@@".as_ptr(),
+                );
+                // ray-surf #528: WKNavigationDelegate.
+                class_addMethod(cls_new, sel(b"webView:didStartProvisionalNavigation:\0"), nav_started as extern "C" fn(Id, Sel, Id, Id) as *const c_void, c"v@:@@".as_ptr());
+                class_addMethod(cls_new, sel(b"webView:didCommitNavigation:\0"), nav_committed as extern "C" fn(Id, Sel, Id, Id) as *const c_void, c"v@:@@".as_ptr());
+                class_addMethod(cls_new, sel(b"webView:didFinishNavigation:\0"), nav_finished as extern "C" fn(Id, Sel, Id, Id) as *const c_void, c"v@:@@".as_ptr());
+                class_addMethod(cls_new, sel(b"webView:didFailNavigation:withError:\0"), nav_failed as extern "C" fn(Id, Sel, Id, Id, Id) as *const c_void, c"v@:@@@".as_ptr());
+                class_addMethod(cls_new, sel(b"webView:didFailProvisionalNavigation:withError:\0"), nav_failed as extern "C" fn(Id, Sel, Id, Id, Id) as *const c_void, c"v@:@@@".as_ptr());
+                class_addMethod(
+                    cls_new,
+                    sel(b"observeValueForKeyPath:ofObject:change:context:\0"),
+                    observe_value as extern "C" fn(Id, Sel, Id, Id, Id, *mut c_void) as *const c_void,
+                    c"v@:@@@^v".as_ptr(),
                 );
                 objc_registerClassPair(cls_new);
                 cls_new as usize
@@ -7289,6 +7433,19 @@ mod mac {
                     set_id(ucc, sel(b"addUserScript:\0"), script);
                 }
                 plain(script, sel(b"release\0")); // el controller lo retiene
+                // ray-surf #528: el script del programa, tras el shim (ya tiene `window.ray`) y
+                // antes que los de la página; en cada documento del marco principal.
+                if !opts.user_script.is_empty() {
+                    let user = init_script(
+                        alloc(cls(b"WKUserScript\0"), sel(b"alloc\0")),
+                        sel(b"initWithSource:injectionTime:forMainFrameOnly:\0"),
+                        nsstring(&opts.user_script),
+                        0,
+                        1,
+                    );
+                    set_id(ucc, sel(b"addUserScript:\0"), user);
+                    plain(user, sel(b"release\0"));
+                }
                 // M226: el esquema `ray://` — el handler es un singleton (sin estado por
                 // ventana: los montajes son del proceso) y se registra SIEMPRE, porque la
                 // configuration no admite cambios tras crear el webview y un programa puede
@@ -7339,6 +7496,15 @@ mod mac {
                     return Err(format!("ui: invalid url: {url}"));
                 }
                 let request = id_id(cls(b"NSURLRequest\0"), sel(b"requestWithURL:\0"), ns_url);
+                // ray-surf #528: referencia débil del webview; el delegate vive lo que la ventana.
+                if opts.page_events {
+                    set_id(webview, sel(b"setNavigationDelegate:\0"), delegate);
+                    let observe: unsafe extern "C" fn(Id, Sel, Id, Id, u64, *mut c_void) = std::mem::transmute(msg_send());
+                    for key in ["title", "URL"] {
+                        observe(webview, sel(b"addObserver:forKeyPath:options:context:\0"), delegate, nsstring(key), 0, std::ptr::null_mut());
+                    }
+                    observed_webviews().lock().unwrap().insert(webview as usize, delegate as usize);
+                }
                 let _navigation = id_id(webview, sel(b"loadRequest:\0"), request);
 
                 // El delegate NO es retenido por la ventana (referencia débil de AppKit): se
@@ -7582,6 +7748,34 @@ mod mac {
         fn CGDisplayBounds(display: u32) -> CGRect;
     }
 
+    /// ray-surf #528: los webviews con KVO de `title`/`URL` y su observador (el delegate). Un
+    /// observador que sobrevive al webview es una excepción de AppKit, y quitarlo dos veces
+    /// también: este mapa dice si queda por quitar.
+    fn observed_webviews() -> &'static std::sync::Mutex<std::collections::HashMap<usize, usize>> {
+        static MAP: std::sync::OnceLock<std::sync::Mutex<std::collections::HashMap<usize, usize>>> = std::sync::OnceLock::new();
+        MAP.get_or_init(Default::default)
+    }
+
+    /// ray-surf #528: la última URL contada en un `navigation`, por webview.
+    fn last_urls() -> &'static std::sync::Mutex<std::collections::HashMap<usize, String>> {
+        static MAP: std::sync::OnceLock<std::sync::Mutex<std::collections::HashMap<usize, String>>> = std::sync::OnceLock::new();
+        MAP.get_or_init(Default::default)
+    }
+
+    /// Quita los observadores de un webview, si los tiene. En el hilo principal, con el webview
+    /// vivo: los dos caminos de cierre (el del programa y el del usuario) pasan por aquí.
+    unsafe fn stop_observing(webview: usize) {
+        last_urls().lock().unwrap().remove(&webview);
+        let Some(delegate) = observed_webviews().lock().unwrap().remove(&webview) else { return };
+        // SAFETY: (del llamador) webview y delegate vivos; mensajes estándar de KVO.
+        unsafe {
+            let remove: MsgIdIdId = std::mem::transmute(msg_send());
+            for key in ["title", "URL"] {
+                remove(webview as Id, sel(b"removeObserver:forKeyPath:\0"), delegate as Id, nsstring(key));
+            }
+        }
+    }
+
     /// ray-surf #530: la ventana que pasó a clave antes de tener id (ver `window_did_become_key`).
     static PENDING_KEY: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
@@ -7784,6 +7978,9 @@ mod mac {
             // El delegate se desengancha ANTES del close: el registro ya no tiene la entrada y
             // el evento `closed` ya se emitió — el callback no debe correr sobre un mapa vacío.
             set_id(window as Id, sel(b"setDelegate:\0"), std::ptr::null_mut());
+            // ray-surf #528: y el de navegación, para que una carga en curso no llame a nadie.
+            set_id(webview as Id, sel(b"setNavigationDelegate:\0"), std::ptr::null_mut());
+            stop_observing(webview);
             // M152: el user content controller retiene FUERTE al delegate (asimetría con el
             // delegate de ventana, que es weak) — desregistrar el handler ANTES de los
             // release o el delegate sobrevive con la ventana muerta. El controller se pide
@@ -7875,6 +8072,9 @@ mod gtk {
         alpha: f64,
     }
     type FnLoadUri = unsafe extern "C" fn(Widget, *const std::ffi::c_char);
+    // ray-surf #528: lecturas del webview (el texto es del webview: se copia).
+    type FnWebViewText = unsafe extern "C" fn(Widget) -> *const std::ffi::c_char;
+    type FnWebViewFlag = unsafe extern "C" fn(Widget) -> i32;
     // M152 — user content manager + lectura del payload (JSC). user_script_new:
     // (source, injected_frames, injection_time, allow_list, block_list).
     type FnUcmNew = unsafe extern "C" fn() -> Widget;
@@ -8027,6 +8227,10 @@ mod gtk {
         ucm_register: Option<FnUcmRegister>,
         user_script_new: Option<FnUserScriptNew>,
         ucm_add_script: Option<FnUcmAddScript>,
+        /// ray-surf #528: `webkit_web_view_get_uri` / `get_title` / `is_loading`.
+        webview_get_uri: Option<FnWebViewText>,
+        webview_get_title: Option<FnWebViewText>,
+        webview_is_loading: Option<FnWebViewFlag>,
         js_result_get_value: Option<FnJsResultGetValue>,
         jsc_is_string: Option<FnJscIsString>,
         jsc_to_string: Option<FnJscToString>,
@@ -8194,6 +8398,18 @@ mod gtk {
                 ucm_add_script: {
                     let p = dlsym(webkit, c"webkit_user_content_manager_add_script".as_ptr());
                     (!p.is_null()).then(|| std::mem::transmute::<*mut c_void, FnUcmAddScript>(p))
+                },
+                webview_get_uri: {
+                    let p = dlsym(webkit, c"webkit_web_view_get_uri".as_ptr());
+                    (!p.is_null()).then(|| std::mem::transmute::<*mut c_void, FnWebViewText>(p))
+                },
+                webview_get_title: {
+                    let p = dlsym(webkit, c"webkit_web_view_get_title".as_ptr());
+                    (!p.is_null()).then(|| std::mem::transmute::<*mut c_void, FnWebViewText>(p))
+                },
+                webview_is_loading: {
+                    let p = dlsym(webkit, c"webkit_web_view_is_loading".as_ptr());
+                    (!p.is_null()).then(|| std::mem::transmute::<*mut c_void, FnWebViewFlag>(p))
                 },
                 // M152: los jsc_* viven en libjavascriptcoregtk — normalmente resolubles por
                 // la clausura del handle webkit (como g_idle_add por gtk); si no, dlopen
@@ -9402,6 +9618,102 @@ mod gtk {
         drop(unsafe { Box::from_raw(data as *mut DestroyCtx) });
     }
 
+    /// ray-surf #528: lo que comparten las señales de página de una ventana. Solo se toca en
+    /// el hilo gtk; los Mutex están por `Sync`, no por contención.
+    #[derive(Default)]
+    struct PageState {
+        failed: AtomicBool,
+        last_url: std::sync::Mutex<String>,
+    }
+
+    struct PageCtx {
+        id: i64,
+        state: Arc<PageState>,
+    }
+
+    extern "C" fn drop_page_ctx(data: *mut c_void, _closure: *mut c_void) {
+        // SAFETY: reclamamos el Box exactamente una vez (GTK invoca el notify al destruir).
+        drop(unsafe { Box::from_raw(data as *mut PageCtx) });
+    }
+
+    /// El texto de una lectura del webview, copiado ("" si no hay símbolo o es NULL).
+    fn webview_text(webview: Widget, get: Option<FnWebViewText>) -> String {
+        let Some(get) = get else { return String::new() };
+        // SAFETY: webview vivo (estamos en su señal); el C string es suyo y se copia.
+        unsafe {
+            let c = get(webview);
+            if c.is_null() { String::new() } else { std::ffi::CStr::from_ptr(c).to_string_lossy().into_owned() }
+        }
+    }
+
+    /// `load-changed`: WEBKIT_LOAD_STARTED = 0, REDIRECTED = 1, COMMITTED = 2, FINISHED = 3.
+    extern "C" fn on_load_changed(webview: Widget, event: i32, data: *mut c_void) {
+        // SAFETY: `data` es el PageCtx de open_window; vive hasta el GClosureNotify.
+        let ctx = unsafe { &*(data as *const PageCtx) };
+        match event {
+            0 => {
+                ctx.state.failed.store(false, Ordering::SeqCst);
+                super::push_event("load", ctx.id, "start");
+            }
+            2 => {
+                let url = webview_text(webview, api().as_ref().ok().and_then(|a| a.webview_get_uri));
+                *ctx.state.last_url.lock().unwrap() = url.clone();
+                super::push_event("navigation", ctx.id, &url);
+            }
+            // WebKitGTK cierra con FINISHED también la carga que falló: esa ya dijo `fail`.
+            3 if !ctx.state.failed.load(Ordering::SeqCst) => super::push_event("load", ctx.id, "finish"),
+            _ => {}
+        }
+    }
+
+    /// `load-failed` (webview, evento, uri, GError*, data) → gboolean. Devuelve FALSE: la página
+    /// de error de WebKitGTK se sigue mostrando.
+    extern "C" fn on_load_failed(_webview: Widget, _event: i32, _uri: *const std::ffi::c_char, error: *mut c_void, data: *mut c_void) -> i32 {
+        // SAFETY: `data` es el PageCtx de open_window; `error` es un GError vivo (o NULL).
+        let ctx = unsafe { &*(data as *const PageCtx) };
+        #[repr(C)]
+        struct GError {
+            domain: u32,
+            code: i32,
+            message: *const std::ffi::c_char,
+        }
+        let code = if error.is_null() { 0 } else { unsafe { (*(error as *const GError)).code } };
+        ctx.state.failed.store(true, Ordering::SeqCst);
+        // WEBKIT_NETWORK_ERROR_CANCELLED (302): la canceló una navegación más nueva.
+        if code != 302 {
+            super::push_event("load", ctx.id, "fail");
+        }
+        0
+    }
+
+    extern "C" fn on_page_title(webview: Widget, _pspec: *mut c_void, data: *mut c_void) {
+        // SAFETY: `data` es el PageCtx de open_window; vive hasta el GClosureNotify.
+        let ctx = unsafe { &*(data as *const PageCtx) };
+        let title = webview_text(webview, api().as_ref().ok().and_then(|a| a.webview_get_title));
+        if !title.is_empty() {
+            super::push_event("title", ctx.id, &title);
+        }
+    }
+
+    /// `notify::uri` fuera de una carga: el cambio que la página hace por su cuenta
+    /// (`history.pushState`, un `#ancla`). Durante la carga lo cuenta COMMITTED.
+    extern "C" fn on_page_uri(webview: Widget, _pspec: *mut c_void, data: *mut c_void) {
+        // SAFETY: `data` es el PageCtx de open_window; vive hasta el GClosureNotify.
+        let ctx = unsafe { &*(data as *const PageCtx) };
+        let Ok(a) = api() else { return };
+        // SAFETY: webview vivo (estamos en su señal).
+        if a.webview_is_loading.is_some_and(|f| unsafe { f(webview) } != 0) {
+            return;
+        }
+        let url = webview_text(webview, a.webview_get_uri);
+        let mut last = ctx.state.last_url.lock().unwrap();
+        if !url.is_empty() && *last != url {
+            *last = url.clone();
+            drop(last);
+            super::push_event("navigation", ctx.id, &url);
+        }
+    }
+
     /// M152 — el ctx del puente IPC: el id viaja aquí (sin scan, a diferencia de mac) y
     /// `alive` se re-chequea como en toda closure del hilo gtk.
     struct MsgCtx {
@@ -9541,6 +9853,16 @@ mod gtk {
                     if !script.is_null() && opts.bridge != "off" {
                         add_script(ucm, script);
                     }
+                    // ray-surf #528: el script del programa, tras el shim y antes que los de
+                    // la página; un NUL dentro lo deja sin script (no es JavaScript válido).
+                    if !opts.user_script.is_empty()
+                        && let Ok(user) = std::ffi::CString::new(opts.user_script.as_str())
+                    {
+                        let script = script_new(user.as_ptr(), 1, 0, std::ptr::null(), std::ptr::null());
+                        if !script.is_null() {
+                            add_script(ucm, script);
+                        }
+                    }
                     let _ = register(ucm, c"ray".as_ptr());
                     let ctx = Box::into_raw(Box::new(MsgCtx { id, alive: alive2.clone() }));
                     (api.signal_connect3)(
@@ -9591,6 +9913,26 @@ mod gtk {
                     drop_focus_ctx,
                     0,
                 );
+                // ray-surf #528: la carga de la página, como eventos de la ventana. Un ctx por
+                // señal (cada una lo libera con su GClosureNotify); el estado que comparten
+                // (¿falló la carga?, la última URL contada) va en un Arc.
+                if opts.page_events {
+                    let state = Arc::new(PageState::default());
+                    let ctx = || Box::into_raw(Box::new(PageCtx { id, state: state.clone() })) as *mut c_void;
+                    // SAFETY: mismo símbolo `g_signal_connect_data`; el handler de `load-changed`
+                    // recibe (webview, WebKitLoadEvent, data) y el de `load-failed` cinco
+                    // argumentos con retorno gboolean: se castean al alias de la llamada, que solo
+                    // transporta el puntero.
+                    let changed = std::mem::transmute::<extern "C" fn(Widget, i32, *mut c_void), extern "C" fn(Widget, *mut c_void, *mut c_void)>(on_load_changed);
+                    let failed = std::mem::transmute::<
+                        extern "C" fn(Widget, i32, *const std::ffi::c_char, *mut c_void, *mut c_void) -> i32,
+                        extern "C" fn(Widget, *mut c_void, *mut c_void) -> i32,
+                    >(on_load_failed);
+                    (api.signal_connect3)(webview, c"load-changed".as_ptr(), changed, ctx(), drop_page_ctx, 0);
+                    (api.signal_connect_ret)(webview, c"load-failed".as_ptr(), failed, ctx(), drop_page_ctx, 0);
+                    (api.signal_connect3)(webview, c"notify::title".as_ptr(), on_page_title, ctx(), drop_page_ctx, 0);
+                    (api.signal_connect3)(webview, c"notify::uri".as_ptr(), on_page_uri, ctx(), drop_page_ctx, 0);
+                }
                 (api.box_pack_start)(content, webview, 1, 1, 0);
                 (api.container_add)(window, content);
                 (api.load_uri)(webview, url.as_ptr());
@@ -11509,7 +11851,8 @@ mod win {
     use webview2_com::{
         AddScriptToExecuteOnDocumentCreatedCompletedHandler, CallDevToolsProtocolMethodCompletedHandler, CoTaskMemPWSTR,
         CreateCoreWebView2ControllerCompletedHandler, CreateCoreWebView2EnvironmentCompletedHandler,
-        ExecuteScriptCompletedHandler, WebMessageReceivedEventHandler, WebResourceRequestedEventHandler,
+        DocumentTitleChangedEventHandler, ExecuteScriptCompletedHandler, NavigationCompletedEventHandler, NavigationStartingEventHandler,
+        SourceChangedEventHandler, WebMessageReceivedEventHandler, WebResourceRequestedEventHandler,
     };
     use windows::core::{HSTRING, PCWSTR, PWSTR};
     use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
@@ -12496,6 +12839,91 @@ mod win {
                 }),
                 Box::new(|error_code, _id: String| error_code),
             );
+        }
+        // ray-surf #528: el script del programa, tras el shim y antes que los de la página, y la
+        // carga de la página como eventos de la ventana.
+        let (page_events, user_script) = super::page_setup(id);
+        if !user_script.is_empty() {
+            let js = wide(&user_script);
+            let wv = webview.clone();
+            let _ = AddScriptToExecuteOnDocumentCreatedCompletedHandler::wait_for_async_operation(
+                Box::new(move |handler| {
+                    // SAFETY: webview vivo; el script se copia dentro de la llamada.
+                    unsafe { wv.AddScriptToExecuteOnDocumentCreated(PCWSTR(js.as_ptr()), &handler) }.map_err(webview2_com::Error::WindowsError)
+                }),
+                Box::new(|error_code, _id: String| error_code),
+            );
+        }
+        if page_events {
+            // La última URL contada: `SourceChanged` salta en cada documento nuevo y en cada
+            // cambio que la página hace por su cuenta, y también al volver tras un fallo.
+            let last_url = std::sync::Arc::new(std::sync::Mutex::new(String::new()));
+            let text = |p: PWSTR| -> String { if p.is_null() { String::new() } else { CoTaskMemPWSTR::from(p).to_string() } };
+            // SAFETY: registro de handlers del crate sobre un webview vivo; los tokens no se
+            // usan (los handlers viven lo que el webview).
+            unsafe {
+                let mut token = 0i64;
+                let _ = webview.add_NavigationStarting(
+                    &NavigationStartingEventHandler::create(Box::new(move |_sender, _args| {
+                        super::push_event("load", id, "start");
+                        Ok(())
+                    })),
+                    &mut token,
+                );
+                let last = last_url.clone();
+                let _ = webview.add_SourceChanged(
+                    &SourceChangedEventHandler::create(Box::new(move |sender: Option<ICoreWebView2>, args: Option<ICoreWebView2SourceChangedEventArgs>| {
+                        let (Some(sender), Some(args)) = (sender, args) else { return Ok(()) };
+                        let mut new_document = windows::core::BOOL(0);
+                        let _ = args.IsNewDocument(&mut new_document);
+                        let mut source = PWSTR::null();
+                        if sender.Source(&mut source).is_ok() {
+                            let url = text(source);
+                            let mut last = last.lock().unwrap();
+                            if !url.is_empty() && (new_document.as_bool() || *last != url) {
+                                *last = url.clone();
+                                drop(last);
+                                super::push_event("navigation", id, &url);
+                            }
+                        }
+                        Ok(())
+                    })),
+                    &mut token,
+                );
+                let _ = webview.add_DocumentTitleChanged(
+                    &DocumentTitleChangedEventHandler::create(Box::new(move |sender: Option<ICoreWebView2>, _args| {
+                        let Some(sender) = sender else { return Ok(()) };
+                        let mut title = PWSTR::null();
+                        if sender.DocumentTitle(&mut title).is_ok() {
+                            let title = text(title);
+                            if !title.is_empty() {
+                                super::push_event("title", id, &title);
+                            }
+                        }
+                        Ok(())
+                    })),
+                    &mut token,
+                );
+                let _ = webview.add_NavigationCompleted(
+                    &NavigationCompletedEventHandler::create(Box::new(move |_sender, args: Option<ICoreWebView2NavigationCompletedEventArgs>| {
+                        let Some(args) = args else { return Ok(()) };
+                        let mut ok = windows::core::BOOL(0);
+                        let _ = args.IsSuccess(&mut ok);
+                        if ok.as_bool() {
+                            super::push_event("load", id, "finish");
+                        } else {
+                            // La cancelada por una navegación más nueva no es un fallo de la página.
+                            let mut status = COREWEBVIEW2_WEB_ERROR_STATUS_UNKNOWN;
+                            let _ = args.WebErrorStatus(&mut status);
+                            if status != COREWEBVIEW2_WEB_ERROR_STATUS_OPERATION_CANCELED {
+                                super::push_event("load", id, "fail");
+                            }
+                        }
+                        Ok(())
+                    })),
+                    &mut token,
+                );
+            }
         }
         // M228: las peticiones `ray://` se resuelven con `scheme::serve` (puro) y se contestan con
         // una respuesta en memoria (`SHCreateMemStream`): el tramo que la página pide con Range, o

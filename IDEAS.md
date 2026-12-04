@@ -5028,3 +5028,16 @@ generadores de `rpc`). El diseño estudiado queda aquí: `ray x <dep>` y no `ray
 directorio y una dependencia del mismo nombre serían ambiguos), solo lo declarado en `bin`, solo
 dependencias de `[dependencies]` en la versión del lock, un comando por paquete.
 
+## Vista web embebida en una ventana (`ui.embed_view`), de ray-surf #537 (dic 2026)
+
+Un navegador sobre `std/ui` usa hoy una ventana hija sin borde por pestaña, colocada sobre la
+ventana madre. Funciona, pero cada pestaña es una ventana para el sistema (foco, Mission
+Control, accesibilidad) y hay que seguir a mano la geometría de la madre. Lo natural es una
+vista web dentro de la ventana: `ui.embed_view(h, x, y, w, h, url)` con su propio handle,
+`eval_js`, eventos de página (§506) y puente (§505).
+
+**Impacto**: superficie nueva y grande (un segundo tipo de objeto con handle en `std/ui`), en
+tres backends; no bloquea nada de lo que hay. Con ella, `corner_radius` y `set_visible`
+seguirían valiendo para ventanas, y el mundo aislado del script de usuario (§506) tendría su
+sitio. No empezarla sin un consumidor que la pida de nuevo.
+

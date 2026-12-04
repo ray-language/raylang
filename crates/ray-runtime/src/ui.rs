@@ -1536,6 +1536,13 @@ pub struct WindowOptions {
     /// ray-surf #528: JavaScript que corre al INICIO de cada documento que la ventana cargue
     /// (marco principal), antes que los scripts de la página.
     pub user_script: String,
+    /// ray-surf #537: la ventana no pinta fondo: donde la página es transparente se ve lo que
+    /// hay detrás (macOS).
+    pub transparent: bool,
+    /// ray-surf #537: radio de las esquinas del contenido, en puntos (0 = rectas), y a cuáles
+    /// se aplica (`""` = las cuatro; `tl`, `tr`, `bl`, `br` separadas por comas). macOS.
+    pub corner_radius: i64,
+    pub corners: String,
 }
 
 impl WindowOptions {
@@ -1572,6 +1579,9 @@ impl WindowOptions {
             bridge: String::new(),
             page_events: false,
             user_script: String::new(),
+            transparent: false,
+            corner_radius: 0,
+            corners: String::new(),
         }
     }
 }
@@ -1605,6 +1615,9 @@ pub fn apply_extra(opts: &mut WindowOptions, text: &str) -> Result<(), String> {
             "menu_bar" => opts.menu_bar = v.to_string(),
             "bridge" => opts.bridge = v.to_string(),
             "page_events" => opts.page_events = v == "1",
+            "transparent" => opts.transparent = v == "1",
+            "corner_radius" => opts.corner_radius = int()?,
+            "corners" => opts.corners = v.to_string(),
             // Viaja con `%`, `;` y los saltos de línea escapados (`%25`, `%3B`, `%0A`, `%0D`).
             "user_script" => opts.user_script = v.replace("%3B", ";").replace("%0A", "\n").replace("%0D", "\r").replace("%25", "%"),
             _ => return Err(format!("ui: unknown window option '{k}'")),
@@ -1612,6 +1625,12 @@ pub fn apply_extra(opts: &mut WindowOptions, text: &str) -> Result<(), String> {
     }
     if !matches!(opts.titlebar.as_str(), "" | "compact" | "tall") {
         return Err(format!("ui: unsupported titlebar '{}' (\"\", compact, tall)", opts.titlebar));
+    }
+    if !(0..=256).contains(&opts.corner_radius) {
+        return Err(format!("ui: unsupported corner radius {} (0 to 256)", opts.corner_radius));
+    }
+    if !opts.corners.is_empty() && !opts.corners.split(',').all(|c| matches!(c.trim(), "tl" | "tr" | "bl" | "br")) {
+        return Err(format!("ui: unsupported corners '{}' (a list of tl, tr, bl, br)", opts.corners));
     }
     if !matches!(opts.bridge.as_str(), "" | "off") {
         return Err(format!("ui: unsupported bridge '{}' (\"\", off)", opts.bridge));
@@ -2450,6 +2469,9 @@ fn open_placed(id: i64, title: &str, url: &str, opts: &WindowOptions) -> Result<
         // real (sin título: no hay página). La ventana lo pidió, así que abrir sí deja eventos.
         if ui_trace() && !opts.user_script.is_empty() {
             eprintln!("[ui] user script {id} {} bytes", opts.user_script.len());
+        }
+        if ui_trace() && (opts.transparent || opts.corner_radius > 0) {
+            eprintln!("[ui] shape {id} transparent {} radius {} corners {}", opts.transparent, opts.corner_radius, if opts.corners.is_empty() { "all" } else { opts.corners.as_str() });
         }
         if opts.page_events {
             push_event("load", id, "start");
@@ -7546,6 +7568,53 @@ mod mac {
                 // ya sale del color del tema. El fondo de la ventana solo si la barra no lo puso.
                 if let Some(rgb) = super::effective_background(&opts) {
                     apply_background(window, webview, Some(rgb), opts.titlebar_color.is_empty());
+                }
+                // ray-surf #537: ventana sin fondo y/o con las esquinas del contenido redondeadas.
+                if opts.transparent || opts.corner_radius > 0 {
+                    let class_item: MsgId = std::mem::transmute(msg_send());
+                    let clear = class_item(cls(b"NSColor\0"), sel(b"clearColor\0"));
+                    set_bool(window, sel(b"setOpaque:\0"), 0);
+                    set_id(window, sel(b"setBackgroundColor:\0"), clear);
+                    if opts.transparent {
+                        // La página decide qué se ve: el webview deja de pintar su blanco.
+                        let id_bool: MsgIdBool = std::mem::transmute(msg_send());
+                        let set_value: MsgVoidIdId = std::mem::transmute(msg_send());
+                        let responds: MsgBoolSel = std::mem::transmute(msg_send());
+                        let no = id_bool(cls(b"NSNumber\0"), sel(b"numberWithBool:\0"), 0);
+                        set_value(webview, sel(b"setValue:forKey:\0"), no, nsstring("drawsBackground"));
+                        if responds(webview, sel(b"respondsToSelector:\0"), sel(b"setUnderPageBackgroundColor:\0")) != 0 {
+                            set_id(webview, sel(b"setUnderPageBackgroundColor:\0"), clear);
+                        }
+                    }
+                    if opts.corner_radius > 0 {
+                        // El contenedor del webview recorta a su capa: `cornerRadius` y qué
+                        // esquinas (kCALayerMinXMinYCorner = 1 es la de abajo a la izquierda,
+                        // MaxXMinY = 2, MinXMaxY = 4, MaxXMaxY = 8; el origen de AppKit está abajo).
+                        let get: MsgId = std::mem::transmute(msg_send());
+                        let set_f64: unsafe extern "C" fn(Id, Sel, f64) = std::mem::transmute(msg_send());
+                        let set_u64: unsafe extern "C" fn(Id, Sel, u64) = std::mem::transmute(msg_send());
+                        let content = get(window, sel(b"contentView\0"));
+                        set_bool(content, sel(b"setWantsLayer:\0"), 1);
+                        let layer = get(content, sel(b"layer\0"));
+                        if !layer.is_null() {
+                            let mask = if opts.corners.is_empty() {
+                                15
+                            } else {
+                                opts.corners.split(',').fold(0u64, |m, c| {
+                                    m | match c.trim() {
+                                        "bl" => 1,
+                                        "br" => 2,
+                                        "tl" => 4,
+                                        "tr" => 8,
+                                        _ => 0,
+                                    }
+                                })
+                            };
+                            set_f64(layer, sel(b"setCornerRadius:\0"), opts.corner_radius as f64);
+                            set_u64(layer, sel(b"setMaskedCorners:\0"), mask);
+                            set_bool(layer, sel(b"setMasksToBounds:\0"), 1);
+                        }
+                    }
                 }
                 set_id(window, sel(b"makeKeyAndOrderFront:\0"), std::ptr::null_mut());
                 // Un binario sin bundle abre DETRÁS de las demás apps si no se activa.

@@ -171,8 +171,14 @@ pub fn open(title: string, url: string, width: int, height: int) -> Result<int, 
 /// (it usually arrives right after `load` `"finish"`). `user_script` is JavaScript the window runs at the START of every
 /// document it loads, in the main frame, before the page's own scripts and with `window.ray`
 /// already there (unless `bridge` is `"off"`): the way to prepare a page you did not write
-/// without polling `eval_js`. Both are desktop only. Build it with `ui.options(width, height)`
-/// and tweak the fields you need.
+/// without polling `eval_js`. Both are desktop only. `transparent = true` and `corner_radius`
+/// (ray-surf #537, macOS only for now; ignored elsewhere) shape a window, usually a
+/// `"borderless"` one: a transparent window paints no background, so wherever the page is
+/// transparent (`html, body { background: transparent }`) you see what is behind it;
+/// `corner_radius` rounds the corners of the window's content, in points, and `corners` picks
+/// which ones (`""` = all four, or a list of `tl`, `tr`, `bl`, `br`, e.g. `"bl,br"`) — the way
+/// to lay a child window over a parent without covering its rounded corners. Build it with
+/// `ui.options(width, height)` and tweak the fields you need.
 pub struct WindowOptions {
     width: int,
     height: int,
@@ -195,6 +201,9 @@ pub struct WindowOptions {
     bridge: string,
     page_events: bool,
     user_script: string,
+    transparent: bool,
+    corner_radius: int,
+    corners: string,
 }
 
 /// The defaults of `ui.open` as a `WindowOptions`: no minimum, resizable, centered, no autosave,
@@ -221,7 +230,10 @@ pub fn options(width: int, height: int) -> WindowOptions {
         menu_bar: "",
         bridge: "",
         page_events: false,
-        user_script: ""
+        user_script: "",
+        transparent: false,
+        corner_radius: 0,
+        corners: ""
     }
 }
 
@@ -259,6 +271,12 @@ fn extra_text(o: WindowOptions) -> string {
         + o.bridge
         + ";page_events="
         + if (o.page_events) { "1" } else { "0" }
+        + ";transparent="
+        + if (o.transparent) { "1" } else { "0" }
+        + ";corner_radius="
+        + to_string(o.corner_radius)
+        + ";corners="
+        + o.corners
         + ";user_script="
         + o.user_script
             .replace("%", "%25")

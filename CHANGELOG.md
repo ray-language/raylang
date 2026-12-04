@@ -17,7 +17,10 @@ Todas las versiones notables de raylang. El formato sigue el espíritu de
 - **Clase y caja de un `char`** (ray-surf #532): `c.is_digit()` (ASCII `0`–`9`),
   `is_alphabetic`, `is_alphanumeric`, `is_whitespace`, `is_uppercase`, `is_lowercase` (Unicode) y
   `c.to_upper()` / `c.to_lower()`, que devuelven un `char`. Cada app escribía
-  `char_code(c) >= 48 && …` a mano, solo para ASCII.
+  `char_code(c) >= 48 && …` a mano, solo para ASCII. **Ojo si ya tenías los tuyos**: una función
+  libre `is_digit(c: char)` sigue valiendo llamada como `is_digit(c)`, pero `c.is_digit()` llama
+  ahora a la del lenguaje (un método gana a una función libre); y un trait propio que dé a
+  `char` un método con uno de esos nombres es un error de «método ambiguo»: cámbiale el nombre.
 - **`ui.set_visible(h, bool)`** (ray-surf #531): oculta una ventana sin cerrarla y la vuelve a
   mostrar. Antes había que aparcarla fuera de la pantalla con `set_position`. macOS, Linux y
   Windows; una ventana hija vuelve colgada de su madre.

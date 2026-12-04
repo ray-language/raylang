@@ -23258,6 +23258,15 @@ después; `is_alphanumeric` sí cuenta los números de otras escrituras, y la do
 entero se convierte con los de `string`. Comparten nombre con los de `string`, y el transpilador
 reconocía esos nombres sin mirar el tipo: ahora mira el receptor.
 
+Tiene un coste de compatibilidad, medido antes de fusionar. Un método de trait gana a una
+función libre, así que `c.is_digit()` deja de llamar a la `is_digit` del usuario; y un trait
+del usuario que dé a `char` un método con uno de estos nombres pasa a ser «método ambiguo».
+En las apps de `ray-apps` y en el repo hay once `fn is_digit(c: char) -> bool`, todas ASCII
+(otro motivo para que la del lenguaje lo sea), ninguna de los otros nombres con `char` y ningún
+trait: el cambio no rompe nada conocido. Que lo del usuario gane a lo del prelude sería lo
+correcto en general (vale igual para `StrOps`), pero es un cambio del checker que no cabe en
+este lote; queda anotado.
+
 **`ui.set_visible` (ray-surf #531).** Una orden más de ventana (`WindowCmd::Visible`):
 `orderOut:` / `orderFront:`, `gtk_widget_hide` / `show`, `ShowWindow(SW_HIDE / SW_SHOWNA)`.
 Mostrar no da el foco: quien enseña una pestaña decide aparte si le da el teclado. La trampa

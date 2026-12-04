@@ -646,7 +646,19 @@ pub fn submenu(title: string, items: [MenuItem]) -> MenuItem {
 /// global and gains the menu immediately; on Linux the bar is per-window and the menu applies
 /// to windows opened AFTER this call (not to a `"panel"` or a window with a `parent`, see
 /// `WindowOptions.menu_bar`). The standard App/Edit menus (quit, clipboard, undo)
-/// install themselves — you only declare your own. Headless: a no-op `Ok`. Desktop only: on
+/// install themselves — you only declare your own. On macOS they hold exactly these shortcuts:
+/// Hide `cmd+h` and Quit `cmd+q` in the app menu; Undo `cmd+z`, Redo `cmd+shift+z`, Cut
+/// `cmd+x`, Copy `cmd+c`, Paste `cmd+v`, Select All `cmd+a` and Close Window `cmd+w` in Edit.
+/// Nothing else is taken (`cmd+,` or `ctrl+cmd+f` are yours); `intercept_quit` and
+/// `intercept_close` turn Quit and Close Window into events.
+///
+/// A key that is the shortcut of a menu item: on Windows the menu takes it and the page never
+/// sees it; on Linux menus have no shortcuts, so the key goes to the page; on macOS the order
+/// is WebKit's and is not part of the contract — the same key may reach the page and the menu —
+/// so bind each shortcut in ONE place: in the menu (and act on the `"menu"` event) or in the
+/// page's `keydown`, not both. Keys the system keeps for itself never reach the app: on macOS
+/// the Mission Control ones (by default `ctrl` + arrows, `ctrl+1`…`ctrl+9`, F3/F4), on Windows
+/// the `win` key combinations and `alt+tab`. Headless: a no-op `Ok`. Desktop only: on
 /// iOS and Android there is no menu bar and the menu-bar functions return `Err`; a context menu
 /// does exist there, see `popup_menu_at`.
 pub fn menu(title: string, items: [MenuItem]) -> Result<int, string> {

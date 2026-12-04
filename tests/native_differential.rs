@@ -148,7 +148,7 @@ fn gen_sort_strings_bools(r: &mut Rng, i: usize) -> (Vec<&'static str>, String) 
 fn gen_iterator_chain(r: &mut Rng, i: usize) -> (Vec<&'static str>, String) {
     let (n, k) = (r.int_in(5, 12), r.int_in(2, 4));
     let top = format!(
-        "fn probe_{i}() {{\n    var xs: [int] = [];\n    for v in 0..{n} {{ xs.push(v); }}\n    let out = xs.map(fn(x: int) -> int {{ x * {k} }}).filter(fn(x: int) -> bool {{ x % 2 == 0 }}).fold(0, fn(acc: int, x: int) -> int {{ acc + x }});\n    print(out);\n    print(xs.map(fn(x: int) -> string {{ \"n${{x}}\" }}).join(\",\"));\n}}\n"
+        "fn probe_{i}() {{\n    var xs: [int] = [];\n    for v in 0..{n} {{ xs.push(v); }}\n    let out = xs.map(fn(x: int) -> int {{ x * {k} }}).filter(fn(x: int) -> bool {{ x % 2 == 0 }}).fold(0, fn(acc: int, x: int) -> int {{ acc + x }});\n    print(out);\n    print(xs.map(fn(x: int) -> string {{ \"n${{x}}\" }}).join(\",\"));\n    print(xs.any(fn(x: int) -> bool {{ x == {k} }}));\n    print(xs.all(fn(x: int) -> bool {{ x < {k} }}));\n    let none: [int] = [];\n    print(none.any(fn(x: int) -> bool {{ true }}));\n    print(none.all(fn(x: int) -> bool {{ false }}));\n    print(any(xs, fn(x: int) -> bool {{ x > {n} }}));\n}}\n"
     );
     (vec![], top)
 }

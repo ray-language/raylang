@@ -23573,3 +23573,23 @@ vista lateral, la página de la vista y la tarjeta encima, en su sitio tras crec
 veces: una el cierre común y otra el `WM_DESTROY` de la ventana. No era de las vistas (la
 1.27.121 lo hace igual), pero con ellas se multiplicaba. Ahora `WM_DESTROY` solo lo emite si la
 ventana no la cerró ya el programa, y lo hace por el camino común, que cierra antes sus vistas.
+
+## 511. `any` / `all` en el backend nativo y la doc de menús (ray-webos #545, #544, dic 2026)
+
+**#545.** `any` y `all` de arreglo son funciones del prelude escritas en raylang. El
+transpilador salta las definiciones del prelude que emite a mano (`filter`, `fold`, `map`…) y
+estas dos estaban en esa lista sin tener brazo de emisión: la función que las usaba caía a
+stub. Se añade el brazo, con el mismo bucle que el prelude (relee el largo en cada vuelta, corta
+en el primer elemento que decide). El hallazgo pedía además que el aviso de stubs nombrara
+todos los builtins que faltan de una función y no solo el primero: no se hizo, porque el
+transpilador abandona la función en el primer error y seguir exige otra forma de recorrerla; con
+`any`/`all` dentro, el caso que lo motivó desaparece.
+
+**#544.** Solo documentación, y con una frontera puesta a propósito. Lo que se puede afirmar
+está en el código: el menú estándar de macOS trae nueve atajos y ninguno más; en Windows el
+controlador de WebView2 atiende los atajos de menú y marca el evento como atendido, así que la
+página no lo ve; en GTK los menús no tienen atajos. Lo que NO se pudo comprobar es el orden en
+macOS (no se pueden mandar pulsaciones desde la sesión de pruebas), y la app que lo reportó
+tampoco lo sabía: se defiende de recibir la tecla dos veces. En vez de documentar una
+suposición, la doc dice que ese orden es de WebKit y no es contrato, y da la regla que funciona
+en los tres: cada atajo, en un solo sitio.

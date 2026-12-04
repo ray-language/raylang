@@ -281,11 +281,143 @@ fn extra_text(o: WindowOptions) -> string {
         + ";corners="
         + o.corners
         + ";user_script="
-        + o.user_script
-            .replace("%", "%25")
-            .replace(";", "%3B")
-            .replace("\n", "%0A")
-            .replace("\r", "%0D")
+        + escape_option(o.user_script)
+}
+
+// ray-surf #550: `%`, `;` y los saltos de línea de un valor que viaja en el texto de opciones.
+fn escape_option(s: string) -> string {
+    s.replace("%", "%25").replace(";", "%3B").replace("\n", "%0A").replace("\r", "%0D")
+}
+
+/// What a view is made of (ray-surf #550). A VIEW is a rectangle inside a window, with its own
+/// handle: a window can hold many, stacked in the order they were added (the newest on top),
+/// over the window's own page if it has one. A view shows a page (`url`) or, with `url` empty,
+/// just its background.
+///
+/// `x`, `y`, `width` and `height` are in points from the top-left corner of the window's
+/// content. `anchor` lists the window edges the view stays attached to when the window is
+/// resized (`left`, `top`, `right`, `bottom`, comma separated): with two opposite edges it
+/// stretches (`"left,top,right,bottom"` fills the window minus its margins), with one it keeps
+/// its distance to that edge; the default is `"left,top"`. `background` is `"#rrggbb"`, or `""`
+/// for the theme's default background, which follows light and dark mode. `corner_radius` and
+/// `corners` round the view as in `WindowOptions`. `bridge`, `page_events` and `user_script`
+/// are those of `WindowOptions`, for the view's page.
+///
+/// A view's handle works where a window's does for what a view has: `eval_js`, `reply`,
+/// `focus`, `frame`, `set_visible` and the prelude's `close(h)`; its page's `message` events and
+/// its `closed` carry the view's handle in `window`. Closing a window closes its views first.
+/// macOS only for now (and the headless backend, for tests): elsewhere `add_view` is an `Err`.
+pub struct ViewOptions {
+    x: int,
+    y: int,
+    width: int,
+    height: int,
+    anchor: string,
+    url: string,
+    background: string,
+    corner_radius: int,
+    corners: string,
+    bridge: string,
+    page_events: bool,
+    user_script: string,
+}
+
+/// A `ViewOptions` at (`x`, `y`) of `width` × `height` points: anchored to the top-left corner,
+/// no page, the theme's background. Set `url` to give it a page.
+pub fn view_options(x: int, y: int, width: int, height: int) -> ViewOptions {
+    ViewOptions {
+        x: x,
+        y: y,
+        width: width,
+        height: height,
+        anchor: "left,top",
+        url: "",
+        background: "",
+        corner_radius: 0,
+        corners: "",
+        bridge: "",
+        page_events: false,
+        user_script: ""
+    }
+}
+
+/// Adds a view to the OPEN window `window`, on top of the ones it already has, and returns the
+/// view's handle (ray-surf #550). `Err` if `window` is not an open window (a view cannot hold
+/// views), on an invalid size, anchor, color or URL, or where views do not exist yet.
+pub fn add_view(window: int, o: ViewOptions) -> Result<int, string> {
+    mount_web_packages();
+    let spec = "x="
+        + to_string(o.x)
+        + ";y="
+        + to_string(o.y)
+        + ";width="
+        + to_string(o.width)
+        + ";height="
+        + to_string(o.height)
+        + ";anchor="
+        + o.anchor
+        + ";background="
+        + o.background
+        + ";corner_radius="
+        + to_string(o.corner_radius)
+        + ";corners="
+        + o.corners
+        + ";bridge="
+        + o.bridge
+        + ";page_events="
+        + if (o.page_events) { "1" } else { "0" }
+        + ";url="
+        + escape_option(resolve_app_url(o.url))
+        + ";user_script="
+        + escape_option(o.user_script);
+    let r = __ui_window(window, "add_view", spec);
+    if (r[0] == "ok") {
+        match (parse_int(r[1])) {
+            Option.Some(h) => Result.Ok(h),
+            Option.None => Result.Err("invalid handle"),
+        }
+    } else {
+        Result.Err(r[1])
+    }
+}
+
+/// The window an open view belongs to, or `None` when `h` is not an open view (it is a window,
+/// or a closed handle). A view's handle and a window's are the same kind of handle, and the
+/// events of a view's page carry the VIEW's handle in `window`: this tells which window that is.
+pub fn view_window(h: int) -> Option<int> {
+    let r = __ui_window(h, "view_window", "");
+    if (r[0] == "ok") { parse_int(r[1]) } else { Option.None }
+}
+
+/// Whether `h` is an open view (`false` for a window or a closed handle).
+pub fn is_view(h: int) -> bool {
+    match (view_window(h)) {
+        Option.Some(_) => true,
+        Option.None => false,
+    }
+}
+
+/// Moves and resizes a view: its new frame, in points from the top-left corner of the window's
+/// content. Its anchors keep working from the new frame.
+pub fn set_view_frame(view: int, x: int, y: int, width: int, height: int) -> Result<int, string> {
+    let r = __ui_window(
+        view,
+        "view_frame",
+        to_string(x) + "," + to_string(y) + "," + to_string(width) + "," + to_string(height)
+    );
+    if (r[0] == "ok") { Result.Ok(0) } else { Result.Err(r[1]) }
+}
+
+/// Puts a view on top of the other views of its window.
+pub fn raise_view(view: int) -> Result<int, string> {
+    let r = __ui_window(view, "raise", "");
+    if (r[0] == "ok") { Result.Ok(0) } else { Result.Err(r[1]) }
+}
+
+/// Puts a view under the other views of its window (still over the window's own page).
+pub fn lower_view(view: int) -> Result<int, string> {
+    let r = __ui_window(view, "lower", "");
+    if (r[0] == "ok") { Result.Ok(0) } else { Result.Err(r[1]) }
 }
 
 /// Like `open`, with `WindowOptions`: `ui.open_with("App", url, ui.options(1024, 720))` after

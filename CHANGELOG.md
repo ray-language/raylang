@@ -6,6 +6,15 @@ Todas las versiones notables de raylang. El formato sigue el espíritu de
 
 ## Sin publicar
 
+- **Vistas dentro de una ventana** (ray-surf #550), en macOS. Una ventana puede llevar varias
+  vistas: rectángulos de su contenido, cada uno con su handle, con una página o solo su fondo,
+  anclados a los bordes de la ventana, ordenables (`raise_view`, `lower_view`) y
+  redimensionables (`set_view_frame`). `ui.add_view(ventana, ui.view_options(x, y, ancho, alto))`
+  crea una; `eval_js`, `reply`, `focus`, `frame`, `set_visible` y `close` valen para ella, y
+  `ui.is_view` / `ui.view_window` dicen qué es un handle. Una ventana abierta con url `""` no
+  tiene página: es un contenedor de vistas. Un navegador ya no necesita una ventana hija por
+  pestaña. En Linux y Windows `add_view` es `Err` por ahora.
+
 ## 1.27.123 — 2026-12-04
 
 - **`fs.remove_all` quita también un archivo suelto o un enlace** (ray-webos #539), como `rm -r`.

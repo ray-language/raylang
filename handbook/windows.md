@@ -434,6 +434,45 @@ con `h = 0` vale para toda la app. `set_visible(h, false)` oculta una ventana si
 `set_visible(h, true)` la vuelve a mostrar sin darle el teclado: sirve para tener varias listas
 y enseñar una, como las pestañas de un navegador.
 
+### Vistas dentro de una ventana
+
+Una ventana puede llevar dentro varias **vistas**: rectángulos de su área de contenido, cada uno
+con su propio handle. Una vista enseña una página o, sin página, solo su fondo. Sirven para lo que
+antes obligaba a apilar ventanas hijas: las pestañas de un navegador, un panel lateral, una
+tarjeta que flota sobre el contenido.
+
+```rust
+import std/ui;
+
+fn main() {
+    let w = ui.open_with("Navegador", "ray://app/chrome.html", ui.options(1100, 720)).unwrap();
+    var tab = ui.view_options(240, 48, 860, 672);
+    tab.url = "https://example.org";
+    tab.anchor = "left,top,right,bottom";   // se estira con la ventana
+    tab.bridge = "off";                      // web ajena
+    tab.page_events = true;
+    let view = ui.add_view(w, tab).unwrap();
+    print(ui.is_view(view));
+}
+```
+
+- **Posición y anclajes.** `x`, `y`, `width` y `height` van en puntos desde la esquina superior
+  izquierda del contenido. `anchor` dice a qué bordes de la ventana queda anclada la vista: con
+  dos bordes opuestos se estira, con uno conserva su distancia a él. El sistema la recoloca al
+  cambiar el tamaño de la ventana, sin pasar por tu programa. `set_view_frame` la mueve a mano.
+- **Orden.** Las vistas se apilan en el orden en que se añaden, la más nueva encima, y sobre la
+  página de la ventana. `raise_view` y `lower_view` lo cambian; `set_visible` oculta una sin
+  cerrarla.
+- **Contenido.** Con `url`, una página: su `eval_js`, su `reply` y sus eventos `message` usan el
+  handle de la vista. Sin `url`, el fondo: `background` o, por defecto, el del tema.
+- **Ventana sin página.** `ui.open_with(título, "", o)` abre una ventana que solo contiene vistas.
+- **Qué es un handle.** El handle de una vista es del mismo tipo que el de una ventana:
+  `ui.is_view(h)` y `ui.view_window(vista)` dicen qué tienes y a qué ventana pertenece. Lo que es
+  de ventana (título, menús, pantalla completa) da `Err` sobre una vista.
+
+Cerrar una ventana cierra antes sus vistas, y cada una emite su `closed`. Por ahora las vistas
+existen solo en macOS; en Linux y Windows `add_view` devuelve `Err`.
+
 ### Ventanas que muestran web ajena
 
 Una ventana puede cargar páginas que no escribiste: la pestaña de un navegador, un inicio de

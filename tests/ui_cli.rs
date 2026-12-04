@@ -2201,6 +2201,73 @@ fn main() {
     }
 }
 
+/// ray-surf #550: vistas dentro de una ventana — una ventana sin página con tres vistas (sin
+/// página, con página, una tarjeta); cada vista tiene su handle, sus órdenes y su `closed`, y
+/// cerrar la ventana cierra antes sus vistas. `is_view` / `view_window` dicen qué es un handle.
+/// En VM e intérprete, con el backend headless.
+#[test]
+fn views_live_inside_a_window_with_their_own_handles() {
+    let base = tmp("views");
+    std::fs::write(
+        base.join("prog.ray"),
+        r##"import std/ui;
+fn show(label: string, r: Result<int, string>) { match (r) { Result.Ok(_) => print(label + " ok"), Result.Err(e) => print(label + " " + e) } }
+fn drain() {
+    var go = true;
+    while (go) {
+        match (ui.next_event_timeout(150)) {
+            Result.Ok(Option.Some(e)) => print("${e.kind} ${e.window} ${e.tag}"),
+            _ => { go = false; }
+        }
+    }
+}
+fn main() {
+    let w = ui.open("views", "", 600, 400).unwrap();
+    var side = ui.view_options(0, 0, 160, 400);
+    side.anchor = "left,top,bottom";
+    let s = ui.add_view(w, side).unwrap();
+    var page = ui.view_options(160, 0, 440, 400);
+    page.anchor = "left,top,right,bottom";
+    page.url = "https://example.org/a;b";
+    page.page_events = true;
+    let p = ui.add_view(w, page).unwrap();
+    var card = ui.view_options(380, 300, 200, 80);
+    card.background = "#c62828";
+    card.corner_radius = 16;
+    let c = ui.add_view(w, card).unwrap();
+    print("${w} ${s} ${p} ${c}");
+    print("${ui.is_view(w)} ${ui.is_view(p)} ${ui.view_window(p).unwrap_or(0)} ${ui.view_window(w).unwrap_or(0)}");
+    drain();
+    show("eval page", ui.eval_js(p, "go()"));
+    show("eval side", ui.eval_js(s, "go()"));
+    show("title", ui.set_title(p, "x"));
+    show("frame", ui.set_view_frame(c, 20, 20, 120, 60));
+    print(ui.frame(c));
+    show("lower", ui.lower_view(c));
+    show("raise", ui.raise_view(c));
+    show("hide", ui.set_visible(s, false));
+    show("nested", ui.add_view(p, ui.view_options(0, 0, 10, 10)).map(fn(h: int) -> int { 0 }));
+    var bad = ui.view_options(0, 0, 10, 10);
+    bad.anchor = "middle";
+    show("anchor", ui.add_view(w, bad).map(fn(h: int) -> int { 0 }));
+    let _ = close(c);
+    print(ui.is_view(c));
+    let _ = close(w);
+    drain();
+    show("after", ui.eval_js(p, "go()"));
+}
+"##,
+    )
+    .unwrap();
+    const WANT: &str = "1 2 3 4\nfalse true 1 0\nload 3 start\nnavigation 3 https://example.org/a;b\nload 3 finish\neval page ok\neval side ui: this view has no page\ntitle ui: 'set_title' works on a window, not on a view\nframe ok\nResult.Ok((20, 20, 120, 60))\nlower ok\nraise ok\nhide ok\nnested ui: a view cannot hold other views (add it to the window)\nanchor ui: unsupported anchor 'middle' (a list of left, top, right, bottom)\nfalse\nclosed 4 \nclosed 2 \nclosed 3 \nclosed 1 \nafter ui: not an open window\n";
+    for engine in [&["run", "prog.ray"][..], &["run", "--interp", "prog.ray"][..]] {
+        let out = Command::new(env!("CARGO_BIN_EXE_ray")).args(engine).current_dir(&base).env("RAY_UI_BACKEND", "headless").env("RAY_UI_TRACE", "1").output().unwrap();
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(String::from_utf8_lossy(&out.stdout), WANT, "{engine:?}\n{err}");
+        assert!(err.contains("[ui] view 2 in 1 at 0,0 160x400 anchor left,top,bottom (no page)") && err.contains("[ui] view 4 lower") && err.contains("[ui] eval 3 go()"), "{engine:?}\n{err}");
+    }
+}
+
 /// ray-surf #537: `WindowOptions.transparent`, `corner_radius` y `corners` — viajan al runtime
 /// (traza en headless) y un radio o una esquina que no existen son `Err`. En VM e intérprete.
 #[test]

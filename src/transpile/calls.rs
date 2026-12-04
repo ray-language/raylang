@@ -2037,7 +2037,7 @@ impl Transpiler {
             }
             // ray-surf #532: sobre un `char` da un `char`: su mayúscula/minúscula si es UN carácter
             // (la de `ß` son dos: se queda como está), igual que el impl del prelude en la VM.
-            "to_upper" | "to_lower" if matches!(self.type_of(eff[0])?, Type::Char) => {
+            "to_upper" | "to_lower" if name.starts_with("char#") => {
                 let m = if method == "to_upper" { "to_uppercase" } else { "to_lowercase" };
                 out.push_str("{ let __c: char = ");
                 self.emit_expr(out, eff[0])?;
@@ -4298,7 +4298,7 @@ impl Transpiler {
                     // Más string builtins como métodos manglados (`string#trim` → "trim"; sus filas de
                     // tabla son los primitivos `__trim`/…, que no reenvasan pero cambian de nombre).
                     // ray-surf #532: `c.to_upper()` de un `char` es un `char`.
-                    "to_upper" | "to_lower" if matches!(recv0.map(|e| self.type_of(e)).transpose()?, Some(Type::Char)) => Type::Char,
+                    "to_upper" | "to_lower" if n.starts_with("char#") => Type::Char,
                     "trim" | "to_upper" | "to_lower" | "repeat" | "replace" | "substring" => Type::String,
                     "starts_with" | "ends_with" | "contains" => Type::Bool,
                     "index_of" | "last_index_of" => opt_of(Type::Int), // índice de subcadena → Option<int>

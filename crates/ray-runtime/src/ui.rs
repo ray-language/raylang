@@ -195,8 +195,10 @@ fn enforce_queue_cap(q: &mut VecDeque<Event>) {
     }
     let victim = q
         .iter()
-        .position(|(kind, _, _)| kind == "message")
-        .unwrap_or(0); // caso patológico: sin messages, cae el más viejo (la cota manda)
+        // Lo que nace de una página (que puede ser ajena) cae antes que lo del sistema: sus
+        // mensajes y, con `page_events`, su carga, su URL y su título.
+        .position(|(kind, _, _)| matches!(kind.as_str(), "message" | "title" | "navigation" | "load"))
+        .unwrap_or(0); // caso patológico: sin eventos de página, cae el más viejo (la cota manda)
     q.remove(victim);
     let n = DROPPED_EVENTS.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
     // Primer descarte y luego cada 4096: señal sin inundar stderr.
@@ -604,10 +606,31 @@ fn bridge_is_off(id: i64) -> bool {
 /// Un `window.ray.send` de la página de la ventana `id` → evento `message`, salvo que la ventana
 /// tenga el puente apagado.
 fn push_page_message(id: i64, body: &str) {
-    // Una ventana ya cerrada tampoco habla: su página puede seguir viva hasta `close(h)`.
-    let closed = matches!(windows().lock().unwrap().get(&id), Some(w) if w.closed);
-    if !closed && !bridge_is_off(id) {
+    // Una ventana ya cerrada tampoco habla: su página sigue viva hasta que muere la ventana nativa.
+    if !window_gone(id) && !bridge_is_off(id) {
         push_event("message", id, body);
+    }
+}
+
+/// Los ids de las ventanas que el programa ya cerró. La ventana nativa muere después, en el
+/// hilo de UI, y hasta entonces su página sigue corriendo: nada de lo que mande o haga (mensajes,
+/// carga, título) debe llegar tras el `closed`, con o sin el puente apagado. Un id que se vuelve
+/// a abrir sale de aquí.
+fn closed_ids() -> &'static Mutex<std::collections::HashSet<i64>> {
+    static SET: OnceLock<Mutex<std::collections::HashSet<i64>>> = OnceLock::new();
+    SET.get_or_init(Default::default)
+}
+
+/// ¿Ya se cerró esta ventana? (La cerró el programa, o el usuario y su fila sigue ahí.)
+fn window_gone(id: i64) -> bool {
+    closed_ids().lock().unwrap().contains(&id) || matches!(windows().lock().unwrap().get(&id), Some(w) if w.closed)
+}
+
+/// Un evento que nace de la PÁGINA de una ventana (`load`, `navigation`, `title`): no sale de
+/// una ventana ya cerrada.
+fn push_page_event(kind: &str, id: i64, tag: &str) {
+    if !window_gone(id) {
+        push_event(kind, id, tag);
     }
 }
 
@@ -615,6 +638,7 @@ fn push_page_message(id: i64, body: &str) {
 /// botón rojo la fila (y en macOS el webview, con su canal nativo) sigue viva hasta `close(h)`,
 /// y una ventana con el puente apagado debe seguir callada mientras tanto.
 fn forget_window(id: i64) {
+    closed_ids().lock().unwrap().insert(id);
     page_server::close(id);
     bridge_off().lock().unwrap().remove(&id);
     page_setups().lock().unwrap().remove(&id);
@@ -2445,11 +2469,14 @@ fn open_placed(id: i64, title: &str, url: &str, opts: &WindowOptions) -> Result<
     let opened = open_registered(id, title, url, opts);
     if opened.is_err() {
         forget_window(id);
+        // No llegó a existir: no es una ventana cerrada.
+        closed_ids().lock().unwrap().remove(&id);
     }
     opened
 }
 
 fn open_registered(id: i64, title: &str, url: &str, opts: &WindowOptions) -> Result<(), String> {
+    closed_ids().lock().unwrap().remove(&id);
     if opts.page_events || !opts.user_script.is_empty() {
         page_setups().lock().unwrap().insert(id, (opts.page_events, opts.user_script.clone()));
     }
@@ -6022,7 +6049,7 @@ mod mac {
                 // La carga puede empezar antes de que el hilo del programa registre la ventana
                 // (como el `focused` de #530): entonces el id sale de `early_ids`.
                 if let Some(id) = found.or_else(|| early_id(webview as usize)) {
-                    super::push_event(kind, id, tag);
+                    super::push_page_event(kind, id, tag);
                 }
             }
             /// El texto de un NSString (o "" si es nil), copiado.
@@ -7329,8 +7356,9 @@ mod mac {
     /// El id de una ventana o de un webview que todavía no está en el mapa de ventanas.
     fn early_id(pointer: usize) -> Option<i64> {
         let id = early_ids().lock().unwrap().get(&pointer).copied()?;
-        // Ya registrada: manda el mapa (que sabe si está cerrada).
-        (!super::windows().lock().unwrap().contains_key(&id)).then_some(id)
+        // Ya registrada: manda el mapa (que sabe si está cerrada). Y entre el `close(h)` del
+        // programa y la muerte de la ventana nativa la fila tampoco está: esa ya se cerró.
+        (!super::windows().lock().unwrap().contains_key(&id) && !super::window_gone(id)).then_some(id)
     }
 
     pub(super) fn open_window(id: i64, title: &str, url: &str, opts: super::WindowOptions) -> Result<Win, String> {
@@ -9789,12 +9817,12 @@ mod gtk {
         match event {
             0 => {
                 ctx.state.failed.store(false, Ordering::SeqCst);
-                super::push_event("load", ctx.id, "start");
+                super::push_page_event("load", ctx.id, "start");
             }
             2 => {
                 let url = webview_text(webview, api().as_ref().ok().and_then(|a| a.webview_get_uri));
                 *ctx.state.last_url.lock().unwrap() = url.clone();
-                super::push_event("navigation", ctx.id, &url);
+                super::push_page_event("navigation", ctx.id, &url);
             }
             // WebKitGTK cierra con FINISHED también la carga que falló: esa ya dijo `fail`.
             3 if !ctx.state.failed.load(Ordering::SeqCst) => {
@@ -9809,9 +9837,9 @@ mod gtk {
                     changed
                 };
                 if changed {
-                    super::push_event("navigation", ctx.id, &url);
+                    super::push_page_event("navigation", ctx.id, &url);
                 }
-                super::push_event("load", ctx.id, "finish");
+                super::push_page_event("load", ctx.id, "finish");
             }
             _ => {}
         }
@@ -9832,7 +9860,7 @@ mod gtk {
         ctx.state.failed.store(true, Ordering::SeqCst);
         // WEBKIT_NETWORK_ERROR_CANCELLED (302): la canceló una navegación más nueva.
         if code != 302 {
-            super::push_event("load", ctx.id, "fail");
+            super::push_page_event("load", ctx.id, "fail");
         }
         0
     }
@@ -9842,7 +9870,7 @@ mod gtk {
         let ctx = unsafe { &*(data as *const PageCtx) };
         let title = webview_text(webview, api().as_ref().ok().and_then(|a| a.webview_get_title));
         if !title.is_empty() {
-            super::push_event("title", ctx.id, &title);
+            super::push_page_event("title", ctx.id, &title);
         }
     }
 
@@ -9861,7 +9889,7 @@ mod gtk {
         if !url.is_empty() && *last != url {
             *last = url.clone();
             drop(last);
-            super::push_event("navigation", ctx.id, &url);
+            super::push_page_event("navigation", ctx.id, &url);
         }
     }
 
@@ -11112,7 +11140,11 @@ mod page_server {
         let is_html = response.headers.iter().any(|(k, v)| k.eq_ignore_ascii_case("content-type") && v.starts_with("text/html"));
         let mut body = if method == "HEAD" { Vec::new() } else { read_body(&response.body)? };
         let mut out_headers = response.headers;
-        if is_html && response.status == 200 && method == "GET" {
+        // Solo el documento que el navegador va a mostrar: un iframe o un HTML pedido con
+        // `fetch` no llevan el puente (como en una ventana de verdad, que lo inyecta en el
+        // marco principal). Un cliente que no manda la cabecera (curl) recibe la página entera.
+        let top_document = headers.get("sec-fetch-dest").is_none_or(|d| d == "document");
+        if is_html && response.status == 200 && method == "GET" && top_document {
             // La página lleva el shim de SU ventana; ya no es el archivo tal cual: sin ETag.
             body = inject(&body, &shim(window_for(path)));
             out_headers.retain(|(k, _)| !k.eq_ignore_ascii_case("content-length") && !k.eq_ignore_ascii_case("etag") && !k.eq_ignore_ascii_case("accept-ranges"));
@@ -11132,14 +11164,27 @@ mod page_server {
                 drop(map);
                 return plain(&mut stream, 404, "no such window");
             };
-            page.clients.push(tx);
+            // Una página por ventana: la pestaña que conecta sustituye a la anterior (su flujo
+            // termina al soltarse su emisor), y así un `eval_js` no corre dos veces.
+            page.clients = vec![tx];
             std::mem::take(&mut page.pending)
         };
-        stream.write_all(b"HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Type: text/event-stream\r\nCache-Control: no-store\r\n\r\n")?;
-        for js in pending {
-            stream.write_all(format!("data: {}\n\n", json_string(&js)).as_bytes())?;
+        let mut opening = b"HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Type: text/event-stream\r\nCache-Control: no-store\r\n\r\n".to_vec();
+        for js in &pending {
+            opening.extend_from_slice(format!("data: {}\n\n", json_string(js)).as_bytes());
         }
-        stream.flush()?;
+        if stream.write_all(&opening).is_err() || stream.flush().is_err() {
+            // La pestaña se fue antes de recibir nada: lo pendiente vuelve a la cola.
+            let mut map = pages().lock().unwrap();
+            if let Some(page) = map.get_mut(&window) {
+                let mut back = pending;
+                back.extend(rx.try_iter());
+                back.append(&mut page.pending);
+                back.truncate(MAX_PENDING);
+                page.pending = back;
+            }
+            return Ok(());
+        }
         // ¿Se fue la pestaña? Un `write` a un socket que el otro lado cerró no falla a la primera,
         // así que se mira antes de cada envío (y cada 250 ms): el cliente no manda nada por este
         // socket, luego leer 0 octetos es que cerró.
@@ -13434,7 +13479,7 @@ mod win {
                             let _ = args.IsRedirected(&mut redirected);
                         }
                         if !redirected.as_bool() {
-                            super::push_event("load", id, "start");
+                            super::push_page_event("load", id, "start");
                         }
                         Ok(())
                     })),
@@ -13453,7 +13498,7 @@ mod win {
                             if !url.is_empty() && (new_document.as_bool() || *last != url) {
                                 *last = url.clone();
                                 drop(last);
-                                super::push_event("navigation", id, &url);
+                                super::push_page_event("navigation", id, &url);
                             }
                         }
                         Ok(())
@@ -13470,7 +13515,7 @@ mod win {
                             let mut source = PWSTR::null();
                             let url = if sender.Source(&mut source).is_ok() { text(source) } else { String::new() };
                             if !title.is_empty() && title != url {
-                                super::push_event("title", id, &title);
+                                super::push_page_event("title", id, &title);
                             }
                         }
                         Ok(())
@@ -13483,13 +13528,13 @@ mod win {
                         let mut ok = windows::core::BOOL(0);
                         let _ = args.IsSuccess(&mut ok);
                         if ok.as_bool() {
-                            super::push_event("load", id, "finish");
+                            super::push_page_event("load", id, "finish");
                         } else {
                             // La cancelada por una navegación más nueva no es un fallo de la página.
                             let mut status = COREWEBVIEW2_WEB_ERROR_STATUS_UNKNOWN;
                             let _ = args.WebErrorStatus(&mut status);
                             if status != COREWEBVIEW2_WEB_ERROR_STATUS_OPERATION_CANCELED {
-                                super::push_event("load", id, "fail");
+                                super::push_page_event("load", id, "fail");
                             }
                         }
                         Ok(())

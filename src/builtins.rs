@@ -330,7 +330,7 @@ pub fn methods_for(category: &str) -> &'static [&'static str] {
         "bytes" => &["len", "sub_bytes", "contains", "to_string"],
         "char" => &[
             "char_code", "to_string", "is_digit", "is_alphabetic", "is_alphanumeric", "is_whitespace",
-            "is_uppercase", "is_lowercase", "to_upper", "to_lower",
+            "is_uppercase", "is_lowercase",
         ],
         "int" | "float" | "bool" => &["to_string"],
         "array" => &["len", "push", "reverse", "contains", "join"],

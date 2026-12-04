@@ -540,6 +540,8 @@ enum Win {
         has_page: bool,
         #[cfg(target_os = "macos")]
         mac: Option<mac::ViewHandles>,
+        #[cfg(target_os = "linux")]
+        gtk: Option<gtk::ViewHandles>,
     },
     #[cfg(target_os = "macos")]
     Mac {
@@ -649,6 +651,8 @@ fn push_page_event(kind: &str, id: i64, tag: &str) {
 /// botón rojo la fila (y en macOS el webview, con su canal nativo) sigue viva hasta `close(h)`,
 /// y una ventana con el puente apagado debe seguir callada mientras tanto.
 fn forget_window(id: i64) {
+    #[cfg(target_os = "linux")]
+    gtk::forget_overlay(id);
     closed_ids().lock().unwrap().insert(id);
     page_server::close(id);
     bridge_off().lock().unwrap().remove(&id);
@@ -823,6 +827,8 @@ fn add_view_registered(id: i64, window: i64, opts: &ViewOptions) -> Result<(), S
                         has_page,
                         #[cfg(target_os = "macos")]
                         mac: None,
+                        #[cfg(target_os = "linux")]
+                        gtk: None,
                     },
                     closed: false,
                     intercept_close: false,
@@ -846,8 +852,19 @@ fn add_view_registered(id: i64, window: i64, opts: &ViewOptions) -> Result<(), S
             );
             Ok(())
         }
+        #[cfg(target_os = "linux")]
+        Win::Gtk { alive, .. } => {
+            let alive = alive.clone();
+            drop(map);
+            let handles = gtk::add_view(id, window, alive, opts.clone())?;
+            windows().lock().unwrap().insert(
+                id,
+                WinState { win: Win::View { parent: window, frame, has_page, gtk: Some(handles) }, closed: false, intercept_close: false },
+            );
+            Ok(())
+        }
         #[allow(unreachable_patterns)]
-        _ => Err("ui: views are not available on this platform yet (macOS, and the headless backend for tests)".to_string()),
+        _ => Err("ui: views are not available on this platform yet (macOS and Linux, and the headless backend for tests)".to_string()),
     }
 }
 
@@ -889,7 +906,21 @@ fn view_op(id: i64, op: &str, arg: &str) -> Option<Result<(), String>> {
         Win::View { mac, .. } => *mac,
         _ => None,
     };
+    #[cfg(target_os = "linux")]
+    let native_gtk = match &state.win {
+        Win::View { gtk, .. } => gtk.clone(),
+        _ => None,
+    };
     drop(map);
+    #[cfg(target_os = "linux")]
+    if let Some(h) = native_gtk {
+        match cmd {
+            Cmd::Frame(x, y, w, hh) => gtk::view_command(h, gtk::ViewCmd::Frame(x, y, w, hh)),
+            Cmd::Raise => gtk::view_command(h, gtk::ViewCmd::Raise),
+            Cmd::Lower => gtk::view_command(h, gtk::ViewCmd::Lower),
+            Cmd::Visible(on) => gtk::view_command(h, gtk::ViewCmd::Visible(on)),
+        }
+    }
     if ui_trace() {
         match cmd {
             Cmd::Frame(x, y, w, h) => eprintln!("[ui] view {id} frame {x},{y} {w}x{h}"),
@@ -1963,6 +1994,12 @@ pub fn window_frame(id: i64) -> Result<(i64, i64, i64, i64), String> {
                 drop(map);
                 return mac::view_frame(h);
             }
+            #[cfg(target_os = "linux")]
+            if let Win::View { gtk: Some(h), .. } = &state.win {
+                let h = h.clone();
+                drop(map);
+                return gtk::view_frame(h);
+            }
             Ok(*frame)
         }
         #[cfg(any(target_os = "ios", target_os = "android", feature = "ui-shell"))]
@@ -2907,6 +2944,11 @@ pub fn eval_js(id: i64, js: &str) -> Result<(), String> {
                     Win::View { mac, .. } => *mac,
                     _ => None,
                 };
+                #[cfg(target_os = "linux")]
+                let native_gtk = match &w.win {
+                    Win::View { gtk, .. } => gtk.clone(),
+                    _ => None,
+                };
                 drop(map);
                 if ui_trace() {
                     eprintln!("[ui] eval {id} {js}");
@@ -2914,6 +2956,11 @@ pub fn eval_js(id: i64, js: &str) -> Result<(), String> {
                 #[cfg(target_os = "macos")]
                 if let Some(h) = native {
                     mac::eval_js(h.webview, js);
+                }
+                // En GTK el widget de una vista con página ES su webview.
+                #[cfg(target_os = "linux")]
+                if let Some(h) = native_gtk {
+                    gtk::eval_js(h.widget, h.parent_alive, js);
                 }
                 Ok(())
             }
@@ -4152,6 +4199,11 @@ pub fn focus_window(id: i64) -> Result<(), String> {
                 Some(WinState { win: Win::View { mac, .. }, .. }) => *mac,
                 _ => None,
             };
+            #[cfg(target_os = "linux")]
+            let native_gtk = match map.get(&id) {
+                Some(WinState { win: Win::View { gtk, .. }, .. }) => gtk.clone(),
+                _ => None,
+            };
             drop(map);
             if ui_trace() {
                 eprintln!("[ui] focus view {id}");
@@ -4159,6 +4211,10 @@ pub fn focus_window(id: i64) -> Result<(), String> {
             #[cfg(target_os = "macos")]
             if let Some(h) = native {
                 mac::view_command(h, mac::ViewCmd::Focus);
+            }
+            #[cfg(target_os = "linux")]
+            if let Some(h) = native_gtk {
+                gtk::view_command(h, gtk::ViewCmd::Focus);
             }
             push_event("focused", id, "");
             Ok(())
@@ -4263,6 +4319,10 @@ pub fn close_window(id: i64) {
             #[cfg(target_os = "macos")]
             if let Some(WinState { win: Win::View { mac: Some(h), .. }, .. }) = removed {
                 mac::remove_view_async(h);
+            }
+            #[cfg(target_os = "linux")]
+            if let Some(WinState { win: Win::View { gtk: Some(h), .. }, .. }) = removed {
+                gtk::remove_view_async(h);
             }
         }
         // §80b: la fila del shell — el evento `closed` ya lo emitió el mark_closed genérico;
@@ -10541,6 +10601,406 @@ mod gtk {
     /// Crea la ventana + webview EN EL HILO DEL LOOP. GTK posee los widgets (container_add
     /// sinkea el floating ref del webview; la toplevel es de GTK hasta gtk_widget_destroy):
     /// NO tomamos refs — el flag `alive` protege todo acceso posterior.
+    // ── ray-surf #550: vistas dentro de una ventana ─────────────────────────────────────────
+    // La página de la ventana va dentro de un GtkOverlay y cada vista es un hijo superpuesto.
+    // El overlay pregunta dónde va cada hijo (`get-child-position`) en cada reparto de tamaño:
+    // ahí se aplican el marco y los anclajes, en el mismo ciclo en que la ventana cambia.
+
+    /// Lo nativo de una vista: su widget (el webview, o una caja con fondo) y el
+    /// `alive` de su VENTANA: los hijos mueren con ella (el botón de cerrar la destruye por
+    /// debajo), así que toda orden sobre la vista lo re-chequea.
+    #[derive(Clone, Debug)]
+    pub(super) struct ViewHandles {
+        pub widget: usize,
+        pub parent_alive: Arc<AtomicBool>,
+    }
+
+    #[derive(Clone, Copy)]
+    pub(super) enum ViewCmd {
+        Frame(i64, i64, i64, i64),
+        Raise,
+        Lower,
+        Visible(bool),
+        Focus,
+    }
+
+    struct ViewApi {
+        overlay_new: Option<unsafe extern "C" fn() -> Widget>,
+        overlay_add: Option<unsafe extern "C" fn(Widget, Widget)>,
+        overlay_reorder: Option<unsafe extern "C" fn(Widget, Widget, i32)>,
+        event_box_new: Option<unsafe extern "C" fn() -> Widget>,
+        get_style_context: Option<unsafe extern "C" fn(Widget) -> *mut c_void>,
+        add_class: Option<unsafe extern "C" fn(*mut c_void, *const std::ffi::c_char)>,
+        override_background: Option<unsafe extern "C" fn(Widget, i32, *const GdkRgba)>,
+        allocated_width: Option<unsafe extern "C" fn(Widget) -> i32>,
+        allocated_height: Option<unsafe extern "C" fn(Widget) -> i32>,
+        queue_resize: Option<unsafe extern "C" fn(Widget)>,
+        destroy: Option<unsafe extern "C" fn(Widget)>,
+        get_parent: Option<unsafe extern "C" fn(Widget) -> Widget>,
+        set_no_show_all: Option<unsafe extern "C" fn(Widget, i32)>,
+        grab_focus: Option<unsafe extern "C" fn(Widget)>,
+        show: Option<unsafe extern "C" fn(Widget)>,
+        hide: Option<unsafe extern "C" fn(Widget)>,
+    }
+
+    fn view_api() -> &'static ViewApi {
+        static API: std::sync::OnceLock<ViewApi> = std::sync::OnceLock::new();
+        API.get_or_init(|| {
+            // SAFETY: literal NUL-terminado; la lib ya está cargada por `api()`; dlsym no retiene nada.
+            let gtk = unsafe { dlopen(c"libgtk-3.so.0".as_ptr(), RTLD_NOW | RTLD_GLOBAL) };
+            let opt = |name: &std::ffi::CStr| -> Option<*mut c_void> {
+                if gtk.is_null() {
+                    return None;
+                }
+                let p = unsafe { dlsym(gtk, name.as_ptr()) };
+                (!p.is_null()).then_some(p)
+            };
+            // SAFETY: firmas C documentadas de GTK 3.
+            unsafe {
+                ViewApi {
+                    overlay_new: opt(c"gtk_overlay_new").map(|p| std::mem::transmute::<*mut c_void, unsafe extern "C" fn() -> Widget>(p)),
+                    overlay_add: opt(c"gtk_overlay_add_overlay").map(|p| std::mem::transmute::<*mut c_void, unsafe extern "C" fn(Widget, Widget)>(p)),
+                    overlay_reorder: opt(c"gtk_overlay_reorder_overlay").map(|p| std::mem::transmute::<*mut c_void, unsafe extern "C" fn(Widget, Widget, i32)>(p)),
+                    event_box_new: opt(c"gtk_event_box_new").map(|p| std::mem::transmute::<*mut c_void, unsafe extern "C" fn() -> Widget>(p)),
+                    get_style_context: opt(c"gtk_widget_get_style_context").map(|p| std::mem::transmute::<*mut c_void, unsafe extern "C" fn(Widget) -> *mut c_void>(p)),
+                    add_class: opt(c"gtk_style_context_add_class").map(|p| std::mem::transmute::<*mut c_void, unsafe extern "C" fn(*mut c_void, *const std::ffi::c_char)>(p)),
+                    override_background: opt(c"gtk_widget_override_background_color").map(|p| std::mem::transmute::<*mut c_void, unsafe extern "C" fn(Widget, i32, *const GdkRgba)>(p)),
+                    allocated_width: opt(c"gtk_widget_get_allocated_width").map(|p| std::mem::transmute::<*mut c_void, unsafe extern "C" fn(Widget) -> i32>(p)),
+                    allocated_height: opt(c"gtk_widget_get_allocated_height").map(|p| std::mem::transmute::<*mut c_void, unsafe extern "C" fn(Widget) -> i32>(p)),
+                    queue_resize: opt(c"gtk_widget_queue_resize").map(|p| std::mem::transmute::<*mut c_void, unsafe extern "C" fn(Widget)>(p)),
+                    destroy: opt(c"gtk_widget_destroy").map(|p| std::mem::transmute::<*mut c_void, unsafe extern "C" fn(Widget)>(p)),
+                    get_parent: opt(c"gtk_widget_get_parent").map(|p| std::mem::transmute::<*mut c_void, unsafe extern "C" fn(Widget) -> Widget>(p)),
+                    set_no_show_all: opt(c"gtk_widget_set_no_show_all").map(|p| std::mem::transmute::<*mut c_void, unsafe extern "C" fn(Widget, i32)>(p)),
+                    grab_focus: opt(c"gtk_widget_grab_focus").map(|p| std::mem::transmute::<*mut c_void, unsafe extern "C" fn(Widget)>(p)),
+                    show: opt(c"gtk_widget_show").map(|p| std::mem::transmute::<*mut c_void, unsafe extern "C" fn(Widget)>(p)),
+                    hide: opt(c"gtk_widget_hide").map(|p| std::mem::transmute::<*mut c_void, unsafe extern "C" fn(Widget)>(p)),
+                }
+            }
+        })
+    }
+
+    /// El GtkOverlay de cada ventana, por id (donde se añaden sus vistas).
+    fn overlays() -> &'static std::sync::Mutex<std::collections::HashMap<i64, usize>> {
+        static MAP: std::sync::OnceLock<std::sync::Mutex<std::collections::HashMap<i64, usize>>> = std::sync::OnceLock::new();
+        MAP.get_or_init(Default::default)
+    }
+
+    pub(super) fn forget_overlay(id: i64) {
+        overlays().lock().unwrap().remove(&id);
+    }
+
+    /// Dónde va una vista: el marco pedido, el tamaño que tenía el overlay cuando se pidió
+    /// (`(0, 0)` = aún no se sabe) y los bordes a los que está anclada (izq., arriba, der., abajo).
+    struct ViewLayout {
+        frame: (i64, i64, i64, i64),
+        base: (i64, i64),
+        anchor: (bool, bool, bool, bool),
+    }
+
+    fn layouts() -> &'static std::sync::Mutex<std::collections::HashMap<usize, ViewLayout>> {
+        static MAP: std::sync::OnceLock<std::sync::Mutex<std::collections::HashMap<usize, ViewLayout>>> = std::sync::OnceLock::new();
+        MAP.get_or_init(Default::default)
+    }
+
+    /// El rectángulo de una vista en un overlay de `w` × `h`: su marco, movido o estirado por
+    /// sus anclajes según cuánto cambió el overlay desde que se pidió el marco.
+    fn layout_rect(l: &mut ViewLayout, w: i64, h: i64) -> (i64, i64, i64, i64) {
+        if l.base == (0, 0) && w > 1 && h > 1 {
+            l.base = (w, h);
+        }
+        let (x, y, vw, vh) = l.frame;
+        if l.base == (0, 0) {
+            return (x, y, vw, vh);
+        }
+        let (dw, dh) = (w - l.base.0, h - l.base.1);
+        let (left, top, right, bottom) = l.anchor;
+        let (x, vw) = match (left, right) {
+            (true, true) => (x, vw + dw),
+            (true, false) => (x, vw),
+            (false, true) => (x + dw, vw),
+            (false, false) => (x + dw / 2, vw),
+        };
+        let (y, vh) = match (top, bottom) {
+            (true, true) => (y, vh + dh),
+            (true, false) => (y, vh),
+            (false, true) => (y + dh, vh),
+            (false, false) => (y + dh / 2, vh),
+        };
+        (x, y, vw.max(1), vh.max(1))
+    }
+
+    /// `get-child-position` (overlay, widget, GdkRectangle*, data) → gboolean: TRUE = el
+    /// rectángulo lo ponemos nosotros.
+    extern "C" fn on_child_position(overlay: Widget, widget: Widget, rect: *mut GdkRectangle, _data: *mut c_void) -> i32 {
+        let va = view_api();
+        let (Some(aw), Some(ah)) = (va.allocated_width, va.allocated_height) else { return 0 };
+        // SAFETY: overlay vivo (estamos en su señal).
+        let (w, h) = unsafe { (aw(overlay) as i64, ah(overlay) as i64) };
+        let mut map = layouts().lock().unwrap();
+        let Some(l) = map.get_mut(&(widget as usize)) else { return 0 };
+        let (x, y, vw, vh) = layout_rect(l, w, h);
+        if rect.is_null() {
+            return 0;
+        }
+        // SAFETY: `rect` es el GdkRectangle de salida de la señal.
+        unsafe {
+            *rect = GdkRectangle { x: x as i32, y: y as i32, width: vw as i32, height: vh as i32 };
+        }
+        1
+    }
+
+    extern "C" fn drop_nothing(_data: *mut c_void, _closure: *mut c_void) {}
+
+    /// Crea la vista dentro del overlay de la ventana `parent`, encima de las que hubiera.
+    pub(super) fn add_view(id: i64, parent: i64, parent_alive: Arc<AtomicBool>, opts: super::ViewOptions) -> Result<ViewHandles, String> {
+        let url = std::ffi::CString::new(opts.url.replace('\0', "")).unwrap();
+        on_main_sync(move || {
+            if !parent_alive.load(Ordering::SeqCst) {
+                return Err("ui: not an open window".to_string());
+            }
+            let api = api().as_ref().map_err(|e| e.clone())?;
+            let va = view_api();
+            let Some(overlay) = overlays().lock().unwrap().get(&parent).copied() else {
+                return Err("ui: this window cannot hold views (this GTK has no GtkOverlay)".to_string());
+            };
+            let (Some(overlay_add), Some(event_box_new)) = (va.overlay_add, va.event_box_new) else {
+                return Err("ui: this window cannot hold views (this GTK has no GtkOverlay)".to_string());
+            };
+            let has = |edge: &str| opts.anchor.split(',').any(|a| a.trim() == edge);
+            // SAFETY: hilo gtk; overlay vivo (parent_alive); widgets recién creados.
+            unsafe {
+                let has_page = !opts.url.is_empty();
+                let widget = if has_page {
+                    let webview = new_webview(api, id, &parent_alive, &opts.bridge, &opts.user_script, super::parse_rgb(&opts.background), opts.page_events)?;
+                    (api.load_uri)(webview, url.as_ptr());
+                    webview
+                } else {
+                    let widget = event_box_new();
+                    if widget.is_null() {
+                        return Err("ui: could not create the view".to_string());
+                    }
+                    match super::parse_rgb(&opts.background) {
+                        // GTK_STATE_FLAG_NORMAL = 0.
+                        Some(rgb) => {
+                            if let Some(f) = va.override_background {
+                                f(widget, 0, &gdk_rgba(Some(rgb)));
+                            }
+                        }
+                        // La clase `background` es el fondo de ventana del tema, y lo sigue.
+                        None => {
+                            if let (Some(ctx), Some(add)) = (va.get_style_context, va.add_class) {
+                                add(ctx(widget), c"background".as_ptr());
+                            }
+                        }
+                    }
+                    widget
+                };
+                layouts().lock().unwrap().insert(
+                    widget as usize,
+                    ViewLayout { frame: (opts.x, opts.y, opts.width, opts.height), base: (0, 0), anchor: (has("left"), has("top"), has("right"), has("bottom")) },
+                );
+                overlay_add(overlay as Widget, widget);
+                (api.show_all)(widget);
+                Ok(ViewHandles { widget: widget as usize, parent_alive })
+            }
+        })
+    }
+
+    /// Las órdenes de una vista, en el hilo gtk.
+    pub(super) fn view_command(h: ViewHandles, cmd: ViewCmd) {
+        on_main(move || {
+            if !h.parent_alive.load(Ordering::SeqCst) {
+                return;
+            }
+            let va = view_api();
+            let widget = h.widget as Widget;
+            // SAFETY: hilo gtk; la vista vive mientras su ventana (parent_alive) y no se quitó.
+            unsafe {
+                match cmd {
+                    ViewCmd::Frame(x, y, w, hh) => {
+                        if let Some(l) = layouts().lock().unwrap().get_mut(&h.widget) {
+                            // El marco nuevo se mide desde el tamaño que el overlay tiene ahora.
+                            l.frame = (x, y, w, hh);
+                            l.base = (0, 0);
+                        }
+                        if let Some(f) = va.queue_resize {
+                            f(widget);
+                        }
+                    }
+                    ViewCmd::Raise | ViewCmd::Lower => {
+                        if let (Some(parent), Some(reorder)) = (va.get_parent, va.overlay_reorder) {
+                            let overlay = parent(widget);
+                            if !overlay.is_null() {
+                                // -1 = encima de todos los superpuestos; 0 = debajo de todos (la
+                                // página de la ventana es el hijo principal, siempre debajo).
+                                reorder(overlay, widget, if matches!(cmd, ViewCmd::Raise) { -1 } else { 0 });
+                            }
+                        }
+                    }
+                    ViewCmd::Visible(on) => {
+                        if let Some(f) = if on { va.show } else { va.hide } {
+                            f(widget);
+                        }
+                    }
+                    ViewCmd::Focus => {
+                        if let Some(f) = va.grab_focus {
+                            f(widget);
+                        }
+                    }
+                }
+            }
+        });
+    }
+
+    /// El marco actual de una vista (con sus anclajes aplicados al tamaño de ahora).
+    pub(super) fn view_frame(h: ViewHandles) -> Result<(i64, i64, i64, i64), String> {
+        on_main_sync(move || {
+            if !h.parent_alive.load(Ordering::SeqCst) {
+                return Err("ui: not an open view".to_string());
+            }
+            let va = view_api();
+            // SAFETY: hilo gtk; la vista vive mientras su ventana.
+            let (w, hh) = unsafe {
+                match (va.get_parent, va.allocated_width, va.allocated_height) {
+                    (Some(parent), Some(aw), Some(ah)) => {
+                        let overlay = parent(h.widget as Widget);
+                        if overlay.is_null() { (0, 0) } else { (aw(overlay) as i64, ah(overlay) as i64) }
+                    }
+                    _ => (0, 0),
+                }
+            };
+            let mut map = layouts().lock().unwrap();
+            let l = map.get_mut(&h.widget).ok_or_else(|| "ui: not an open view".to_string())?;
+            Ok(layout_rect(l, w, hh))
+        })
+    }
+
+    /// Quita la vista de su ventana.
+    pub(super) fn remove_view_async(h: ViewHandles) {
+        on_main(move || {
+            layouts().lock().unwrap().remove(&h.widget);
+            if !h.parent_alive.load(Ordering::SeqCst) {
+                return; // la ventana ya se destruyó, y la vista con ella
+            }
+            if let Some(f) = view_api().destroy {
+                // SAFETY: hilo gtk; la vista sigue viva (su ventana lo está y nadie más la destruye).
+                unsafe { f(h.widget as Widget) };
+            }
+        });
+    }
+
+    /// El WebKitWebView de una ventana o de una vista (ray-surf #550): su content manager (puente
+    /// IPC, shim, script de usuario), el fondo, el inspector en desarrollo y, con `page_events`,
+    /// las señales de carga. Antes vivía dentro de `open_window`; una vista con página necesita
+    /// el mismo. Hilo gtk.
+    #[allow(clippy::too_many_arguments)]
+    unsafe fn new_webview(
+        api: &Api,
+        id: i64,
+        alive: &Arc<AtomicBool>,
+        bridge: &str,
+        user_script: &str,
+        background: Option<(u8, u8, u8)>,
+        page_events: bool,
+    ) -> Result<Widget, String> {
+        // SAFETY: (del llamador) hilo gtk; firmas C de WebKitGTK sobre objetos recién creados.
+        unsafe {
+            {
+                let webview = if let (
+                    Some(ucm_new),
+                    Some(webview_with_ucm),
+                    Some(register),
+                    Some(script_new),
+                    Some(add_script),
+                    Some(_),
+                    Some(_),
+                    Some(_),
+                ) = (
+                    api.ucm_new,
+                    api.webview_new_with_ucm,
+                    api.ucm_register,
+                    api.user_script_new,
+                    api.ucm_add_script,
+                    api.js_result_get_value,
+                    api.jsc_is_string,
+                    api.jsc_to_string,
+                ) {
+                    let ucm = ucm_new();
+                    if ucm.is_null() {
+                        return Err("ui: could not create the content manager".to_string());
+                    }
+                    // WEBKIT_USER_CONTENT_INJECT_TOP_FRAME = 1; INJECTION_TIME_START = 0.
+                    let shim = std::ffi::CString::new(super::RAY_JS_SHIM).unwrap();
+                    let script = script_new(shim.as_ptr(), 1, 0, std::ptr::null(), std::ptr::null());
+                    // ray-surf #529: con el puente apagado la página no recibe `window.ray`.
+                    if !script.is_null() && bridge != "off" {
+                        add_script(ucm, script);
+                    }
+                    // ray-surf #528: el script del programa, tras el shim y antes que los de
+                    // la página; un NUL dentro lo deja sin script (no es JavaScript válido).
+                    if !user_script.is_empty()
+                        && let Ok(user) = std::ffi::CString::new(super::user_script_source(&user_script))
+                    {
+                        let script = script_new(user.as_ptr(), 1, 0, std::ptr::null(), std::ptr::null());
+                        if !script.is_null() {
+                            add_script(ucm, script);
+                        }
+                    }
+                    let _ = register(ucm, c"ray".as_ptr());
+                    let ctx = Box::into_raw(Box::new(MsgCtx { id, alive: alive.clone() }));
+                    (api.signal_connect3)(
+                        ucm,
+                        c"script-message-received::ray".as_ptr(),
+                        on_script_message,
+                        ctx as *mut c_void,
+                        drop_msg_ctx,
+                        0,
+                    );
+                    webview_with_ucm(ucm)
+                } else {
+                    (api.webview_new)()
+                };
+                if webview.is_null() {
+                    return Err("ui: could not create the webview".to_string());
+                }
+                // M327: el fondo del webview hasta que la página pinte (WebKitGTK 2.8+).
+                if let (Some(rgb), Some(f)) = (background, api.webview_set_background_color) {
+                    f(webview, &gdk_rgba(Some(rgb)));
+                }
+                // M231: el inspector de WebKitGTK (menú contextual "Inspect Element") solo en dev.
+                if super::devtools_enabled()
+                    && let (Some(get_settings), Some(set_extras)) = (api.view_get_settings, api.settings_set_dev_extras)
+                {
+                    let settings = get_settings(webview);
+                    if !settings.is_null() {
+                        set_extras(settings, 1);
+                    }
+                }
+                // ray-surf #528: la carga de la página, como eventos de la ventana. Un ctx por
+                // señal (cada una lo libera con su GClosureNotify); el estado que comparten
+                // (¿falló la carga?, la última URL contada) va en un Arc.
+                if page_events {
+                    let state = Arc::new(PageState::default());
+                    let ctx = || Box::into_raw(Box::new(PageCtx { id, state: state.clone() })) as *mut c_void;
+                    // SAFETY: mismo símbolo `g_signal_connect_data`; el handler de `load-changed`
+                    // recibe (webview, WebKitLoadEvent, data) y el de `load-failed` cinco
+                    // argumentos con retorno gboolean: se castean al alias de la llamada, que solo
+                    // transporta el puntero.
+                    let changed = std::mem::transmute::<extern "C" fn(Widget, i32, *mut c_void), extern "C" fn(Widget, *mut c_void, *mut c_void)>(on_load_changed);
+                    let failed = std::mem::transmute::<
+                        extern "C" fn(Widget, i32, *const std::ffi::c_char, *mut c_void, *mut c_void) -> i32,
+                        extern "C" fn(Widget, *mut c_void, *mut c_void) -> i32,
+                    >(on_load_failed);
+                    (api.signal_connect3)(webview, c"load-changed".as_ptr(), changed, ctx(), drop_page_ctx, 0);
+                    (api.signal_connect_ret)(webview, c"load-failed".as_ptr(), failed, ctx(), drop_page_ctx, 0);
+                    (api.signal_connect3)(webview, c"notify::title".as_ptr(), on_page_title, ctx(), drop_page_ctx, 0);
+                    (api.signal_connect3)(webview, c"notify::uri".as_ptr(), on_page_uri, ctx(), drop_page_ctx, 0);
+                }
+                Ok(webview)
+            }
+        }
+    }
+
     pub(super) fn open_window(
         id: i64,
         title: &str,
@@ -10598,76 +11058,7 @@ mod gtk {
                 // clásico SIN puente — una feature nueva jamás rompe ui.open en distros
                 // viejas (los mensajes simplemente no llegan; documentado).
                 register_scheme_once(api); // M227: antes del primer webview
-                let webview = if let (
-                    Some(ucm_new),
-                    Some(webview_with_ucm),
-                    Some(register),
-                    Some(script_new),
-                    Some(add_script),
-                    Some(_),
-                    Some(_),
-                    Some(_),
-                ) = (
-                    api.ucm_new,
-                    api.webview_new_with_ucm,
-                    api.ucm_register,
-                    api.user_script_new,
-                    api.ucm_add_script,
-                    api.js_result_get_value,
-                    api.jsc_is_string,
-                    api.jsc_to_string,
-                ) {
-                    let ucm = ucm_new();
-                    if ucm.is_null() {
-                        return Err("ui: could not create the content manager".to_string());
-                    }
-                    // WEBKIT_USER_CONTENT_INJECT_TOP_FRAME = 1; INJECTION_TIME_START = 0.
-                    let shim = std::ffi::CString::new(super::RAY_JS_SHIM).unwrap();
-                    let script = script_new(shim.as_ptr(), 1, 0, std::ptr::null(), std::ptr::null());
-                    // ray-surf #529: con el puente apagado la página no recibe `window.ray`.
-                    if !script.is_null() && opts.bridge != "off" {
-                        add_script(ucm, script);
-                    }
-                    // ray-surf #528: el script del programa, tras el shim y antes que los de
-                    // la página; un NUL dentro lo deja sin script (no es JavaScript válido).
-                    if !opts.user_script.is_empty()
-                        && let Ok(user) = std::ffi::CString::new(super::user_script_source(&opts.user_script))
-                    {
-                        let script = script_new(user.as_ptr(), 1, 0, std::ptr::null(), std::ptr::null());
-                        if !script.is_null() {
-                            add_script(ucm, script);
-                        }
-                    }
-                    let _ = register(ucm, c"ray".as_ptr());
-                    let ctx = Box::into_raw(Box::new(MsgCtx { id, alive: alive2.clone() }));
-                    (api.signal_connect3)(
-                        ucm,
-                        c"script-message-received::ray".as_ptr(),
-                        on_script_message,
-                        ctx as *mut c_void,
-                        drop_msg_ctx,
-                        0,
-                    );
-                    webview_with_ucm(ucm)
-                } else {
-                    (api.webview_new)()
-                };
-                if webview.is_null() {
-                    return Err("ui: could not create the webview".to_string());
-                }
-                // M327: el fondo del webview hasta que la página pinte (WebKitGTK 2.8+).
-                if let (Some(rgb), Some(f)) = (super::effective_background(&opts), api.webview_set_background_color) {
-                    f(webview, &gdk_rgba(Some(rgb)));
-                }
-                // M231: el inspector de WebKitGTK (menú contextual "Inspect Element") solo en dev.
-                if super::devtools_enabled()
-                    && let (Some(get_settings), Some(set_extras)) = (api.view_get_settings, api.settings_set_dev_extras)
-                {
-                    let settings = get_settings(webview);
-                    if !settings.is_null() {
-                        set_extras(settings, 1);
-                    }
-                }
+                let webview = new_webview(api, id, &alive2, &opts.bridge, &opts.user_script, super::effective_background(&opts), opts.page_events)?;
                 // M148: el hijo de la ventana es un GtkBox vertical — menubar (si hay menús
                 // declarados) arriba, webview expandido debajo. GTK posee todo el árbol.
                 const ORIENTATION_VERTICAL: i32 = 1;
@@ -10688,29 +11079,36 @@ mod gtk {
                     drop_focus_ctx,
                     0,
                 );
-                // ray-surf #528: la carga de la página, como eventos de la ventana. Un ctx por
-                // señal (cada una lo libera con su GClosureNotify); el estado que comparten
-                // (¿falló la carga?, la última URL contada) va en un Arc.
-                if opts.page_events {
-                    let state = Arc::new(PageState::default());
-                    let ctx = || Box::into_raw(Box::new(PageCtx { id, state: state.clone() })) as *mut c_void;
-                    // SAFETY: mismo símbolo `g_signal_connect_data`; el handler de `load-changed`
-                    // recibe (webview, WebKitLoadEvent, data) y el de `load-failed` cinco
-                    // argumentos con retorno gboolean: se castean al alias de la llamada, que solo
-                    // transporta el puntero.
-                    let changed = std::mem::transmute::<extern "C" fn(Widget, i32, *mut c_void), extern "C" fn(Widget, *mut c_void, *mut c_void)>(on_load_changed);
-                    let failed = std::mem::transmute::<
-                        extern "C" fn(Widget, i32, *const std::ffi::c_char, *mut c_void, *mut c_void) -> i32,
-                        extern "C" fn(Widget, *mut c_void, *mut c_void) -> i32,
-                    >(on_load_failed);
-                    (api.signal_connect3)(webview, c"load-changed".as_ptr(), changed, ctx(), drop_page_ctx, 0);
-                    (api.signal_connect_ret)(webview, c"load-failed".as_ptr(), failed, ctx(), drop_page_ctx, 0);
-                    (api.signal_connect3)(webview, c"notify::title".as_ptr(), on_page_title, ctx(), drop_page_ctx, 0);
-                    (api.signal_connect3)(webview, c"notify::uri".as_ptr(), on_page_uri, ctx(), drop_page_ctx, 0);
-                }
-                (api.box_pack_start)(content, webview, 1, 1, 0);
+                // ray-surf #550: la página va dentro de un GtkOverlay; las vistas de la ventana
+                // son sus hijos superpuestos. Sin GtkOverlay (GTK < 3.2), como antes y sin vistas.
+                let va = view_api();
+                let body = match va.overlay_new {
+                    Some(overlay_new) => {
+                        let overlay = overlay_new();
+                        (api.container_add)(overlay, webview);
+                        // SAFETY: el handler recibe cuatro argumentos con retorno gboolean; se
+                        // castea al alias de la llamada, que solo transporta el puntero.
+                        let position = std::mem::transmute::<
+                            extern "C" fn(Widget, Widget, *mut GdkRectangle, *mut c_void) -> i32,
+                            extern "C" fn(Widget, *mut c_void, *mut c_void) -> i32,
+                        >(on_child_position);
+                        (api.signal_connect_ret)(overlay, c"get-child-position".as_ptr(), position, std::ptr::null_mut(), drop_nothing, 0);
+                        overlays().lock().unwrap().insert(id, overlay as usize);
+                        overlay
+                    }
+                    None => webview,
+                };
+                (api.box_pack_start)(content, body, 1, 1, 0);
                 (api.container_add)(window, content);
-                (api.load_uri)(webview, url.as_ptr());
+                // Una ventana sin página (url "") es un contenedor de vistas: su webview no carga
+                // nada y no se enseña; se ve el fondo de la ventana.
+                if url.as_bytes().is_empty() {
+                    if let Some(f) = va.set_no_show_all {
+                        f(webview, 1);
+                    }
+                } else {
+                    (api.load_uri)(webview, url.as_ptr());
+                }
                 let delete_ctx = Box::into_raw(Box::new(DestroyCtx { id, alive: alive2.clone() }));
                 (api.signal_connect_ret)(
                     window,

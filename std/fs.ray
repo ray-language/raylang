@@ -123,8 +123,10 @@ pub fn remove_dir(path: string) -> Result<int, string> {
 }
 
 // M216 (ray-sublime #26): lo que toda suite de tests que toca el disco acaba escribiendo a mano.
-/// Removes `path` and EVERYTHING under it (files and subdirectories); `Err` if it does not exist
-/// or cannot be removed. `remove_dir` only removes an empty directory.
+/// Removes `path` and EVERYTHING under it (files and subdirectories), like `rm -r`: a directory
+/// with its whole tree, a single file, or a symlink (the link itself — what it points to is left
+/// alone). `Err` if it does not exist or cannot be removed. `remove_dir` only removes an empty
+/// directory.
 pub fn remove_all(path: string) -> Result<int, string> {
     let r = __remove_all(path);
     if (r[0] == "ok") { Result.Ok(0) } else { Result.Err(r[1]) }
@@ -603,6 +605,13 @@ pub fn chmod(path: string, mode: int) -> Result<int, string> {
 // re-examina, no como una bitácora exacta. `close(h)` detiene el watch. ---
 /// One filesystem change: `kind` is "create", "modify", "remove", "rename" or "other", and
 /// `path` is the affected file or directory.
+///
+/// `path` is the REAL path, with symlinks resolved: watching `/var/folders/…` on macOS reports
+/// `/private/var/folders/…`; compare against `real_path` of the folder you watch. A rename
+/// reports "rename" for the old path and for the new one, as two events. Events are a hint, not a
+/// log: the system may repeat one, report an old "create" again next to a later change, or merge
+/// several (macOS does all three), so treat an event as "something changed at `path`" and look at
+/// the path (`exists`, `stat`) to learn what.
 pub struct WatchEvent {
     kind: string,
     path: string,
@@ -610,7 +619,8 @@ pub struct WatchEvent {
 
 /// Watches a file or a directory (directories recursively) for changes, via kernel events —
 /// not mtime polling. Returns a watch handle; read events with `next_event` and stop with
-/// `close(h)`.
+/// `close(h)`. Each event is a `WatchEvent`: see it for the values of `kind` and what to expect
+/// of them.
 pub fn watch(path: string) -> Result<int, string> {
     let r = __watch(path);
     if (r[0] == "ok") {

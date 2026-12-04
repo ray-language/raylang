@@ -6,6 +6,19 @@ Todas las versiones notables de raylang. El formato sigue el espíritu de
 
 ## Sin publicar
 
+- **`fs.remove_all` quita también un archivo suelto o un enlace** (ray-webos #539), como `rm -r`.
+  Sobre un archivo daba `Not a directory`; de un enlace quita el enlace, no su destino.
+- **`ray fmt` ya no parte la cabecera de un `for` que cabe** (raynative #520). Cuando una línea
+  del cuerpo pasaba del ancho y no se podía partir, el formateador repartía la llamada de la
+  cabecera (`for ev in drain(\n    app\n) {`) y dejaba igual la línea larga.
+- **El aviso de rangos de dependencias sale al resolver, no en cada orden** (ray-surf #533):
+  `'net' resolves to … outside the range … that mcp asks for` se repetía en cada `ray check`,
+  `run` y `test`. Ahora sale cuando la resolución descarga algo y en `ray update`.
+- **Documentación**: `ui.clipboard_read`/`clipboard_write` dicen que son solo de escritorio
+  (ray-remote #522); `MenuItem.icon` remite a las formas de `TabItem.icon` y dice dónde vale cada
+  una (raynative #521); `fs.WatchEvent` dice que `path` es la ruta real y que los eventos pueden
+  repetirse o agruparse, y `fs.watch` remite a él (ray-sublime #523).
+
 ## 1.27.122 — 2026-12-03
 
 - **`std/ui` — `set_accent(h, "#rrggbb")`: el color de la app en las barras nativas del teléfono**

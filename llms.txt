@@ -429,7 +429,7 @@ crosses a fiber boundary is data or a named function.
    passwords: `crypto.password_hash(p)` to store, `crypto.password_verify(p, stored)` to check
    (PBKDF2-HMAC-SHA256, never `sha256(password)`) ·
    `fs.read_file(p) fs.write_file(p, s) fs.write_file_mode(p, s, 384) (born 0o600: a private key is never world-readable; fs.mkdir_mode(p, 448) for a 0o700 folder) fs.exists(p) fs.is_dir(p) (is_dir/is_file FOLLOW symlinks; fs.stat(p).kind == "symlink" sees one) fs.list_dir(p) fs.mkdir(p) (creates missing parents, like mkdir -p; existing dir is not an error)
-   fs.copy_file(a, b) fs.copy_all(src, dst) fs.remove_all(p) fs.make_temp_dir(prefix)
+   fs.copy_file(a, b) fs.copy_all(src, dst) fs.remove_all(p) (like rm -r: a folder, a single file, or a symlink itself) fs.make_temp_dir(prefix)
    fs.data_dir(app) fs.cache_dir(app)` (→ `Result<string, string>`: the app's own data / cache folder on
    every platform, CREATED if missing — use it instead of building paths from `env("HOME")`. On the phone
    `$HOME` is the app sandbox: on iOS its root is read-only and `data_dir` gives
@@ -738,7 +738,7 @@ elsewhere; WebKit has no `prefers-reduced-transparency`, so tell the page yourse
 (`light|medium|heavy|soft|rigid|selection|success|warning|error`: UIKit generators on iOS, `HapticFeedbackConstants`
 on Android from a shell ≥ 1.27.91, the Force Touch trackpad on macOS, no-op elsewhere), ANDROID ONLY `ui.system_sounds("notification"|"alarm"|"ringtone")` →
 `[SystemSound { id, title }]`, `ui.play_system_sound(id)` (or just the kind = the user's default) and `ui.stop_system_sound()`
-(`Err` on iOS and desktop: ship your own sound file there), `ui.reveal(p)`, `ui.clipboard_write(s)`/`ui.clipboard_read()`. Under
+(`Err` on iOS and desktop: ship your own sound file there), `ui.reveal(p)`, `ui.clipboard_write(s)`/`ui.clipboard_read()` (desktop only: `Err` on iOS and Android, use the page's `navigator.clipboard` there). Under
 `ray dev` the window live-reloads on asset changes and the webview devtools are on; otherwise they
 are off (`ray run --devtools`, or a native/bundled build with `--devtools`, turns them on): no
 "Inspect Element". The webview's own context menu (Look Up, Translate, Services…) still appears on

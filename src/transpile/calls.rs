@@ -1008,7 +1008,12 @@ impl Transpiler {
                 let (rust_fn, two_args, map_unit) = match ffn {
                     "mkdir" => ("std::fs::create_dir_all", false, false),
                     "remove_dir" => ("std::fs::remove_dir", false, false),
-                    "remove_all" => ("std::fs::remove_dir_all", false, false),
+                    // ray-webos #539: también un archivo o un enlace, igual que la VM (`fs_tagged`).
+                    "remove_all" => (
+                        "(|__p: &str| match std::fs::symlink_metadata(__p) { Ok(__m) if !__m.is_dir() => std::fs::remove_file(__p).or_else(|__e| if __m.file_type().is_symlink() { std::fs::remove_dir(__p) } else { Err(__e) }), _ => std::fs::remove_dir_all(__p) })",
+                        false,
+                        false,
+                    ),
                     "rename" => ("std::fs::rename", true, false),
                     _ => ("std::fs::copy", true, true), // copy devuelve u64 → .map(|_| ())
                 };

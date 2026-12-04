@@ -57,9 +57,7 @@ struct ZipEntry {
 
 fn collect(root: string, rel: string, top: string, out: [ZipEntry]) -> Result<int, string> {
     var n = 0;
-    for name in sort(
-        fs.list_dir(root)?
-    ) {
+    for name in sort(fs.list_dir(root)?) {
         let path = root + "/" + name;
         let entry_name = if (rel == "") { top + "/" + name } else { rel + "/" + name };
         if (fs.is_dir(path)) {

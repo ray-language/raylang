@@ -542,6 +542,8 @@ enum Win {
         mac: Option<mac::ViewHandles>,
         #[cfg(target_os = "linux")]
         gtk: Option<gtk::ViewHandles>,
+        #[cfg(windows)]
+        win: Option<win::ViewHandles>,
     },
     #[cfg(target_os = "macos")]
     Mac {
@@ -829,6 +831,8 @@ fn add_view_registered(id: i64, window: i64, opts: &ViewOptions) -> Result<(), S
                         mac: None,
                         #[cfg(target_os = "linux")]
                         gtk: None,
+                        #[cfg(windows)]
+                        win: None,
                     },
                     closed: false,
                     intercept_close: false,
@@ -863,9 +867,59 @@ fn add_view_registered(id: i64, window: i64, opts: &ViewOptions) -> Result<(), S
             );
             Ok(())
         }
+        #[cfg(windows)]
+        Win::Windows { hwnd, .. } => {
+            let hwnd = *hwnd;
+            drop(map);
+            let handles = win::add_view(id, hwnd, opts.clone())?;
+            windows().lock().unwrap().insert(
+                id,
+                WinState { win: Win::View { parent: window, frame, has_page, win: Some(handles) }, closed: false, intercept_close: false },
+            );
+            Ok(())
+        }
         #[allow(unreachable_patterns)]
-        _ => Err("ui: views are not available on this platform yet (macOS and Linux, and the headless backend for tests)".to_string()),
+        _ => Err("ui: views are not available in the mobile shells".to_string()),
     }
+}
+
+/// ray-surf #550 (GTK y Windows, donde el marco de una vista lo ponemos nosotros en cada cambio
+/// de tamaño; AppKit lo hace con su máscara de autoajuste).
+#[cfg(any(target_os = "linux", windows))]
+/// Dónde va una vista: el marco pedido, el tamaño que tenía el contenedor cuando se pidió
+/// (`(0, 0)` = aún no se sabe) y los bordes a los que está anclada (izq., arriba, der., abajo).
+struct ViewLayout {
+    frame: (i64, i64, i64, i64),
+    base: (i64, i64),
+    anchor: (bool, bool, bool, bool),
+}
+
+#[cfg(any(target_os = "linux", windows))]
+/// El rectángulo de una vista en un contenedor de `w` × `h`: su marco, movido o estirado por
+/// sus anclajes según cuánto cambió el contenedor desde que se pidió el marco.
+fn layout_rect(l: &mut ViewLayout, w: i64, h: i64) -> (i64, i64, i64, i64) {
+    if l.base == (0, 0) && w > 1 && h > 1 {
+        l.base = (w, h);
+    }
+    let (x, y, vw, vh) = l.frame;
+    if l.base == (0, 0) {
+        return (x, y, vw, vh);
+    }
+    let (dw, dh) = (w - l.base.0, h - l.base.1);
+    let (left, top, right, bottom) = l.anchor;
+    let (x, vw) = match (left, right) {
+        (true, true) => (x, vw + dw),
+        (true, false) => (x, vw),
+        (false, true) => (x + dw, vw),
+        (false, false) => (x + dw / 2, vw),
+    };
+    let (y, vh) = match (top, bottom) {
+        (true, true) => (y, vh + dh),
+        (true, false) => (y, vh),
+        (false, true) => (y + dh, vh),
+        (false, false) => (y + dh / 2, vh),
+    };
+    (x, y, vw.max(1), vh.max(1))
 }
 
 /// ray-surf #550: las órdenes de una vista (`view_frame`, `raise`, `lower`, `visible`). `None`
@@ -911,7 +965,21 @@ fn view_op(id: i64, op: &str, arg: &str) -> Option<Result<(), String>> {
         Win::View { gtk, .. } => gtk.clone(),
         _ => None,
     };
+    #[cfg(windows)]
+    let native_win = match &state.win {
+        Win::View { win, .. } => win.clone(),
+        _ => None,
+    };
     drop(map);
+    #[cfg(windows)]
+    if let Some(h) = native_win {
+        match cmd {
+            Cmd::Frame(x, y, w, hh) => win::view_command(h, win::ViewCmd::Frame(x, y, w, hh)),
+            Cmd::Raise => win::view_command(h, win::ViewCmd::Raise),
+            Cmd::Lower => win::view_command(h, win::ViewCmd::Lower),
+            Cmd::Visible(on) => win::view_command(h, win::ViewCmd::Visible(on)),
+        }
+    }
     #[cfg(target_os = "linux")]
     if let Some(h) = native_gtk {
         match cmd {
@@ -2000,6 +2068,12 @@ pub fn window_frame(id: i64) -> Result<(i64, i64, i64, i64), String> {
                 drop(map);
                 return gtk::view_frame(h);
             }
+            #[cfg(windows)]
+            if let Win::View { win: Some(h), .. } = &state.win {
+                let h = h.clone();
+                drop(map);
+                return win::view_frame(h);
+            }
             Ok(*frame)
         }
         #[cfg(any(target_os = "ios", target_os = "android", feature = "ui-shell"))]
@@ -2949,9 +3023,19 @@ pub fn eval_js(id: i64, js: &str) -> Result<(), String> {
                     Win::View { gtk, .. } => gtk.clone(),
                     _ => None,
                 };
+                #[cfg(windows)]
+                let native_win = match &w.win {
+                    Win::View { win, .. } => win.clone(),
+                    _ => None,
+                };
                 drop(map);
                 if ui_trace() {
                     eprintln!("[ui] eval {id} {js}");
+                }
+                // En Windows la vista es una ventana hija con su propio contexto.
+                #[cfg(windows)]
+                if let Some(h) = native_win {
+                    win::eval_js(h.hwnd, h.alive, js);
                 }
                 #[cfg(target_os = "macos")]
                 if let Some(h) = native {
@@ -4204,6 +4288,11 @@ pub fn focus_window(id: i64) -> Result<(), String> {
                 Some(WinState { win: Win::View { gtk, .. }, .. }) => gtk.clone(),
                 _ => None,
             };
+            #[cfg(windows)]
+            let native_win = match map.get(&id) {
+                Some(WinState { win: Win::View { win, .. }, .. }) => win.clone(),
+                _ => None,
+            };
             drop(map);
             if ui_trace() {
                 eprintln!("[ui] focus view {id}");
@@ -4215,6 +4304,10 @@ pub fn focus_window(id: i64) -> Result<(), String> {
             #[cfg(target_os = "linux")]
             if let Some(h) = native_gtk {
                 gtk::view_command(h, gtk::ViewCmd::Focus);
+            }
+            #[cfg(windows)]
+            if let Some(h) = native_win {
+                win::view_command(h, win::ViewCmd::Focus);
             }
             push_event("focused", id, "");
             Ok(())
@@ -4323,6 +4416,10 @@ pub fn close_window(id: i64) {
             #[cfg(target_os = "linux")]
             if let Some(WinState { win: Win::View { gtk: Some(h), .. }, .. }) = removed {
                 gtk::remove_view_async(h);
+            }
+            #[cfg(windows)]
+            if let Some(WinState { win: Win::View { win: Some(h), .. }, .. }) = removed {
+                win::remove_view_async(h);
             }
         }
         // §80b: la fila del shell — el evento `closed` ya lo emitió el mark_closed genérico;
@@ -10689,44 +10786,10 @@ mod gtk {
         overlays().lock().unwrap().remove(&id);
     }
 
-    /// Dónde va una vista: el marco pedido, el tamaño que tenía el overlay cuando se pidió
-    /// (`(0, 0)` = aún no se sabe) y los bordes a los que está anclada (izq., arriba, der., abajo).
-    struct ViewLayout {
-        frame: (i64, i64, i64, i64),
-        base: (i64, i64),
-        anchor: (bool, bool, bool, bool),
-    }
-
-    fn layouts() -> &'static std::sync::Mutex<std::collections::HashMap<usize, ViewLayout>> {
-        static MAP: std::sync::OnceLock<std::sync::Mutex<std::collections::HashMap<usize, ViewLayout>>> = std::sync::OnceLock::new();
+    /// El marco y los anclajes de cada vista, por widget.
+    fn layouts() -> &'static std::sync::Mutex<std::collections::HashMap<usize, super::ViewLayout>> {
+        static MAP: std::sync::OnceLock<std::sync::Mutex<std::collections::HashMap<usize, super::ViewLayout>>> = std::sync::OnceLock::new();
         MAP.get_or_init(Default::default)
-    }
-
-    /// El rectángulo de una vista en un overlay de `w` × `h`: su marco, movido o estirado por
-    /// sus anclajes según cuánto cambió el overlay desde que se pidió el marco.
-    fn layout_rect(l: &mut ViewLayout, w: i64, h: i64) -> (i64, i64, i64, i64) {
-        if l.base == (0, 0) && w > 1 && h > 1 {
-            l.base = (w, h);
-        }
-        let (x, y, vw, vh) = l.frame;
-        if l.base == (0, 0) {
-            return (x, y, vw, vh);
-        }
-        let (dw, dh) = (w - l.base.0, h - l.base.1);
-        let (left, top, right, bottom) = l.anchor;
-        let (x, vw) = match (left, right) {
-            (true, true) => (x, vw + dw),
-            (true, false) => (x, vw),
-            (false, true) => (x + dw, vw),
-            (false, false) => (x + dw / 2, vw),
-        };
-        let (y, vh) = match (top, bottom) {
-            (true, true) => (y, vh + dh),
-            (true, false) => (y, vh),
-            (false, true) => (y + dh, vh),
-            (false, false) => (y + dh / 2, vh),
-        };
-        (x, y, vw.max(1), vh.max(1))
     }
 
     /// `get-child-position` (overlay, widget, GdkRectangle*, data) → gboolean: TRUE = el
@@ -10738,7 +10801,7 @@ mod gtk {
         let (w, h) = unsafe { (aw(overlay) as i64, ah(overlay) as i64) };
         let mut map = layouts().lock().unwrap();
         let Some(l) = map.get_mut(&(widget as usize)) else { return 0 };
-        let (x, y, vw, vh) = layout_rect(l, w, h);
+        let (x, y, vw, vh) = super::layout_rect(l, w, h);
         if rect.is_null() {
             return 0;
         }
@@ -10797,7 +10860,7 @@ mod gtk {
                 };
                 layouts().lock().unwrap().insert(
                     widget as usize,
-                    ViewLayout { frame: (opts.x, opts.y, opts.width, opts.height), base: (0, 0), anchor: (has("left"), has("top"), has("right"), has("bottom")) },
+                    super::ViewLayout { frame: (opts.x, opts.y, opts.width, opts.height), base: (0, 0), anchor: (has("left"), has("top"), has("right"), has("bottom")) },
                 );
                 overlay_add(overlay as Widget, widget);
                 (api.show_all)(widget);
@@ -10871,7 +10934,7 @@ mod gtk {
             };
             let mut map = layouts().lock().unwrap();
             let l = map.get_mut(&h.widget).ok_or_else(|| "ui: not an open view".to_string())?;
-            Ok(layout_rect(l, w, hh))
+            Ok(super::layout_rect(l, w, hh))
         })
     }
 
@@ -13603,6 +13666,9 @@ mod win {
                             let _ = c.SetBounds(rc);
                         }
                     }
+                    // ray-surf #550: las vistas de esta ventana, a su sitio (marco y anclajes).
+                    // SAFETY: hilo 1, ventana viva.
+                    unsafe { layout_views(hwnd) };
                     // M441 (rayreq #316): maximizar/restaurar/`set_size` (fuera del arrastre) →
                     // `frame`; minimizada no (el marco no es útil).
                     if !ctx.in_size_move && wparam.0 as u32 != SIZE_MINIMIZED {
@@ -13725,6 +13791,7 @@ mod win {
                     // pone a 0 para que nadie lo vuelva a leer.
                     unsafe {
                         SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
+                        view_layouts().lock().unwrap().remove(&(hwnd.0 as usize));
                         let ctx = Box::from_raw(ctx_ptr);
                         if ctx.alive.swap(false, Ordering::SeqCst) {
                             super::push_event("closed", ctx.id, "");
@@ -14722,6 +14789,234 @@ mod win {
         Ok((controller, webview))
     }
 
+    // ── ray-surf #550: vistas dentro de una ventana ─────────────────────────────────────────
+    // Una vista es una ventana HIJA (WS_CHILD) de la misma clase que las ventanas: su WinCtx lleva
+    // el id de la vista, así que el WebView2 de una vista con página, su `eval_js` y sus mensajes
+    // son los de siempre. El marco y los anclajes los aplica el WM_SIZE de la ventana madre.
+
+    /// Lo nativo de una vista: su HWND y su `alive` (lo apaga su WM_DESTROY, también cuando la
+    /// destruye la ventana madre al cerrarse).
+    #[derive(Clone, Debug)]
+    pub(super) struct ViewHandles {
+        pub hwnd: usize,
+        pub alive: Arc<AtomicBool>,
+    }
+
+    #[derive(Clone, Copy)]
+    pub(super) enum ViewCmd {
+        Frame(i64, i64, i64, i64),
+        Raise,
+        Lower,
+        Visible(bool),
+        Focus,
+    }
+
+    /// El marco y los anclajes de cada vista, por HWND de la vista, con el HWND de su ventana.
+    fn view_layouts() -> &'static std::sync::Mutex<HashMap<usize, (usize, super::ViewLayout)>> {
+        static MAP: std::sync::OnceLock<std::sync::Mutex<HashMap<usize, (usize, super::ViewLayout)>>> = std::sync::OnceLock::new();
+        MAP.get_or_init(Default::default)
+    }
+
+    unsafe fn client_size(hwnd: HWND) -> (i64, i64) {
+        let mut rc = RECT::default();
+        // SAFETY: (del llamador) hwnd vivo en el hilo 1.
+        unsafe {
+            let _ = GetClientRect(hwnd, &mut rc);
+        }
+        ((rc.right - rc.left) as i64, (rc.bottom - rc.top) as i64)
+    }
+
+    /// Recoloca las vistas de `parent` según su tamaño de ahora (lo llama su WM_SIZE). Los
+    /// rectángulos se calculan con el cerrojo y se aplican SIN él: `SetWindowPos` manda WM_SIZE a
+    /// la vista, que vuelve a entrar aquí.
+    unsafe fn layout_views(parent: HWND) {
+        // SAFETY: (del llamador) hilo 1, ventana viva.
+        let (w, h) = unsafe { client_size(parent) };
+        let moves: Vec<(usize, (i64, i64, i64, i64))> = {
+            let mut map = view_layouts().lock().unwrap();
+            map.iter_mut().filter(|(_, (p, _))| *p == parent.0 as usize).map(|(child, (_, l))| (*child, super::layout_rect(l, w, h))).collect()
+        };
+        for (child, (x, y, vw, vh)) in moves {
+            // SAFETY: la vista sigue viva: sale del mapa antes de destruirse.
+            unsafe {
+                let _ = SetWindowPos(HWND(child as *mut _), None, x as i32, y as i32, vw as i32, vh as i32, SWP_NOZORDER | SWP_NOACTIVATE);
+            }
+        }
+    }
+
+    /// Crea la vista dentro de la ventana `parent`, encima de lo que hubiera.
+    pub(super) fn add_view(id: i64, parent: usize, opts: super::ViewOptions) -> Result<ViewHandles, String> {
+        let alive = Arc::new(AtomicBool::new(true));
+        let alive2 = alive.clone();
+        let hwnd = on_main_sync(move || {
+            // SAFETY: todo corre en el hilo 1, dueño de las ventanas; las estructuras son propias.
+            unsafe {
+                let parent = HWND(parent as *mut _);
+                let instance = GetModuleHandleW(None).map_err(|e| format!("ui: GetModuleHandle: {e}"))?;
+                let has = |edge: &str| opts.anchor.split(',').any(|a| a.trim() == edge);
+                let mut layout = super::ViewLayout { frame: (opts.x, opts.y, opts.width, opts.height), base: (0, 0), anchor: (has("left"), has("top"), has("right"), has("bottom")) };
+                let (pw, ph) = client_size(parent);
+                let (x, y, w, h) = super::layout_rect(&mut layout, pw, ph);
+                let hwnd = CreateWindowExW(
+                    WINDOW_EX_STYLE(0),
+                    windows::core::w!("RayUiWindow"),
+                    PCWSTR::null(),
+                    WINDOW_STYLE(WS_CHILD.0 | WS_VISIBLE.0 | WS_CLIPSIBLINGS.0 | WS_CLIPCHILDREN.0),
+                    x as i32,
+                    y as i32,
+                    w as i32,
+                    h as i32,
+                    Some(parent),
+                    None,
+                    Some(instance.into()),
+                    None,
+                )
+                .map_err(|e| format!("ui: could not create the view: {e}"))?;
+                // Sin página, el HWND se borra de su color: el pedido o, por defecto, el de
+                // ventana del sistema (COLOR_WINDOW), como COLORREF 0x00BBGGRR.
+                let background = match super::parse_rgb(&opts.background) {
+                    Some((r, g, b)) => (b as u32) << 16 | (g as u32) << 8 | r as u32,
+                    None => windows::Win32::Graphics::Gdi::GetSysColor(windows::Win32::Graphics::Gdi::COLOR_WINDOW),
+                };
+                let ctx = Box::new(WinCtx {
+                    id,
+                    alive: alive2,
+                    controller: None,
+                    webview: None,
+                    menu_tags: HashMap::new(),
+                    accels: Accels::default(),
+                    min_track: (0, 0),
+                    fullscreen_saved: None,
+                    background: Some(background),
+                    drops_script: None,
+                    in_size_move: false,
+                    frame_armed: false,
+                });
+                SetWindowLongPtrW(hwnd, GWLP_USERDATA, Box::into_raw(ctx) as isize);
+                view_layouts().lock().unwrap().insert(hwnd.0 as usize, (parent.0 as usize, layout));
+                // Encima de sus hermanas, incluido el WebView2 de la página de la ventana.
+                let _ = SetWindowPos(hwnd, Some(HWND_TOP), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+                if !opts.url.is_empty() {
+                    match attach_webview(hwnd, id, &opts.url) {
+                        Ok((controller, webview)) => {
+                            if let Some(rgb) = super::parse_rgb(&opts.background) {
+                                apply_webview_background(&controller, Some(rgb));
+                            }
+                            let ctx_ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut WinCtx;
+                            if !ctx_ptr.is_null() {
+                                (*ctx_ptr).controller = Some(controller);
+                                (*ctx_ptr).webview = Some(webview);
+                            }
+                        }
+                        Err(e) => {
+                            view_layouts().lock().unwrap().remove(&(hwnd.0 as usize));
+                            // Sin `closed`: la vista no llegó a existir para el programa.
+                            let ctx_ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut WinCtx;
+                            if !ctx_ptr.is_null() {
+                                (*ctx_ptr).alive.store(false, Ordering::SeqCst);
+                            }
+                            let _ = DestroyWindow(hwnd);
+                            return Err(e);
+                        }
+                    }
+                }
+                Ok(hwnd.0 as usize)
+            }
+        })?;
+        Ok(ViewHandles { hwnd, alive })
+    }
+
+    /// Las órdenes de una vista, en el hilo 1.
+    pub(super) fn view_command(h: ViewHandles, cmd: ViewCmd) {
+        on_main(move || {
+            if !h.alive.load(Ordering::SeqCst) {
+                return;
+            }
+            let hwnd = HWND(h.hwnd as *mut _);
+            // SAFETY: hilo 1; la vista vive mientras `alive`.
+            unsafe {
+                match cmd {
+                    ViewCmd::Frame(x, y, w, hh) => {
+                        let parent = {
+                            let mut map = view_layouts().lock().unwrap();
+                            map.get_mut(&h.hwnd).map(|(p, l)| {
+                                // El marco nuevo se mide desde el tamaño que la ventana tiene ahora.
+                                l.frame = (x, y, w, hh);
+                                l.base = (0, 0);
+                                *p
+                            })
+                        };
+                        if let Some(parent) = parent {
+                            layout_views(HWND(parent as *mut _));
+                        }
+                    }
+                    ViewCmd::Raise => {
+                        let _ = SetWindowPos(hwnd, Some(HWND_TOP), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+                    }
+                    ViewCmd::Lower => {
+                        // Al fondo, y luego lo que NO es una vista (el WebView2 de la página de la
+                        // ventana) más al fondo todavía: la vista queda debajo de las demás vistas
+                        // pero encima de la página.
+                        let _ = SetWindowPos(hwnd, Some(HWND_BOTTOM), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+                        if let Ok(parent) = GetParent(hwnd) {
+                            let mut others = Vec::new();
+                            let mut child = GetWindow(parent, GW_CHILD).ok();
+                            while let Some(c) = child {
+                                if !view_layouts().lock().unwrap().contains_key(&(c.0 as usize)) {
+                                    others.push(c);
+                                }
+                                child = GetWindow(c, GW_HWNDNEXT).ok();
+                            }
+                            for c in others {
+                                let _ = SetWindowPos(c, Some(HWND_BOTTOM), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+                            }
+                        }
+                    }
+                    ViewCmd::Visible(on) => {
+                        let _ = ShowWindow(hwnd, if on { SW_SHOWNA } else { SW_HIDE });
+                    }
+                    ViewCmd::Focus => {
+                        let _ = windows::Win32::UI::Input::KeyboardAndMouse::SetFocus(Some(hwnd));
+                        let ctx_ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut WinCtx;
+                        if !ctx_ptr.is_null()
+                            && let Some(c) = &(*ctx_ptr).controller
+                        {
+                            let _ = c.MoveFocus(COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC);
+                        }
+                    }
+                }
+            }
+        });
+    }
+
+    /// El marco actual de una vista (con sus anclajes aplicados al tamaño de ahora).
+    pub(super) fn view_frame(h: ViewHandles) -> Result<(i64, i64, i64, i64), String> {
+        on_main_sync(move || {
+            if !h.alive.load(Ordering::SeqCst) {
+                return Err("ui: not an open view".to_string());
+            }
+            let mut map = view_layouts().lock().unwrap();
+            let (parent, l) = map.get_mut(&h.hwnd).ok_or_else(|| "ui: not an open view".to_string())?;
+            // SAFETY: hilo 1; la ventana madre vive mientras su vista.
+            let (w, hh) = unsafe { client_size(HWND(*parent as *mut _)) };
+            Ok(super::layout_rect(l, w, hh))
+        })
+    }
+
+    /// Quita la vista de su ventana.
+    pub(super) fn remove_view_async(h: ViewHandles) {
+        on_main(move || {
+            view_layouts().lock().unwrap().remove(&h.hwnd);
+            if !h.alive.load(Ordering::SeqCst) {
+                return; // ya la destruyó su ventana al cerrarse
+            }
+            // SAFETY: hilo 1, vista viva; WM_DESTROY hace la limpieza.
+            unsafe {
+                let _ = DestroyWindow(HWND(h.hwnd as *mut _));
+            }
+        });
+    }
+
     pub(super) fn open_window(id: i64, title: &str, url: &str, opts: super::WindowOptions) -> Result<Win, String> {
         let title = title.to_string();
         let url = url.to_string();
@@ -14803,7 +15098,9 @@ mod win {
                 let ctx = Box::new(WinCtx { id, alive: alive2, controller: None, webview: None, menu_tags, accels, min_track, fullscreen_saved: None, background: background.map(colorref), drops_script: None, in_size_move: false, frame_armed: false });
                 SetWindowLongPtrW(hwnd, GWLP_USERDATA, Box::into_raw(ctx) as isize);
                 let _ = ShowWindow(hwnd, SW_SHOW);
-                match attach_webview(hwnd, id, &url) {
+                // ray-surf #550: una ventana sin página (url "") es un contenedor de vistas: su
+                // WebView2 se queda en blanco, con el fondo de la ventana.
+                match attach_webview(hwnd, id, if url.is_empty() { "about:blank" } else { &url }) {
                     Ok((controller, webview)) => {
                         if background.is_some() {
                             apply_webview_background(&controller, background);

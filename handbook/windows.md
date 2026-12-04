@@ -470,8 +470,8 @@ fn main() {
   `ui.is_view(h)` y `ui.view_window(vista)` dicen qué tienes y a qué ventana pertenece. Lo que es
   de ventana (título, menús, pantalla completa) da `Err` sobre una vista.
 
-Cerrar una ventana cierra antes sus vistas, y cada una emite su `closed`. Por ahora las vistas
-existen solo en macOS; en Linux y Windows `add_view` devuelve `Err`.
+Cerrar una ventana cierra antes sus vistas, y cada una emite su `closed`. Las vistas existen en
+macOS, Linux y Windows; las esquinas redondeadas de una vista (`corner_radius`), solo en macOS.
 
 ### Ventanas que muestran web ajena
 

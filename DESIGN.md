@@ -23532,8 +23532,7 @@ es un `WKWebView` creado por la misma función que el de una ventana (`new_webvi
 «abajo» es justo encima de la página de la ventana, no debajo.
 
 **Lo que falta.**
-- Linux y Windows: `add_view` es `Err`. GTK necesita un contenedor con posiciones a mano y
-  recolocar en cada cambio de tamaño; Windows, un controlador de WebView2 por vista.
+- Linux y Windows: hechos después (ver abajo).
 - En headless los anclajes no se simulan: el marco de una vista no cambia al cambiar el tamaño
   de la ventana.
 - Vistas dentro de vistas, eventos de ratón o de marco de una vista sin página, y un modo
@@ -23546,3 +23545,25 @@ mover, subir, bajar, ocultar, cerrar; al crecer la ventana de 600×400 a 800×50
 crece en alto, la de la página se estira y la tarjeta conserva su distancia a la esquina. En
 una captura de la ventana, la vista sin página tiene el fondo del tema y la tarjeta su color,
 encima de la vista con página. El contenido web no sale en las capturas de esta sesión.
+
+**Linux y Windows (segunda entrega).** En los dos el marco de una vista lo pone el runtime, con
+un cálculo común (`ViewLayout`, `layout_rect`): el marco pedido, el tamaño que tenía el
+contenedor cuando se pidió y los bordes anclados.
+- **GTK.** La página de la ventana pasa a ir dentro de un `GtkOverlay` y cada vista es un hijo
+  superpuesto; el overlay pregunta dónde va cada hijo (`get-child-position`) en cada reparto de
+  tamaño, así que los anclajes se aplican en el mismo ciclo en que la ventana cambia. Una vista
+  con página es un `WebKitWebView` (la creación salió de `open_window`, como en macOS); sin
+  página, un `GtkEventBox` con la clase `background` del tema o su color. Las órdenes re-chequean
+  el `alive` de la VENTANA: los hijos mueren con ella.
+- **Windows.** Una vista es una ventana hija (`WS_CHILD`) de la misma clase que las ventanas:
+  su contexto lleva el id de la vista, así que el WebView2 de una vista con página, su
+  `eval_js` y sus mensajes son los de siempre. El `WM_SIZE` de la ventana recoloca sus vistas.
+  «Abajo» manda al fondo la vista y después lo que no es una vista (el WebView2 de la página).
+- `corner_radius` de una vista no existe en ninguno de los dos, y una ventana sin página enseña
+  ahí su webview en blanco (Windows) o no lo enseña (GTK).
+
+**Comprobado en Linux** en la VM, con gala como compositor sin pantalla y la app bajo Xwayland:
+el mismo programa da la misma salida que en macOS (handles, mensajes, anclajes al crecer la
+ventana), y en una captura de su ventana se leen el fondo del tema en la vista sin página, el
+color de la tarjeta encima y el de la PÁGINA de la vista. **Windows no se ejecutó**: la VM no
+tenía sesión de escritorio abierta; pasa la comprobación de tipos y lo que diga el CI.

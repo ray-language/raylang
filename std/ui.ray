@@ -158,7 +158,16 @@ pub fn open(title: string, url: string, width: int, height: int) -> Result<int, 
 /// page no `window.ray` and drops anything it sends. Use `"off"` for a window that shows web you
 /// did not write (a browser tab, an OAuth login), and never pass the events of such a window to
 /// code that acts on them, like the `elements` bridge. Desktop only: a phone app has one window,
-/// its own page. Build it with `ui.options(width, height)` and tweak the fields you need.
+/// its own page. `page_events = true` (ray-surf #528) makes the window report what its page
+/// does, as events: `load` with tag `"start"`, `"finish"` or `"fail"` (a load cancelled by a
+/// newer one reports nothing); `navigation` with the URL of the document that begins to show (a
+/// redirect reports the final one), and also the URL the page changes on its own
+/// (`history.pushState`, a `#fragment`); and `title` with the page's title every time it changes
+/// (it usually arrives right after `load` `"finish"`). `user_script` is JavaScript the window runs at the START of every
+/// document it loads, in the main frame, before the page's own scripts and with `window.ray`
+/// already there (unless `bridge` is `"off"`): the way to prepare a page you did not write
+/// without polling `eval_js`. Both are desktop only. Build it with `ui.options(width, height)`
+/// and tweak the fields you need.
 pub struct WindowOptions {
     width: int,
     height: int,
@@ -179,6 +188,8 @@ pub struct WindowOptions {
     titlebar: string,
     menu_bar: string,
     bridge: string,
+    page_events: bool,
+    user_script: string,
 }
 
 /// The defaults of `ui.open` as a `WindowOptions`: no minimum, resizable, centered, no autosave,
@@ -203,7 +214,9 @@ pub fn options(width: int, height: int) -> WindowOptions {
         y: 0,
         titlebar: "",
         menu_bar: "",
-        bridge: ""
+        bridge: "",
+        page_events: false,
+        user_script: ""
     }
 }
 
@@ -239,6 +252,14 @@ fn extra_text(o: WindowOptions) -> string {
         + o.menu_bar
         + ";bridge="
         + o.bridge
+        + ";page_events="
+        + if (o.page_events) { "1" } else { "0" }
+        + ";user_script="
+        + o.user_script
+            .replace("%", "%25")
+            .replace(";", "%3B")
+            .replace("\n", "%0A")
+            .replace("\r", "%0D")
 }
 
 /// Like `open`, with `WindowOptions`: `ui.open_with("App", url, ui.options(1024, 720))` after

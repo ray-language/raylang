@@ -23317,3 +23317,47 @@ evento `message`, que cambiaría su forma. Apagar el puente apaga también lo qu
 (el arrastre de una ventana `full_content` desde la página, las sueltas de archivos en Windows).
 Comprobado en macOS con tres ventanas: la protegida no entrega ni el mensaje de carga ni los
 de `eval_js`; la misma página sin la opción sí. GTK y Windows solo compilan en el CI.
+
+## 506. Eventos de página y script de usuario (ray-surf #528, dic 2026)
+
+Un navegador hecho sobre `std/ui` no sabía cuándo su página cambiaba de URL o de título ni
+cuándo terminaba de cargar, y su script llegaba tarde: sondeaba con `eval_js` cada 250 ms y
+reinyectaba. Son dos piezas, las dos opciones de `WindowOptions`.
+
+**`page_events`, opcional.** Los eventos nuevos (`load`, `navigation`, `title`) solo salen de la
+ventana que los pide. Emitirlos siempre cambiaría lo que ve el bucle de cualquier app existente
+en cada carga, y en headless rompería el contrato de que abrir no deja eventos. Quien los pide
+los recibe también en headless (`start`, `navigation`, `finish` de la apertura), así que el
+bucle de un navegador se puede probar sin ventana.
+
+**Qué cuenta cada uno.** `load` es la carga de un documento entero: `start`, y luego `finish`
+o `fail`; la que cancela una navegación más nueva no cuenta nada, porque la nueva trae su
+`start`. `navigation` es «la URL de la ventana es ahora esta»: al mostrarse un documento nuevo
+(tras un redirect, la final) y también cuando la página la cambia sin cargar (`pushState`, un
+ancla). `title` sale cada vez que el título cambia. El primer borrador leía el título en el
+«terminó» de WebKit y lo daba antes de `finish`: en macOS llegaba vacío, porque WebKit lo
+publica después. Por eso título y URL se observan (KVO en AppKit, `notify::` en GTK,
+`DocumentTitleChanged` / `SourceChanged` en WebView2), que además cubre las apps de una sola
+página. La URL que vuelve tras una carga fallida no se repite: se recuerda la última contada.
+
+**KVO en AppKit.** Es el primer observador de este tipo en el runtime. Un observador que
+sobrevive al webview es una excepción, y quitarlo dos veces también; hay dos caminos de cierre
+(el del programa y el botón rojo), así que un mapa dice qué webviews quedan por soltar y los
+dos pasan por la misma función.
+
+**`user_script`.** Un `WKUserScript`, un `webkit_user_script` o un
+`AddScriptToExecuteOnDocumentCreated` más, detrás del shim: el script ya tiene `window.ray`.
+Solo en el marco principal, como el shim. Viaja en el texto de opciones con `%`, `;` y los
+saltos de línea escapados, para no cambiar la aridad del primitivo.
+
+**Lo que no se hizo.** El script comparte mundo con la página: una web ajena ve lo que el
+script deje en `window` y, con el puente abierto, puede usar `window.ray` igual que él. Lo
+correcto para un navegador es un mundo aislado con su propio canal (el modelo de los scripts de
+contenido): WebKit lo tiene en macOS y en GTK, WebView2 no, y a medias no se ofrece. Tampoco hay
+`ui.add_user_script` tras abrir, ni eventos por marco, ni el motivo de un `fail`. En el teléfono
+las dos opciones se ignoran.
+
+**Comprobado** con ventanas reales en macOS contra un servidor local: apertura, navegación a
+otra página, `pushState` con cambio de título, carga fallida, y una ventana sin la opción al
+lado que no emite nada. GTK y Windows solo pasan la comprobación de tipos para su destino: no
+se ejecutaron. El cierre con el botón rojo en macOS tampoco se pudo provocar desde la sesión.

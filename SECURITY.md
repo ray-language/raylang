@@ -487,6 +487,14 @@ documentada:
   de su notificación en la clase del delegado; en iOS, `UIAccessibilityIsReduceTransparencyEnabled`
   (una función C sin argumentos); en Windows, `RegGetValueW` sobre `EnableTransparency`, con un
   búfer `u32` propio y su tamaño. Ninguna guarda punteros.
+- **`crates/ray-runtime/src/ui.rs`, eventos de página** (ray-surf #528) — AppKit: el delegado de
+  la ventana es también `WKNavigationDelegate` (referencia débil del webview) y observador KVO
+  de `title` y `URL`; los observadores se quitan antes de que el webview muera, por los dos
+  caminos de cierre, y un mapa evita quitarlos dos veces. GTK: cuatro señales del webview
+  (`load-changed`, `load-failed`, `notify::title`, `notify::uri`) con un contexto en caja por
+  señal, liberado por su `GClosureNotify`; dos handlers se castean al alias de
+  `g_signal_connect_data` (misma función, otra aridad), y de `GError` solo se lee `code`.
+  WebView2: cuatro handlers del crate. Las cadenas del sistema se copian dentro de la llamada.
 - **`crates/ray-runtime/src/ui.rs`, texto de atajo de un item** (ray-sublime #511) — GTK:
   `gtk_bin_get_child`/`gtk_container_remove`/`gtk_label_new`/`gtk_label_set_text` y
   `g_object_set_data`/`g_object_get_data` (símbolos opcionales, por `dlsym`) sobre widgets

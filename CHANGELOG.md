@@ -27,6 +27,12 @@ Todas las versiones notables de raylang. El formato sigue el espíritu de
 - **El portapapeles funciona en iOS y Android** (ray-remote #522): `ui.clipboard_write` y
   `ui.clipboard_read` daban `Err` en el teléfono. Pasan por el shell y no piden un gesto en la
   página. Hay que regenerar el shell con `ray bundle --ios` / `--android`.
+- **Eventos de página y script de usuario en `std/ui`** (ray-surf #528). Con
+  `WindowOptions.page_events = true` la ventana cuenta lo que hace su página: `load`
+  (`start` / `finish` / `fail`), `navigation` (la URL, también la que la página cambia con
+  `history.pushState`) y `title`. `WindowOptions.user_script` es JavaScript que corre al inicio
+  de cada documento que la ventana cargue, antes que los scripts de la página. Un navegador, un
+  lector o un cliente OAuth ya no tienen que sondear con `eval_js`. macOS, Linux y Windows.
 - **`WindowOptions.bridge = "off"`** (ray-surf #529): una ventana cuya página no recibe
   `window.ray` y cuyos mensajes se descartan, para mostrar web ajena (la pestaña de un
   navegador, un inicio de sesión OAuth). El puente es de la ventana, no del origen: sin la

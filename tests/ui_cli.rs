@@ -2201,6 +2201,43 @@ fn main() {
     }
 }
 
+/// ray-surf #528: `WindowOptions.page_events` — la ventana que lo pide cuenta su carga de
+/// apertura también en headless, y la que no, nada; `user_script` viaja entero aunque lleve
+/// `;`, `%`, `=` y saltos de línea. En VM e intérprete.
+#[test]
+fn page_events_are_opt_in_and_the_user_script_travels_whole() {
+    let base = tmp("page_events");
+    std::fs::write(
+        base.join("prog.ray"),
+        r##"import std/ui;
+fn main() {
+    let quiet = ui.open("quiet", "about:blank", 300, 200).unwrap();
+    var o = ui.options(300, 200);
+    o.page_events = true;
+    o.user_script = "window.a = 'x; y=1 100%';\nwindow.b = 2;";
+    let w = ui.open_with("pages", "https://example.org/start", o).unwrap();
+    var go = true;
+    while (go) {
+        match (ui.next_event_timeout(200)) {
+            Result.Ok(Option.Some(e)) => print("${e.kind} ${e.window == w} ${e.tag}"),
+            _ => { go = false; }
+        }
+    }
+    let _ = close(w);
+    let _ = close(quiet);
+}
+"##,
+    )
+    .unwrap();
+    for engine in [&["run", "prog.ray"][..], &["run", "--interp", "prog.ray"][..]] {
+        let out = Command::new(env!("CARGO_BIN_EXE_ray")).args(engine).current_dir(&base).env("RAY_UI_BACKEND", "headless").env("RAY_UI_TRACE", "1").output().unwrap();
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(String::from_utf8_lossy(&out.stdout), "load true start\nnavigation true https://example.org/start\nload true finish\n", "{engine:?}\n{err}");
+        // 39 octetos: el script llegó entero, con su `;`, su `%`, su `=` y su salto de línea.
+        assert!(err.contains("[ui] user script ") && err.contains(" 39 bytes"), "{engine:?}\n{err}");
+    }
+}
+
 /// ray-surf #529: `WindowOptions.bridge = "off"` — los mensajes de la página de esa ventana no
 /// llegan al programa (headless los inyecta con RAY_UI_MSG, uno por ventana); un valor
 /// desconocido es `Err`. En VM e intérprete.

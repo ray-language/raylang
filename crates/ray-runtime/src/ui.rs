@@ -4484,6 +4484,13 @@ pub fn close_window(id: i64) {
     mark_closed(id);
     let removed = windows().lock().unwrap().remove(&id);
     forget_window(id);
+    // Una vista que otra fibra registró entre el recorrido de arriba y el cierre: quedó marcada
+    // como cerrada por `mark_closed`; aquí se quita, que si no su fila y lo nativo se quedarían.
+    if !matches!(removed, Some(WinState { win: Win::View { .. }, .. })) {
+        for view in views_of(id) {
+            close_window(view);
+        }
+    }
     match removed {
         None | Some(WinState { win: Win::Headless { .. }, .. }) => {}
         Some(WinState { win: Win::View { .. }, .. }) => {
@@ -15887,6 +15894,10 @@ window.chrome.webview.postMessageWithAdditionalObjects('\u001fray-drop:'+Math.ro
                         rgb.map(colorref).or_else(|| pageless.then(|| windows::Win32::Graphics::Gdi::GetSysColor(windows::Win32::Graphics::Gdi::COLOR_WINDOW)));
                     if let Some(c) = &(*ctx_ptr).controller {
                         apply_webview_background(c, rgb);
+                    }
+                    // Lo que se ve en una ventana sin página es el borrado del HWND: se pide ya.
+                    if pageless {
+                        let _ = windows::Win32::Graphics::Gdi::InvalidateRect(Some(HWND(hwnd as *mut _)), None, true);
                     }
                 }
             }

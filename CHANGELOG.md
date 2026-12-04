@@ -6,6 +6,8 @@ Todas las versiones notables de raylang. El formato sigue el espíritu de
 
 ## Sin publicar
 
+## 1.27.124 — 2026-12-05
+
 - **Windows: `close(h)` de una ventana emite `closed` una sola vez.** Salía dos veces.
 - **El backend nativo tiene `any` y `all` de arreglo** (ray-webos #545). `xs.any(f)` y
   `xs.all(f)` funcionaban en la VM y en nativo dejaban la función como un stub que entraba en

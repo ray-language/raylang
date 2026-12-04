@@ -23703,3 +23703,25 @@ las ventanas (una orden de ventana encolada tras un `close` desde otra fibra tie
 problema, anterior a este arco). Las vistas ya la llevan en los tres. Lo que queda es deuda del
 backend de macOS, no de las vistas: una señal de vida por ventana, comprobada en cada bloque
 del hilo principal.
+
+**Sexta y séptima tandas.** La sexta cerró lo último de memoria (en macOS las vistas vivas se
+apuntan por id y no por puntero), hizo que en GTK leer un marco y volver a ponerlo no lo cambie,
+y que `set_background` de una ventana sin página pinte la ventana. La séptima ya no trajo nada
+grave: en Windows ese color se ve al momento, y una vista añadida por otra fibra mientras se
+cerraba la ventana se va con ella.
+
+**Deuda que sale con la 1.27.124, anotada.**
+- GTK, ventana con barra de menús: el marco de una vista se mide contra el contenido si cabe
+  en él y contra la ventana si no, y antes del primer reparto siempre contra la ventana. Una
+  vista anclada abajo, añadida justo al abrir, queda la altura de la barra más arriba que si se
+  añade después. Lo correcto es un solo espacio de coordenadas (el contenido), que pide que el
+  tamaño pedido de una ventana GTK sea el de su contenido y no incluya la barra.
+- macOS: `set_background` de una ventana sin página cambia el fondo de la ventana, que es
+  también lo que tiñe la barra de `titlebar_color`: tras él hay que volver a poner el color de
+  la barra.
+- Windows: si `ui.open` falla después de crear la ventana, sale un `closed` de un handle que el
+  programa nunca recibió (anterior a este arco).
+- La lista de nombres del prelude que el transpilador emite a mano (`names.rs`) no tiene un
+  test que la contraste con sus brazos: así se rompieron `any`/`all`, y la lista aún lleva un
+  `from_utf` sin brazo.
+- Una ventana sin página crea igualmente su webview; `Win::View` lleva un campo por backend.

@@ -32,6 +32,10 @@ Todas las versiones notables de raylang. El formato sigue el espíritu de
   `window.ray` funcionando (`send`, `request`/`reply`, `eval_js`). Un navegador headless prueba
   la página de extremo a extremo contra el programa en marcha, sin tocar su bucle. Tres apps
   habían escrito su propio servidor de vista previa para esto. `RAY_UI_HTTP_PORT` fija el puerto.
+- **Ventanas transparentes y con esquinas redondeadas, en macOS** (ray-surf #537).
+  `WindowOptions.transparent = true` abre una ventana que no pinta fondo, y `corner_radius` con
+  `corners` redondea las esquinas de su contenido. Una ventana hija puesta sobre la madre ya no
+  tapa sus esquinas redondeadas. En Linux y Windows las opciones se ignoran por ahora.
 - **Eventos de página y script de usuario en `std/ui`** (ray-surf #528). Con
   `WindowOptions.page_events = true` la ventana cuenta lo que hace su página: `load`
   (`start` / `finish` / `fail`), `navigation` (la URL, también la que la página cambia con

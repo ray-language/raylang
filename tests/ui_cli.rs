@@ -2201,6 +2201,43 @@ fn main() {
     }
 }
 
+/// ray-surf #537: `WindowOptions.transparent`, `corner_radius` y `corners` — viajan al runtime
+/// (traza en headless) y un radio o una esquina que no existen son `Err`. En VM e intérprete.
+#[test]
+fn the_window_shape_options_travel_and_are_validated() {
+    let base = tmp("window_shape");
+    std::fs::write(
+        base.join("prog.ray"),
+        r##"import std/ui;
+fn show(r: Result<int, string>) { match (r) { Result.Ok(_) => print("ok"), Result.Err(e) => print(e) } }
+fn main() {
+    var o = ui.options(300, 200);
+    o.kind = "borderless";
+    o.transparent = true;
+    o.corner_radius = 16;
+    o.corners = "bl,br";
+    show(ui.open_with("shaped", "about:blank", o));
+    o.corners = "bottom";
+    show(ui.open_with("bad corners", "about:blank", o));
+    o.corners = "";
+    o.corner_radius = 999;
+    show(ui.open_with("bad radius", "about:blank", o));
+}
+"##,
+    )
+    .unwrap();
+    for engine in [&["run", "prog.ray"][..], &["run", "--interp", "prog.ray"][..]] {
+        let out = Command::new(env!("CARGO_BIN_EXE_ray")).args(engine).current_dir(&base).env("RAY_UI_BACKEND", "headless").env("RAY_UI_TRACE", "1").output().unwrap();
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(
+            String::from_utf8_lossy(&out.stdout),
+            "ok\nui: unsupported corners 'bottom' (a list of tl, tr, bl, br)\nui: unsupported corner radius 999 (0 to 256)\n",
+            "{engine:?}\n{err}"
+        );
+        assert!(err.contains(" transparent true radius 16 corners bl,br"), "{engine:?}\n{err}");
+    }
+}
+
 /// ray-webos #527: `RAY_UI_BACKEND=http` — la página de `ray://app` se sirve en 127.0.0.1 con el
 /// shim dentro, `window.ray.send` llega como evento `message` (un POST) y lo que el programa
 /// evalúa baja por el flujo de eventos; sin el token o con otro `Host`, 403. El cliente es un

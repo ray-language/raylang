@@ -23395,3 +23395,36 @@ de página (#528: el navegador de pruebas ya los tiene), ni se sirven las ventan
 una URL `http://` propia: esas ya se pueden abrir en el navegador. **Comprobado** con Chrome
 headless real: `send`, `request` con su `reply`, un `eval_js` anterior a la carga, la hoja de
 estilos, y los 403 de `Host` ajeno y de token malo.
+
+## 508. Forma de la ventana: transparente y con esquinas redondeadas, en macOS (ray-surf #537, dic 2026)
+
+Un navegador pone una ventana hija sin borde sobre una zona de la ventana madre. En macOS 26 la
+madre tiene esquinas muy redondeadas y la hija, rectangular y opaca, las tapa. El hallazgo pedía
+tres cosas: `transparent`, `corner_radius` y una vista web embebida en la ventana.
+
+**Lo que se hizo, y solo en macOS.** `WindowOptions.transparent`: la ventana deja de ser opaca,
+su fondo es transparente y el webview no pinta su blanco, así que donde la página es
+transparente se ve lo que hay detrás. `corner_radius` con `corners`: el contenedor del webview
+pasa a tener capa, con `cornerRadius`, `maskedCorners` y recorte. Es un solo radio para las
+esquinas elegidas porque eso es lo que da la capa sin dibujar una máscara propia, que además
+habría que rehacer en cada cambio de tamaño; el caso real (las dos de abajo, con el radio de la
+madre) cabe.
+
+**Por qué no en Linux ni en Windows.** No hay un equivalente barato. En GTK hace falta un visual
+RGBA y un compositor que lo respete, y las esquinas serían una región de recorte sin suavizado.
+En Windows el fondo transparente de WebView2 exige otra forma de alojar la vista, y las esquinas
+del sistema son de la ventana entera y solo en Windows 11. Las opciones se ignoran allí y la
+documentación lo dice; se prefirió eso a un `Err` que obligaría a ramificar por sistema a quien
+solo quiere el adorno donde existe.
+
+**La vista embebida no se hizo.** `ui.embed_view(h, rect, url)` es lo que un navegador de
+verdad necesita (varias vistas web dentro de una ventana), y deja sin sentido el truco de la
+ventana hija. Pero es un objeto nuevo en `std/ui`: su propio handle, sus eventos, su puente, y
+su geometría atada a la de la ventana, en tres backends. Queda en IDEAS.
+
+**Comprobado** capturando cada ventana por separado y leyendo sus píxeles: en la ventana
+transparente todo el fondo tiene alfa 0, frente al blanco opaco de una ventana normal; en una
+ventana con radio 40 y `corners = "bl,br"`, las esquinas de abajo son transparentes y las de
+arriba no. El contenido de la página no sale en esas capturas (WebKit no pinta en una ventana
+lanzada desde esta sesión), así que lo que no se vio es la página transparente sobre otra
+ventana, ni la hija colocada sobre las esquinas de una madre real.

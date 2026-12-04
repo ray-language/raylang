@@ -23658,11 +23658,26 @@ entrada del `unsafe` de las vistas.
 - Windows: el WebView2 de una ventana sin página no se enseña.
 
 **Deuda que queda anotada.**
-- El host guarda un handle por vista y no lo suelta al cerrar la ventana, solo al cerrar la
-  vista: un entero por vista. Soltarlo pide que el cierre de la ventana recorra sus vistas en
-  el registro del host (VM y runtime emitido).
 - `Win::View` lleva un campo por backend y cada consumidor repite el mismo bloque tres veces;
   `parse_view_options` repite validaciones de `apply_extra`; el cálculo de la máscara de
   esquinas está dos veces en macOS.
 - Una ventana sin página crea igualmente su webview, que no se enseña.
 - En Windows el fondo por defecto de una vista no sigue al modo oscuro.
+
+**Cuarta tanda.**
+- La señal de vida de la tercera tanda no cubría `eval_js` (ni `reply`, que pasa por él): en
+  GTK miraba la de la ventana y en macOS ninguna. Ahora en GTK la señal de la vista la apagan
+  su cierre y el `destroy` del widget, y vale para todo; en macOS `view_eval_js` la comprueba
+  en el hilo principal.
+- Los mapas por dirección (marcos, páginas, foco) solo se tocan mientras el widget o el HWND
+  son de la vista: quitar una vista que ya destruyó su ventana no borra la entrada de otra que
+  reutilizó la dirección.
+- GTK: el tamaño de partida de los anclajes es el de la VENTANA (el que `ui.frame` da al
+  programa), no el del overlay. Con barra de menús el overlay es más bajo, y una vista a
+  tamaño completo anclada a los cuatro bordes se recortaba; ahora los anclajes absorben la
+  barra. Comprobado en la VM: en una ventana de 500×300 con barra, la vista queda en 500×273.
+- El host suelta los handles de las vistas al cerrar su ventana (VM y runtime emitido).
+- El modo `http` no sirve la página de una vista: `add_view` con página da `Err` ahí en vez de
+  aceptar y callar.
+- `add_view` solo monta los paquetes web si la vista lleva página; `popup_menu` solo pide el
+  marco de la vista si hay un punto que traducir.

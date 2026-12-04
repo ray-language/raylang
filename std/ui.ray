@@ -350,7 +350,10 @@ pub fn view_options(x: int, y: int, width: int, height: int) -> ViewOptions {
 /// view's handle (ray-surf #550). `Err` if `window` is not an open window (a view cannot hold
 /// views), on an invalid size, anchor, color or URL, or where views do not exist yet.
 pub fn add_view(window: int, o: ViewOptions) -> Result<int, string> {
-    mount_web_packages();
+    // Solo una vista con página necesita los paquetes web montados.
+    if (o.url != "") {
+        mount_web_packages();
+    }
     let spec = "x="
         + to_string(o.x)
         + ";y="

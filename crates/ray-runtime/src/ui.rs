@@ -703,7 +703,7 @@ pub fn view_window(id: i64) -> Result<i64, String> {
 }
 
 /// ray-surf #550: los ids de las vistas de una ventana (abiertas o ya marcadas como cerradas).
-fn views_of(window: i64) -> Vec<i64> {
+pub fn views_of(window: i64) -> Vec<i64> {
     let mut ids: Vec<i64> = windows().lock().unwrap().iter().filter(|(_, v)| matches!(&v.win, Win::View { parent, .. } if *parent == window)).map(|(k, _)| *k).collect();
     ids.sort_unstable();
     ids
@@ -825,6 +825,9 @@ fn add_view_registered(id: i64, window: i64, opts: &ViewOptions) -> Result<(), S
         Win::View { .. } => Err("ui: a view cannot hold other views (add it to the window)".to_string()),
         Win::Headless { .. } => {
             drop(map);
+            if has_page && page_server::enabled() {
+                return Err("ui: RAY_UI_BACKEND=http does not serve the page of a view yet (only window pages)".to_string());
+            }
             if ui_trace() {
                 eprintln!(
                     "[ui] view {id} in {window} at {},{} {}x{} anchor {} {}",
@@ -3087,12 +3090,13 @@ pub fn eval_js(id: i64, js: &str) -> Result<(), String> {
                 }
                 #[cfg(target_os = "macos")]
                 if let Some(h) = native {
-                    mac::eval_js(h.webview, js);
+                    mac::view_eval_js(h, js);
                 }
-                // En GTK el widget de una vista con página ES su webview.
+                // En GTK el widget de una vista con página ES su webview; `alive` es la señal
+                // de la VISTA (la apagan su cierre y la destrucción de su ventana).
                 #[cfg(target_os = "linux")]
                 if let Some(h) = native_gtk {
-                    gtk::eval_js(h.widget, h.parent_alive, js);
+                    gtk::eval_js(h.widget, h.alive, js);
                 }
                 Ok(())
             }
@@ -4252,18 +4256,20 @@ pub fn popup_menu(id: i64, items: &[String]) -> Result<(), String> {
     // ray-surf #550: con el handle de una vista (el que llega en los eventos de su página) el
     // menú sale en su ventana, y el punto, que la página da en SUS coordenadas, se pasa a las
     // de la ventana.
-    let (id, point) = match view_window(id) {
-        Ok(window) => {
+    let (id, point) = match (view_window(id), point) {
+        (Ok(window), Some((x, y))) => {
             let (vx, vy, _, _) = window_frame(id)?;
-            (window, point.map(|(x, y)| (x + vx, y + vy)))
+            (window, Some((x + vx, y + vy)))
         }
-        Err(_) => (id, point),
+        (Ok(window), None) => (window, None),
+        (Err(_), point) => (id, point),
     };
     let map = windows().lock().unwrap();
     match map.get(&id) {
         None => Err("ui: not an open window".to_string()),
         Some(WinState { closed: true, .. }) => Err("ui: not an open window".to_string()),
-        Some(WinState { win: Win::View { .. }, .. }) => Err("ui: this works on a window, not on a view".to_string()),
+        // Inalcanzable tras resolver la vista a su ventana; el `match` pide el brazo.
+        Some(WinState { win: Win::View { .. }, .. }) => Err("ui: not an open window".to_string()),
         Some(WinState { win: Win::Headless { .. }, .. }) => {
             let mut tags = headless_menu_tags().lock().unwrap();
             tags.extend(MenuItemSpec::tags(&decoded));
@@ -8064,6 +8070,21 @@ mod mac {
         })
     }
 
+    /// JS a la página de una vista, fire-and-forget, si la vista sigue viva cuando le toca.
+    pub(super) fn view_eval_js(h: ViewHandles, js: &str) {
+        let js = js.to_string();
+        on_main(move || {
+            if h.webview == 0 || !live_views().lock().unwrap().contains(&h.view) {
+                return;
+            }
+            // SAFETY: hilo principal; el webview es nuestro (+1) mientras la vista está viva.
+            unsafe {
+                let eval: MsgIdIdId = std::mem::transmute(msg_send());
+                eval(h.webview as Id, sel(b"evaluateJavaScript:completionHandler:\0"), nsstring(&js), std::ptr::null_mut());
+            }
+        });
+    }
+
     /// Las órdenes de una vista, en el hilo principal.
     pub(super) fn view_command(h: ViewHandles, cmd: super::ViewCmd) {
         on_main(move || {
@@ -10902,9 +10923,37 @@ mod gtk {
     extern "C" fn drop_nothing(_data: *mut c_void, _closure: *mut c_void) {}
 
     /// `destroy` de una vista: su marco deja de existir con ella.
-    extern "C" fn on_view_destroy(widget: Widget, _data: *mut c_void) {
+    extern "C" fn on_view_destroy(widget: Widget, data: *mut c_void) {
+        // SAFETY: `data` es el `Arc<AtomicBool>` en caja de `add_view`; vive hasta el GClosureNotify.
+        let alive = unsafe { &*(data as *const Arc<AtomicBool>) };
+        alive.store(false, Ordering::SeqCst);
         layouts().lock().unwrap().remove(&(widget as usize));
         view_pages().lock().unwrap().remove(&(widget as usize));
+    }
+
+    extern "C" fn drop_view_alive(data: *mut c_void, _closure: *mut c_void) {
+        // SAFETY: reclamamos el Box exactamente una vez (GTK invoca el notify al destruir).
+        drop(unsafe { Box::from_raw(data as *mut Arc<AtomicBool>) });
+    }
+
+    /// El tamaño de la VENTANA de un widget (el que `ui.frame` da al programa), o `(0, 0)`.
+    /// Es contra lo que el programa mide el marco de una vista: con barra de menús el overlay
+    /// es más bajo que la ventana, y la diferencia la absorben los anclajes.
+    fn window_size_of(widget: Widget) -> (i64, i64) {
+        let (Some(toplevel), Some(get_size)) = (view_api().get_toplevel, window_api().get_size) else { return (0, 0) };
+        if widget.is_null() {
+            return (0, 0);
+        }
+        // SAFETY: (del llamador) widget vivo en el hilo gtk.
+        unsafe {
+            let window = toplevel(widget);
+            if window.is_null() {
+                return (0, 0);
+            }
+            let (mut w, mut h) = (0i32, 0i32);
+            get_size(window, &mut w, &mut h);
+            if w > 1 && h > 1 { (w as i64, h as i64) } else { (0, 0) }
+        }
     }
 
     /// Las vistas que llevan página: su widget ES su webview. Para saber si lo que tiene el
@@ -10920,18 +10969,6 @@ mod gtk {
         // SAFETY: (del llamador) ventana viva en el hilo gtk.
         let focused = unsafe { get_focus(window as Widget) } as usize;
         (focused != 0 && view_pages().lock().unwrap().contains(&focused)).then_some(focused)
-    }
-
-    /// El tamaño repartido a un overlay, o `(0, 0)` si todavía no tiene (1×1 antes de mapearse).
-    fn overlay_size(overlay: Widget) -> (i64, i64) {
-        let va = view_api();
-        let (Some(aw), Some(ah)) = (va.allocated_width, va.allocated_height) else { return (0, 0) };
-        if overlay.is_null() {
-            return (0, 0);
-        }
-        // SAFETY: (del llamador) overlay vivo en el hilo gtk.
-        let (w, h) = unsafe { (aw(overlay) as i64, ah(overlay) as i64) };
-        if w > 1 && h > 1 { (w, h) } else { (0, 0) }
     }
 
     /// Crea la vista dentro del overlay de la ventana `parent`, encima de las que hubiera.
@@ -10981,17 +11018,19 @@ mod gtk {
                 // repartido; si aún no (la ventana se acaba de abrir), en su primer reparto.
                 layouts().lock().unwrap().insert(
                     widget as usize,
-                    super::ViewLayout { frame: (opts.x, opts.y, opts.width, opts.height), base: overlay_size(overlay as Widget), anchor: opts.anchored() },
+                    super::ViewLayout { frame: (opts.x, opts.y, opts.width, opts.height), base: window_size_of(overlay as Widget), anchor: opts.anchored() },
                 );
                 // 5: la vista muere con su ventana (el botón de cerrar la destruye por debajo):
                 // su marco sale del mapa ahí, antes de que otro widget reutilice la dirección.
-                (api.signal_connect)(widget, c"destroy".as_ptr(), on_view_destroy, std::ptr::null_mut(), drop_nothing, 0);
+                let alive = Arc::new(AtomicBool::new(true));
+                let on_destroy = Box::into_raw(Box::new(alive.clone())) as *mut c_void;
+                (api.signal_connect)(widget, c"destroy".as_ptr(), on_view_destroy, on_destroy, drop_view_alive, 0);
                 overlay_add(overlay as Widget, widget);
                 (api.show_all)(widget);
                 if has_page {
                     view_pages().lock().unwrap().insert(widget as usize);
                 }
-                Ok(ViewHandles { widget: widget as usize, parent_alive, alive: Arc::new(AtomicBool::new(true)) })
+                Ok(ViewHandles { widget: widget as usize, parent_alive, alive })
             }
         })
     }
@@ -11011,10 +11050,7 @@ mod gtk {
                         if let Some(l) = layouts().lock().unwrap().get_mut(&h.widget) {
                             // El marco nuevo se mide desde el tamaño que el overlay tiene ahora.
                             l.frame = (x, y, w, hh);
-                            l.base = match va.get_parent {
-                                Some(parent) => overlay_size(parent(widget)),
-                                None => (0, 0),
-                            };
+                            l.base = window_size_of(widget);
                         }
                         if let Some(f) = va.queue_resize {
                             f(widget);
@@ -11079,12 +11115,14 @@ mod gtk {
 
     /// Quita la vista de su ventana.
     pub(super) fn remove_view_async(h: ViewHandles) {
-        h.alive.store(false, Ordering::SeqCst);
+        // Si ya estaba apagada, el widget ya se destruyó (con su ventana) y su `destroy` limpió
+        // los mapas: no se tocan, que esa dirección puede ser ya de otra vista.
+        if !h.alive.swap(false, Ordering::SeqCst) {
+            return;
+        }
         on_main(move || {
-            layouts().lock().unwrap().remove(&h.widget);
-            view_pages().lock().unwrap().remove(&h.widget);
             if !h.parent_alive.load(Ordering::SeqCst) {
-                return; // la ventana ya se destruyó, y la vista con ella
+                return; // la ventana se destruyó entre tanto, y la vista con ella
             }
             if let Some(f) = view_api().destroy {
                 // SAFETY: hilo gtk; la vista sigue viva (su ventana lo está y nadie más la destruye).
@@ -13942,7 +13980,9 @@ mod win {
                     unsafe {
                         SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
                         view_layouts().lock().unwrap().remove(&(hwnd.0 as usize));
-                        last_focus().lock().unwrap().remove(&(hwnd.0 as usize));
+                        // El foco apuntado: el de esta ventana (clave) y el que señalaba a esta
+                        // vista (valor).
+                        last_focus().lock().unwrap().retain(|root, page| *root != hwnd.0 as usize && *page != hwnd.0 as usize);
                         let ctx = Box::from_raw(ctx_ptr);
                         // Un solo `closed` por ventana. Si la cerró el programa (`close(h)`), ya lo
                         // emitió y su fila ya no está: aquí no se repite (antes salía dos veces).
@@ -15003,8 +15043,8 @@ mod win {
             let _ = controller.add_GotFocus(
                 &FocusChangedEventHandler::create(Box::new(move |_sender, _args| {
                     let hwnd = HWND(key as *mut _);
-                    // SAFETY: el controlador solo avisa mientras su HWND vive.
-                    let root = unsafe { GetAncestor(hwnd, GA_ROOT) };
+                    // El controlador solo avisa mientras su HWND vive.
+                    let root = GetAncestor(hwnd, GA_ROOT);
                     last_focus().lock().unwrap().insert(root.0 as usize, key);
                     Ok(())
                 })),
@@ -15202,9 +15242,10 @@ mod win {
     /// Quita la vista de su ventana.
     pub(super) fn remove_view_async(h: ViewHandles) {
         on_main(move || {
-            view_layouts().lock().unwrap().remove(&h.hwnd);
+            // Si ya la destruyó su ventana, su WM_DESTROY limpió los mapas: no se tocan, que ese
+            // HWND puede ser ya de otra vista.
             if !h.alive.load(Ordering::SeqCst) {
-                return; // ya la destruyó su ventana al cerrarse
+                return;
             }
             // SAFETY: hilo 1, vista viva; WM_DESTROY hace la limpieza.
             unsafe {

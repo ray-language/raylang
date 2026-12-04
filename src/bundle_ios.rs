@@ -722,7 +722,8 @@ static NSString *rayLastNav;            // la última barra pedida (reconexión 
 // en su `prefers-color-scheme`, como en el escritorio).
 static UIUserInterfaceStyle rayAppearance = UIUserInterfaceStyleUnspecified;
 // `ui.set_accent`: el tinte de la ventana, que heredan la pestaña elegida, los botones de la
-// barra de navegación, las alertas y los menús (nil = el del sistema).
+// barra de navegación (hasta iOS 18; iOS 26 los dibuja monocromos) y los de las alertas
+// (nil = el del sistema).
 static UIColor *rayAccent;
 
 @implementation RayNav

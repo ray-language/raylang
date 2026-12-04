@@ -3138,7 +3138,13 @@ fn accent_op(id: i64, arg: &str) -> Result<(), String> {
     if !arg.is_empty() && parse_rgb(arg).is_none() {
         return Err(format!("ui: unsupported accent color '{arg}' (expected #rrggbb, or \"\" for the system's)"));
     }
-    if id != 0 && windows().lock().unwrap().get(&id).is_none_or(|w| w.closed) {
+    // La ventana `0` solo se perdona donde no hay shell: en el teléfono, sin ventana abierta
+    // es el mismo `Err` que dan `tab_bar` y `nav_bar`.
+    #[cfg(any(target_os = "ios", target_os = "android", feature = "ui-shell"))]
+    let phone = shell::active() && !headless();
+    #[cfg(not(any(target_os = "ios", target_os = "android", feature = "ui-shell")))]
+    let phone = false;
+    if (id != 0 || phone) && windows().lock().unwrap().get(&id).is_none_or(|w| w.closed) {
         return Err("ui: not an open window".to_string());
     }
     if ui_trace() {

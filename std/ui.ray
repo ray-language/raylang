@@ -829,7 +829,8 @@ pub fn hide_tab_bar(h: int, hidden: bool) -> Result<int, string> {
 /// page switches theme, with the color of that theme.
 ///
 /// iOS: the tint of the app's window — the selected tab of `tab_bar`, the buttons of `nav_bar`
-/// and of alerts (the items of a menu keep the text color), and also what WebKit draws with
+/// (up to iOS 18; iOS 26 draws them in one color whatever the tint) and of alerts (the items
+/// of a menu keep the text color), and also what WebKit draws with
 /// the window's tint in the page, such as the caret and the selection handles (set
 /// `caret-color` and `accent-color` in CSS to keep your own). Android (`[android] material = true`): the
 /// selected tab of `tab_bar`, its icon, label and indicator; the rest follows the system's

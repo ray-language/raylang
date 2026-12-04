@@ -1559,7 +1559,9 @@ final class RayTabs {
                 Integer next = arg.isEmpty() ? null : Integer.valueOf(android.graphics.Color.parseColor(arg));
                 if (!java.util.Objects.equals(next, accent)) { // el mismo color: sin rehacer nada
                     accent = next;
-                    restore(); // los colores del tema se leen al construir la barra: se rehace
+                    if (bar != null) { // sin barra no hay nada que rehacer: la siguiente nace con él
+                        restore(); // los colores del tema se leen al construir la barra
+                    }
                 }
             } else {
                 hidden = "1".equals(arg);
@@ -1633,8 +1635,10 @@ final class RayTabs {
                 int idle = base != null
                     ? base.getColorForState(new int[] {android.R.attr.state_enabled}, base.getDefaultColor())
                     : 0xff808080;
+                // Una pestaña deshabilitada, atenuada (38 %, como en Material), elegida o no.
                 android.content.res.ColorStateList tint = new android.content.res.ColorStateList(
-                    new int[][] {{android.R.attr.state_checked}, {}}, new int[] {accent, idle});
+                    new int[][] {{-android.R.attr.state_enabled}, {android.R.attr.state_checked}, {}},
+                    new int[] {(idle & 0x00ffffff) | 0x61000000, accent, idle});
                 bar.setItemIconTintList(tint);
                 bar.setItemTextColor(tint);
                 bar.setItemActiveIndicatorColor(

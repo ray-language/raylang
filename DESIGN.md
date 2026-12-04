@@ -23196,3 +23196,9 @@ no existe ahí) contra lo prometido: ahora es `Ok`. Android rehacía la barra au
 cambiara. Queda sin hacer: el color vive en `RayTabs` (la clase de Material) y el shell sin
 Material lleva una rama aparte que lo descarta; si un día se tiñe otra pieza de Android, el
 estado sube a `RayBridge`. Y `accent_op` es la cuarta copia del esqueleto que §501 ya anota.
+La segunda tanda dejó una pieza fuera del alcance de la llamada: la alerta de `std/alarm` en
+iOS (AlarmKit) usa el `AccentColor` del catálogo y suena con la app cerrada, así que solo una
+clave de `ray.toml` podría darle el color; se añade si alguien lo pide. Y, comprobado en el
+simulador de iOS 26.5: la pestaña elegida toma el color, pero los botones de la barra de
+navegación salen monocromos sobre su cristal, porque así los dibuja ese sistema. No se fuerza
+el tinte botón a botón: la barra es la del sistema, con lo que cada versión haga de ella.

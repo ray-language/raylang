@@ -11,7 +11,7 @@ Todas las versiones notables de raylang. El formato sigue el espíritu de
 - **`std/ui` — `set_accent(h, "#rrggbb")`: el color de la app en las barras nativas del teléfono**
   (pepa #525). La pestaña elegida de `tab_bar` salía en el azul del sistema y no había forma de
   cambiarlo. En iOS fija el tinte de la ventana, que siguen la pestaña elegida, los botones de
-  `nav_bar` y los de las alertas (y el cursor de la página); en Android, con
+  `nav_bar` (hasta iOS 18; iOS 26 los dibuja monocromos) y los de las alertas, además del cursor de la página; en Android, con
   `[android] material = true`, pinta la pestaña elegida. `""` vuelve al del sistema; en
   escritorio es `Ok` sin efecto. Hay que regenerar el shell con `ray bundle --ios` / `--android`.
 

@@ -828,14 +828,15 @@ pub fn hide_tab_bar(h: int, hidden: bool) -> Result<int, string> {
 /// the system's. `h` is the window (`0` = the app's window on a phone). Call it again when the
 /// page switches theme, with the color of that theme.
 ///
-/// iOS: the tint of the app's window — the selected tab of `tab_bar`, the buttons of `nav_bar`,
-/// the buttons of alerts and menus, and also the caret and the selection handles of the page
-/// (set `caret-color` in CSS to keep your own). Android (`[android] material = true`): the
+/// iOS: the tint of the app's window — the selected tab of `tab_bar`, the buttons of `nav_bar`
+/// and of alerts (the items of a menu keep the text color), and also what WebKit draws with
+/// the window's tint in the page, such as the caret and the selection handles (set
+/// `caret-color` and `accent-color` in CSS to keep your own). Android (`[android] material = true`): the
 /// selected tab of `tab_bar`, its icon, label and indicator; the rest follows the system's
 /// theme. Needs a shell of raylang 1.27.122 or newer (`Err` on an older one). On the desktop
 /// there is nothing to tint: `Ok`, no effect. A malformed color is an `Err` everywhere.
 ///
-/// ```
+/// ```raylang
 /// let _ = ui.set_accent(w, "#2e7d32");
 /// ```
 pub fn set_accent(h: int, color: string) -> Result<int, string> {

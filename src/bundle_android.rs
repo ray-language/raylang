@@ -1556,15 +1556,18 @@ final class RayTabs {
                 last = arg;
                 show(arg);
             } else if ("accent".equals(op)) {
-                accent = arg.isEmpty() ? null : Integer.valueOf(android.graphics.Color.parseColor(arg));
-                restore(); // los colores del tema se leen al construir la barra: se rehace
+                Integer next = arg.isEmpty() ? null : Integer.valueOf(android.graphics.Color.parseColor(arg));
+                if (!java.util.Objects.equals(next, accent)) { // el mismo color: sin rehacer nada
+                    accent = next;
+                    restore(); // los colores del tema se leen al construir la barra: se rehace
+                }
             } else {
                 hidden = "1".equals(arg);
                 sync();
             }
             RayBridge.requestResult(id, "", null);
         } catch (RuntimeException e) {
-            RayBridge.requestResult(id, null, "ui: tab_bar: " + e);
+            RayBridge.requestResult(id, null, "ui: " + ("accent".equals(op) ? "set_accent" : "tab_bar") + ": " + e);
         }
     }
 
@@ -3824,7 +3827,7 @@ mod tests {
         }
         let bridge = read(&format!("{java}/RayBridge.java"));
         assert!(bridge.contains("capabilities(191);") && bridge.contains("if (op.startsWith(\"tab_bar\") || op.equals(\"accent\")) { RayTabs.apply(Long.parseLong(id), op, arg); return; }"), "{bridge}");
-        assert!(tabs.contains("bar.setItemIconTintList(tint);") && tabs.contains("accent = arg.isEmpty() ? null : Integer.valueOf(android.graphics.Color.parseColor(arg));"));
+        assert!(tabs.contains("bar.setItemIconTintList(tint);") && tabs.contains("if (!java.util.Objects.equals(next, accent)) {"));
         let main = read(&format!("{java}/MainActivity.java"));
         assert!(main.find("rayCurrent = this;").unwrap() < main.rfind("RayTabs.restore();").unwrap(), "la barra renace con la Activity ya publicada");
         // Sin el opt-in, sobre el MISMO directorio.

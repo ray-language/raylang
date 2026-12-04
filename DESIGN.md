@@ -23178,8 +23178,9 @@ así que no hay un instante de arranque que una clave estática cubra mejor. Si 
 nativa anterior al programa que necesite el color, la clave se añade entonces.
 
 **Qué pinta.** iOS: `tintColor` de la ventana, el mecanismo del sistema; lo heredan la pestaña
-elegida, los botones de la barra de navegación, las alertas, los menús y, como efecto no
-buscado pero coherente, el cursor y la selección del webview. Android: solo la pestaña elegida
+elegida, los botones de la barra de navegación y de las alertas y, como efecto no buscado
+pero coherente, lo que WebKit dibuja con el tinte en la página (cursor, selección). Los items
+de un `UIMenu` van en el color del texto, no en el tinte. Android: solo la pestaña elegida
 de la `BottomNavigationView` (icono y texto con el color, el indicador con el color al 20 %);
 el resto de Material sigue el tema del sistema, porque en Android una barra de herramientas no
 se tiñe con el color de marca. La barra se rehace al cambiar el color, como al cambiar entre
@@ -23189,3 +23190,9 @@ modo claro y oscuro: sus colores se leen del tema al construirla.
 propia barra), aquí no hay nada que la página deba compensar. Un shell anterior sí es `Err`:
 ahí el color no llega y conviene saberlo. Bit de capacidad 128, también en el shell de Android
 sin Material, que lo acepta sin hacer nada.
+
+**Revisión antes de la 1.27.122.** `set_accent(0, …)` en escritorio era `Err` (la ventana `0`
+no existe ahí) contra lo prometido: ahora es `Ok`. Android rehacía la barra aunque el color no
+cambiara. Queda sin hacer: el color vive en `RayTabs` (la clase de Material) y el shell sin
+Material lleva una rama aparte que lo descarta; si un día se tiñe otra pieza de Android, el
+estado sube a `RayBridge`. Y `accent_op` es la cuarta copia del esqueleto que §501 ya anota.

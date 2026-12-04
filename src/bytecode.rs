@@ -320,6 +320,8 @@ pub enum OpCode {
     Chars,
     /// Saca un char; empuja su code point Unicode como `int`. Builtin `char_code` (M40.3a).
     CharCode,
+    /// ray-surf #532: `__char_is(c, kind)` → `bool`, la clase Unicode del carácter.
+    CharIs,
     /// Saca un string; empuja sus octetos UTF-8 como `bytes`. Builtin `to_bytes` (M16.1b).
     ToBytes,
     /// Saca `bytes`; empuja un `[string]` etiquetado (`["ok", s]`/`["err", msg]`) según decodifique

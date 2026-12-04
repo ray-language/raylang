@@ -328,7 +328,10 @@ pub fn methods_for(category: &str) -> &'static [&'static str] {
             "to_upper", "to_lower", "substring", "repeat", "join", "to_bytes", "to_string",
         ],
         "bytes" => &["len", "sub_bytes", "contains", "to_string"],
-        "char" => &["char_code", "to_string"],
+        "char" => &[
+            "char_code", "to_string", "is_digit", "is_alphabetic", "is_alphanumeric", "is_whitespace",
+            "is_uppercase", "is_lowercase",
+        ],
         "int" | "float" | "bool" => &["to_string"],
         "array" => &["len", "push", "reverse", "contains", "join"],
         "map" => &["len", "insert", "add_to", "contains_key", "keys", "values", "clear"],
@@ -373,6 +376,9 @@ pub fn signature(name: &str) -> Option<(Vec<&'static str>, &'static str)> {
         "to_string" => (vec!["value"], "string"),
         "sub_bytes" => (vec!["b: bytes", "i: int", "j: int"], "bytes"),
         "char_code" => (vec!["c: char"], "int"),
+        "is_digit" | "is_alphabetic" | "is_alphanumeric" | "is_whitespace" | "is_uppercase" | "is_lowercase" => {
+            (vec!["c: char"], "bool")
+        }
         "signals" => (vec![], "Channel<int>"),
         "push" => (vec!["arr: [T]", "value: T"], "unit"),
         "reverse" => (vec!["arr: [T]"], "[T]"),
@@ -410,6 +416,12 @@ pub fn doc(name: &str) -> Option<&'static str> {
         "replace" => "Returns a copy of the string with every occurrence of a substring replaced by another.",
         "chars" => "Returns the characters of a string as `[char]`.",
         "char_code" => "Returns the Unicode code point of a char as an int.",
+        "is_digit" => "Whether the char is an ASCII digit, `0` to `9`.",
+        "is_alphabetic" => "Whether the char is a letter (Unicode `Alphabetic`).",
+        "is_alphanumeric" => "Whether the char is a letter or a number (Unicode).",
+        "is_whitespace" => "Whether the char is white space (Unicode `White_Space`).",
+        "is_uppercase" => "Whether the char is an uppercase letter (Unicode).",
+        "is_lowercase" => "Whether the char is a lowercase letter (Unicode).",
         "starts_with" => "Whether the string starts with the given prefix.",
         "ends_with" => "Whether the string ends with the given suffix.",
         "to_upper" => "Returns the string converted to uppercase.",
@@ -590,6 +602,21 @@ fn temp_dir_salt() -> u32 {
         u32::from_le_bytes([b[0], b[1], b[2], b[3]])
     } else {
         std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.subsec_nanos()).unwrap_or(0)
+    }
+}
+
+/// ray-surf #532: la clase de un carácter, con las tablas Unicode de la std de Rust (las mismas
+/// que emite el transpilador, así que VM y nativo coinciden). `digit` es ASCII a propósito: es lo
+/// que pide quien valida un número o una etiqueta; un `kind` desconocido es `false`.
+pub fn char_is(c: char, kind: &str) -> bool {
+    match kind {
+        "digit" => c.is_ascii_digit(),
+        "alphabetic" => c.is_alphabetic(),
+        "alphanumeric" => c.is_alphanumeric(),
+        "whitespace" => c.is_whitespace(),
+        "uppercase" => c.is_uppercase(),
+        "lowercase" => c.is_lowercase(),
+        _ => false,
     }
 }
 
@@ -4873,6 +4900,14 @@ static BUILTINS: &[Builtin] = &[
         arity(a, 1, "char_code", "")?;
         if a[0] != Type::Char { return Err((Some(0), format!("char_code expects a char, not {}", a[0]))); }
         Ok(Type::Int)
+    } },
+    // ray-surf #532: __char_is(c, kind) -> bool: la clase Unicode del carácter (los métodos
+    // `is_digit`/`is_alphabetic`/… de `char` en el prelude). Ver `char_is`.
+    Builtin { name: "__char_is", opcode: OpCode::CharIs, check: |a| {
+        arity(a, 2, "__char_is", " (c, kind)")?;
+        if a[0] != Type::Char { return Err((Some(0), format!("__char_is expects a char, not {}", a[0]))); }
+        if a[1] != Type::String { return Err((Some(1), format!("__char_is expects a string (the kind), not {}", a[1]))); }
+        Ok(Type::Bool)
     } },
     // M43: hashes de producción vía `ring` (bytes -> bytes). Ver el bloque de helpers arriba.
     // M68.2: aleatoriedad criptográfica (CSPRNG del SO vía ring) — para tokens/salts/nonces.

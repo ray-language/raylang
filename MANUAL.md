@@ -677,7 +677,15 @@ let c = 'ñ';
 print(char_code(c));                     // 241
 print(char_from_code(65));               // Some('A')  — None si el code point es inválido
 print('a' < 'b');                        // true (por code point)
+print('7'.is_digit());                   // true  — solo ASCII 0–9
+print(c.is_alphabetic());                // true  — Unicode: también 'ñ', '中'
+print(' '.is_whitespace());              // true
+print(c.to_upper());                     // Ñ
 ```
+
+La clase de un carácter se pregunta con `is_digit`, `is_alphabetic`, `is_alphanumeric`,
+`is_whitespace`, `is_uppercase` e `is_lowercase`; `to_upper` y `to_lower` devuelven un `char`
+(el mismo si no tiene esa forma, o si su mayúscula son dos caracteres, como la de `'ß'`).
 
 No hay aritmética de chars (`'a' + 1` es error): pasa por `char_code`/`char_from_code`.
 

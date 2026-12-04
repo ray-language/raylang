@@ -23239,8 +23239,42 @@ salía siempre y tapaba los avisos útiles. Ahora sale solo si la resolución de
 versiones. Se descartó guardar «ya avisado» en el lock: es estado nuevo para un aviso. Queda
 pendiente publicar `mcp` con el rango de `net` al día, que es lo que quita el aviso de raíz.
 
-**Documentación (#521, #522, #523).** `MenuItem.icon` decía que `sf:` solo valía en macOS, y las
-barras del teléfono lo usan. El portapapeles no decía que en el teléfono es `Err`; implementarlo
-en los shells queda para otro lote. `WatchEvent` ya enumeraba los `kind`, pero `fs.watch` no
+**Documentación (#521, #523).** `MenuItem.icon` decía que `sf:` solo valía en macOS, y las
+barras del teléfono lo usan. El portapapeles en el teléfono (#522) se resuelve en §504. `WatchEvent` ya enumeraba los `kind`, pero `fs.watch` no
 remitía a él, y no decía que la ruta llega resuelta ni que FSEvents repite y agrupa: en la
 reproducción llegaron `rename` y `remove`, mezclados con `create` viejos de la misma ruta.
+
+## 504. Segundo lote: clase de `char`, `ui.set_visible` y portapapeles en el teléfono (dic 2026)
+
+**Clase y caja de un `char` (ray-surf #532).** Un trait `CharOps` en el prelude, con un solo
+impl, como `StrOps`: los nombres no entran al ámbito global y `c.is_digit()` no choca con una
+función `is_digit` del usuario. Detrás hay un builtin, `__char_is(c, kind)`, porque la clase
+Unicode no se puede escribir en raylang sin tablas; las tablas son las de la std de Rust, las
+mismas en la VM y en el código que emite el transpilador. `is_digit` es ASCII a propósito: quien
+lo pide valida un número o una etiqueta, y un `'٣'` que pase el filtro rompe el `parse_int` de
+después; `is_alphanumeric` sí cuenta los números de otras escrituras, y la doc lo dice.
+`to_upper` / `to_lower` devuelven un `char`: si la forma pedida ocupa más de un carácter (`'ß'`
+→ `"SS"`) devuelven el original, que es lo que hace quien recorre carácter a carácter; el texto
+entero se convierte con los de `string`. Comparten nombre con los de `string`, y el transpilador
+reconocía esos nombres sin mirar el tipo: ahora mira el receptor.
+
+**`ui.set_visible` (ray-surf #531).** Una orden más de ventana (`WindowCmd::Visible`):
+`orderOut:` / `orderFront:`, `gtk_widget_hide` / `show`, `ShowWindow(SW_HIDE / SW_SHOWNA)`.
+Mostrar no da el foco: quien enseña una pestaña decide aparte si le da el teclado. La trampa
+está en AppKit: `orderOut:` suelta a una ventana hija de su madre, y al volver ya no la seguiría.
+Se apunta de quién era, por id y no por puntero (la madre puede cerrarse mientras tanto), y al
+mostrarla se vuelve a colgar. Comprobado con ventanas reales en macOS: ocultar la hija deja una
+ventana en pantalla, mostrarla vuelve a dos, y ocultar la madre se lleva a las dos. En el
+teléfono hay una sola ventana y es `Ok` sin efecto.
+
+**Portapapeles en el teléfono (ray-remote #522).** `clipboard_write` / `clipboard_read` daban
+`Err` en iOS y Android, y la página tenía que usar `navigator.clipboard`, que exige un gesto.
+Ahora son dos peticiones al shell (`UIPasteboard`, `ClipboardManager`) tras un bit de capacidad
+nuevo, 256: un shell viejo contesta `Err` con la orden de regenerarlo, como el resto. La lectura
+hereda las reglas del sistema y la doc las cuenta: iOS pregunta antes de entregar texto de otra
+app, y Android solo deja leer a la app en primer plano. Comprobado en el simulador de iOS 17.5
+(el pasteboard del sistema recibe el texto) y en el emulador de Android 15.
+
+**Hallado de paso (#530, sin tocar).** `ui.focus` sobre una ventana hija sin borde sí emite
+`focused`. Lo que falta es el `focused` de su apertura: la hija nace como ventana clave sin
+evento, y un `focus` posterior sobre ella no cambia nada, así que tampoco lo emite.

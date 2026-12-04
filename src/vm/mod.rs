@@ -2307,6 +2307,15 @@ impl<'a> Vm<'a> {
                     };
                     self.push(HeapValue::Int(c as i64));
                 }
+                // ray-surf #532: la clase Unicode del carácter.
+                OpCode::CharIs => {
+                    let kind = self.pop();
+                    let c = self.pop();
+                    let (HeapValue::Char(c), HeapValue::Str(kind)) = (c, kind) else {
+                        unreachable!("the checker guarantees a char and a string");
+                    };
+                    self.push(HeapValue::Bool(crate::builtins::char_is(c, &kind)));
+                }
                 // M16.1b: los octetos UTF-8 del string → bytes (inline, no objeto del heap).
                 OpCode::ToBytes => match self.pop() {
                     HeapValue::Str(s) => self.push(HeapValue::bytes(s.as_bytes().to_vec())),

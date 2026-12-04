@@ -737,7 +737,10 @@ sobre el que se escriben las capas 1 y 2.
   motores. No recupera la **cancelación** de la tarea por un `scope` que falla (§9): una tarea
   cancelada no sigue.
 - **Caracteres**: `char_code(c) -> int` (code point Unicode) y `char_from_code(n) -> Option<char>`
-  (su inversa; `None` si `n` no es un code point válido). — **String**: `trim split chars contains
+  (su inversa; `None` si `n` no es un code point válido); métodos de `char`: `is_digit` (ASCII
+  `0`–`9`), `is_alphabetic`, `is_alphanumeric`, `is_whitespace`, `is_uppercase`, `is_lowercase`
+  (Unicode) → `bool`, y `to_upper` / `to_lower` → `char` (el propio carácter si no tiene esa
+  forma o si ocupa más de un carácter). — **String**: `trim split chars contains
   replace starts_with ends_with to_upper to_lower substring repeat index_of join to_bytes
   parse_int parse_float` · **Arreglos**: `push pop remove_at insert_at reverse contains position sort map filter fold
   any all iter` (+ `a + b` concatena; `remove_at(i) -> T` e `insert_at(i, x)` mutan en el sitio y

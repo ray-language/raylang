@@ -1000,6 +1000,23 @@ public final class RayBridge {
                 RayShare.apply(Long.parseLong(id), arg);
                 return;
             }
+            if (op.startsWith("clipboard_")) { // ray-remote #522: ui.clipboard_write / clipboard_read
+                try {
+                    android.content.ClipboardManager cm = (android.content.ClipboardManager) c.getSystemService(android.content.Context.CLIPBOARD_SERVICE);
+                    if (op.equals("clipboard_write")) {
+                        cm.setPrimaryClip(android.content.ClipData.newPlainText("", arg));
+                        requestResult(Long.parseLong(id), "", null);
+                    } else {
+                        // Android 10+: null si la app no tiene el foco.
+                        android.content.ClipData clip = cm.getPrimaryClip();
+                        CharSequence text = clip != null && clip.getItemCount() > 0 ? clip.getItemAt(0).coerceToText(c) : null;
+                        requestResult(Long.parseLong(id), text != null ? text.toString() : "", null);
+                    }
+                } catch (RuntimeException e) {
+                    requestResult(Long.parseLong(id), null, "ui: clipboard: " + e);
+                }
+                return;
+            }
             if (op.equals("popup_menu")) { // #519: ui.popup_menu_at
                 RayMenu.apply(Long.parseLong(id), arg);
                 return;
@@ -3606,9 +3623,9 @@ pub fn write_project(
     }
     // Con Material el shell declara la capacidad 2 (barra de pestañas) y atiende sus peticiones.
     let (tabs_caps, tabs_request, tabs_restore) = if material {
-        ("capabilities(191); // ray://app (1) + pestañas (2) + menú contextual (4) + diálogos (8) + compartir (16) + navegación (32) + acento (128)", "if (op.startsWith(\"tab_bar\") || op.equals(\"accent\")) { RayTabs.apply(Long.parseLong(id), op, arg); return; } // #519, pepa #525", "RayTabs.restore(); // #519: la barra que había")
+        ("capabilities(447); // ray://app (1) + pestañas (2) + menú contextual (4) + diálogos (8) + compartir (16) + navegación (32) + acento (128) + portapapeles (256)", "if (op.startsWith(\"tab_bar\") || op.equals(\"accent\")) { RayTabs.apply(Long.parseLong(id), op, arg); return; } // #519, pepa #525", "RayTabs.restore(); // #519: la barra que había")
     } else {
-        ("capabilities(189); // ray://app (1) + menú contextual (4) + diálogos (8) + compartir (16) + navegación (32) + acento (128)", "if (op.equals(\"accent\")) { requestResult(Long.parseLong(id), \"\", null); return; } // pepa #525: sin barra de pestañas no hay nada que teñir", "")
+        ("capabilities(445); // ray://app (1) + menú contextual (4) + diálogos (8) + compartir (16) + navegación (32) + acento (128) + portapapeles (256)", "if (op.equals(\"accent\")) { requestResult(Long.parseLong(id), \"\", null); return; } // pepa #525: sin barra de pestañas no hay nada que teñir", "")
     };
     write("app/src/main/AndroidManifest.xml", &android_manifest(icon, background_audio, url_scheme, exact_alarms, alarm, record_audio))?;
     write("app/src/main/res/xml/network_security_config.xml", NETWORK_SECURITY_XML)?;
@@ -3727,6 +3744,8 @@ mod tests {
         assert!(RAY_BRIDGE_JAVA.contains("String target = RayScheme.alias(url);"));
         assert!(RAY_BRIDGE_JAVA.contains("/*RAY_CAPABILITIES*/\n            start();"));
         assert!(RAY_BRIDGE_JAVA.contains("public static native void capabilities(int caps)"));
+        // ray-remote #522: el shell atiende el portapapeles.
+        assert!(RAY_BRIDGE_JAVA.contains("if (op.startsWith(\"clipboard_\")) {") && RAY_BRIDGE_JAVA.contains("cm.setPrimaryClip("));
         assert!(MAIN_ACTIVITY_JAVA.contains("public WebResourceResponse shouldInterceptRequest(WebView v, WebResourceRequest req)"));
         assert!(MAIN_ACTIVITY_JAVA.contains("return RayScheme.intercept(req);"));
         assert!(RAY_SCHEME_JAVA.contains("static final String ALIAS_HOST = \"app.ray.invalid\";"));
@@ -3850,7 +3869,7 @@ mod tests {
             assert!(tabs.contains(needle), "{needle}");
         }
         let bridge = read(&format!("{java}/RayBridge.java"));
-        assert!(bridge.contains("capabilities(191);") && bridge.contains("if (op.startsWith(\"tab_bar\") || op.equals(\"accent\")) { RayTabs.apply(Long.parseLong(id), op, arg); return; }"), "{bridge}");
+        assert!(bridge.contains("capabilities(447);") && bridge.contains("if (op.startsWith(\"tab_bar\") || op.equals(\"accent\")) { RayTabs.apply(Long.parseLong(id), op, arg); return; }"), "{bridge}");
         assert!(tabs.contains("bar.setItemIconTintList(tint);") && tabs.contains("if (!java.util.Objects.equals(next, accent)) {"));
         let main = read(&format!("{java}/MainActivity.java"));
         assert!(main.find("rayCurrent = this;").unwrap() < main.rfind("RayTabs.restore();").unwrap(), "la barra renace con la Activity ya publicada");
@@ -3867,7 +3886,7 @@ mod tests {
         let gradle = read("app/build.gradle");
         assert!(!gradle.contains("material") && !gradle.contains("minifyEnabled"), "{gradle}");
         let (bridge, main) = (read(&format!("{java}/RayBridge.java")), read(&format!("{java}/MainActivity.java")));
-        assert!(bridge.contains("capabilities(189);") && bridge.contains("if (op.equals(\"accent\")) {") && !bridge.contains("RayTabs") && !main.contains("RayTabs"));
+        assert!(bridge.contains("capabilities(445);") && bridge.contains("if (op.equals(\"accent\")) {") && !bridge.contains("RayTabs") && !main.contains("RayTabs"));
         // La barra de navegación (`ui.nav_bar`): Toolbar del framework, en el shell base.
         let nav = read(&format!("{java}/RayNav.java"));
         assert!(bridge.contains("if (op.startsWith(\"nav_bar\")) {") && main.contains("void raySetTopBar(android.view.View bar)") && main.contains("RayNav.restore();"));

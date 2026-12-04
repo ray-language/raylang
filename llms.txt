@@ -407,7 +407,9 @@ crosses a fiber boundary is data or a named function.
    like `xs[i]`; arrays have no `remove(key)`), `parse_int(s) -> Option<int>`, `parse_float(s) -> Option<float>`,
    `from_utf8(b) -> Result<string, string>`, `s.chars() -> [char]`, `s.split(sep) -> [string]`,
    `fs.read_file(p) -> Result<string, string>`, `fs.read_file_bytes(p) -> Result<bytes, string>`,
-   `char_code(c) -> int`, `char_from_code(n) -> Option<char>`. When in doubt, `ray_doc <name>` gives the
+   `char_code(c) -> int`, `char_from_code(n) -> Option<char>`; char methods: `c.is_digit()` (ASCII 0-9),
+   `c.is_alphabetic()`, `c.is_alphanumeric()`, `c.is_whitespace()`, `c.is_uppercase()`, `c.is_lowercase()`
+   (Unicode) `-> bool`, `c.to_upper()` / `c.to_lower()` `-> char`. When in doubt, `ray_doc <name>` gives the
    exact signature.
    `Option`/`Result` METHODS (prelude traits, no import; prefer them over a five-line `match`):
    `o.is_some() o.is_none() o.unwrap_or(d) o.unwrap_or_else(f) o.expect(msg) o.unwrap() o.map(f)
@@ -700,7 +702,7 @@ it comes back with the menu bar on hover and covers the top of the page only the
 visible in full screen);
 Linux/Windows = document for now), `o.always_on_top`, `o.parent = h` (owned window);
 live geometry: `ui.set_fullscreen(h, bool)`, `ui.set_always_on_top`, `ui.set_size(h, w, hh)`,
-`ui.set_position(h, x, y)`, `ui.center(h)`, `ui.minimize(h)`, `ui.maximize(h)` (`center` —
+`ui.set_position(h, x, y)`, `ui.center(h)`, `ui.minimize(h)`, `ui.maximize(h)`, `ui.set_visible(h, bool)` (hide a window without closing it and show it again, no focus change: keep several ready and show one) (`center` —
 the option or the call — is the system's own: on macOS horizontally centered and a little above
 the middle, about ¼ of the free height above the window); open it where you want it, without a
 jump (1.27.81): `ui.open_with(t, url, ui.place_at(ui.options(w, h), x, y))` or `ui.cascade(o)`
@@ -738,7 +740,7 @@ elsewhere; WebKit has no `prefers-reduced-transparency`, so tell the page yourse
 (`light|medium|heavy|soft|rigid|selection|success|warning|error`: UIKit generators on iOS, `HapticFeedbackConstants`
 on Android from a shell ≥ 1.27.91, the Force Touch trackpad on macOS, no-op elsewhere), ANDROID ONLY `ui.system_sounds("notification"|"alarm"|"ringtone")` →
 `[SystemSound { id, title }]`, `ui.play_system_sound(id)` (or just the kind = the user's default) and `ui.stop_system_sound()`
-(`Err` on iOS and desktop: ship your own sound file there), `ui.reveal(p)`, `ui.clipboard_write(s)`/`ui.clipboard_read()` (desktop only: `Err` on iOS and Android, use the page's `navigator.clipboard` there). Under
+(`Err` on iOS and desktop: ship your own sound file there), `ui.reveal(p)`, `ui.clipboard_write(s)`/`ui.clipboard_read()` (desktop and phone; on the phone they go through the app shell and need no gesture on the page: iOS asks the user before a read of text from another app, Android reads only in the foreground). Under
 `ray dev` the window live-reloads on asset changes and the webview devtools are on; otherwise they
 are off (`ray run --devtools`, or a native/bundled build with `--devtools`, turns them on): no
 "Inspect Element". The webview's own context menu (Look Up, Translate, Services…) still appears on

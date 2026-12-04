@@ -2201,6 +2201,36 @@ fn main() {
     }
 }
 
+/// ray-surf #531: `ui.set_visible` — oculta y muestra una ventana abierta, deja su traza y
+/// rechaza una cerrada; el portapapeles de headless sigue haciendo la ida y vuelta (ray-remote
+/// #522 solo cambia el camino del teléfono). En VM e intérprete.
+#[test]
+fn set_visible_hides_and_shows_an_open_window() {
+    let base = tmp("set_visible");
+    std::fs::write(
+        base.join("prog.ray"),
+        r##"import std/ui;
+fn show(r: Result<int, string>) { match (r) { Result.Ok(_) => print("ok"), Result.Err(e) => print(e) } }
+fn main() {
+    let w = ui.open("t", "about:blank", 300, 200).unwrap();
+    show(ui.set_visible(w, false));
+    show(ui.set_visible(w, true));
+    show(ui.clipboard_write("copied"));
+    print(ui.clipboard_read().unwrap_or("?"));
+    let _ = close(w);
+    show(ui.set_visible(w, true));
+}
+"##,
+    )
+    .unwrap();
+    for engine in [&["run", "prog.ray"][..], &["run", "--interp", "prog.ray"][..]] {
+        let out = Command::new(env!("CARGO_BIN_EXE_ray")).args(engine).current_dir(&base).env("RAY_UI_BACKEND", "headless").env("RAY_UI_TRACE", "1").output().unwrap();
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(String::from_utf8_lossy(&out.stdout), "ok\nok\nok\ncopied\nui: not an open window\n", "{engine:?}\n{err}");
+        assert!(err.contains("Visible(false)") && err.contains("Visible(true)"), "{engine:?}\n{err}");
+    }
+}
+
 /// ray-elements #519: `ui.popup_menu_at` — el punto viaja con los items (sin builtin nuevo); en
 /// headless queda en la traza y `popup_menu` sigue como estaba, en VM e intérprete.
 #[test]

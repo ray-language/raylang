@@ -1404,6 +1404,11 @@ impl<'a> Interpreter<'a> {
                 Value::Char(c) => Value::Int(*c as i64),
                 _ => unreachable!("the checker guarantees a char"),
             },
+            // ray-surf #532: la clase Unicode del carácter.
+            "__char_is" => match (&values[0], &values[1]) {
+                (Value::Char(c), Value::Str(kind)) => Value::Bool(crate::builtins::char_is(*c, kind.as_str())),
+                _ => unreachable!("the checker guarantees a char and a string"),
+            },
             // M16.1b: los octetos UTF-8 del string → bytes.
             "__to_bytes" => match &values[0] {
                 Value::Str(s) => Value::Bytes(Rc::new(s.clone().into_bytes())),

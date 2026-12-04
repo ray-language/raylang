@@ -723,6 +723,8 @@ page, up to 5 tabs with `badge`/`enabled` fields; icon = `sf:<name>`, a mounted 
 or a file path, several joined by `|` and the first the platform understands wins; a tap arrives as the event `"tab"` with the tag and the page shows
 the section; call again to update, `[]` removes it; its height is added to `env(safe-area-inset-bottom)` (iPhone) or `-top` (iPad);
 `ui.hide_tab_bar(h, bool)`; `Err` on desktop/an old shell/Android without the opt-in → show your own bar in the page),
+`ui.set_accent(h, "#rrggbb")` (the brand color of the native bars instead of the system's blue: iOS the window tint — selected tab,
+nav bar buttons up to iOS 18, alert buttons, the page's caret; Android the selected tab; `""` = the system's, or the one of `[app] accent = "#rrggbb"` / `accent_dark` in `ray.toml`, the color the app starts with; `Ok` and no effect on desktop),
 `ui.nav_bar(h, bar)` (iOS/Android: the system navigation bar; `var bar = ui.nav("Title")` then fields `large_title`,
 `back`, `leading`/`trailing: [MenuItem]` (an item with `icon` shows it; `ui.submenu` = a button with a menu; up to 4),
 `has_search` + `search` placeholder; events: `"nav"` + tag, `"back"`, `"search"` + text; call again to update,

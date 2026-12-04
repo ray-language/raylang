@@ -823,6 +823,33 @@ pub fn hide_tab_bar(h: int, hidden: bool) -> Result<int, string> {
     if (r[0] == "ok") { Result.Ok(0) } else { Result.Err(r[1]) }
 }
 
+/// Sets the app's accent color on the native pieces of a phone app, so the system's bars carry
+/// the brand color instead of the system's blue: `color` is `"#rrggbb"`, or `""` to go back to
+/// the app's default (the one of `[app] accent` in `ray.toml`, or the system's without it). `h` is the window (`0` = the app's window on a phone), already open: on a
+/// phone, before `ui.open` it is an `Err`. Call it again when the page switches theme, with
+/// the color of that theme.
+///
+/// iOS: the tint of the app's window — the selected tab of `tab_bar`, the buttons of `nav_bar`
+/// (up to iOS 18; iOS 26 draws them in one color whatever the tint) and of alerts (the items
+/// of a menu keep the text color), and also what WebKit draws with
+/// the window's tint in the page, such as the caret and the selection handles (set
+/// `caret-color` and `accent-color` in CSS to keep your own). Android (`[android] material = true`): the
+/// selected tab of `tab_bar`, its icon, label and indicator; the rest follows the system's
+/// theme. Needs a shell of raylang 1.27.122 or newer (`Err` on an older one). On the desktop
+/// there is nothing to tint: `Ok`, no effect (a closed window is still an `Err`). A malformed
+/// color is an `Err` everywhere.
+///
+/// A color that never changes needs no call: `[app] accent = "#rrggbb"` in `ray.toml` (and
+/// `accent_dark` for dark mode) is the color the app starts with, and the one `""` goes back to.
+///
+/// ```raylang
+/// let _ = ui.set_accent(w, "#2e7d32");
+/// ```
+pub fn set_accent(h: int, color: string) -> Result<int, string> {
+    let r = __ui_window(h, "accent", color);
+    if (r[0] == "ok") { Result.Ok(0) } else { Result.Err(r[1]) }
+}
+
 /// Changes the state of an already declared item, by tag (M236): `enabled` (greyed out or
 /// not) and `checked` (the check mark). Works for custom and application-menu items, and for
 /// the windows opened afterwards on Linux and Windows (their bar is per window). Any item can

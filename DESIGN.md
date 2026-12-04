@@ -23164,3 +23164,50 @@ próxima pieza nativa del shell:
 Quedó sin hacer, a propósito: fundir `tab_bar_op`, `nav_bar_op` y `share_op` en un esqueleto
 común, y sacar el punto de `popup_menu_at` de la lista de items. Son limpiezas, no defectos.
 Los textos de accesibilidad de la barra («Back», «Search») salen del sistema, en su idioma.
+
+## 502. El color de marca en las barras nativas: `ui.set_accent` (pepa #525, dic 2026)
+
+Con la barra de pestañas del sistema, pepa salía con la pestaña elegida en el azul de iOS: no
+había color en `tab_bar`, ni en `set_appearance`, ni una clave de `ray.toml`.
+
+**Una llamada, no una clave de `ray.toml`.** El hallazgo proponía `[ios] accent` (el
+`AccentColor` del catálogo) y, como alternativa, una llamada. Se eligió la llamada sola: el
+color de marca depende del tema de la página (claro, oscuro, o uno que elige el usuario), y eso
+solo lo sabe el programa en ejecución. Las barras no existen hasta que el programa las pide,
+así que no hay un instante de arranque que una clave estática cubra mejor. Si aparece una pieza
+nativa anterior al programa que necesite el color, la clave se añade entonces.
+
+**Qué pinta.** iOS: `tintColor` de la ventana, el mecanismo del sistema; lo heredan la pestaña
+elegida, los botones de la barra de navegación y de las alertas y, como efecto no buscado
+pero coherente, lo que WebKit dibuja con el tinte en la página (cursor, selección). Los items
+de un `UIMenu` van en el color del texto, no en el tinte. Android: solo la pestaña elegida
+de la `BottomNavigationView` (icono y texto con el color, el indicador con el color al 20 %);
+el resto de Material sigue el tema del sistema, porque en Android una barra de herramientas no
+se tiñe con el color de marca. La barra se rehace al cambiar el color, como al cambiar entre
+modo claro y oscuro: sus colores se leen del tema al construirla.
+
+**En escritorio es `Ok`.** A diferencia de `tab_bar` (`Err`: la página tiene que mostrar su
+propia barra), aquí no hay nada que la página deba compensar. Un shell anterior sí es `Err`:
+ahí el color no llega y conviene saberlo. Bit de capacidad 128, también en el shell de Android
+sin Material, que lo acepta sin hacer nada.
+
+**Revisión antes de la 1.27.122.** `set_accent(0, …)` en escritorio era `Err` (la ventana `0`
+no existe ahí) contra lo prometido: ahora es `Ok`. Android rehacía la barra aunque el color no
+cambiara. Queda sin hacer: el color vive en `RayTabs` (la clase de Material) y el shell sin
+Material lleva una rama aparte que lo descarta; si un día se tiñe otra pieza de Android, el
+estado sube a `RayBridge`. Y `accent_op` es la cuarta copia del esqueleto que §501 ya anota.
+La segunda tanda dejó una pieza fuera del alcance de la llamada: la alerta de `std/alarm` en
+iOS (AlarmKit) usa el `AccentColor` del catálogo y suena con la app cerrada, así que solo una
+clave de `ray.toml` podría darle el color; se añade si alguien lo pide. Y, comprobado en el
+simulador de iOS 26.5: la pestaña elegida toma el color, pero los botones de la barra de
+navegación salen monocromos sobre su cristal, porque así los dibuja ese sistema. No se fuerza
+el tinte botón a botón: la barra es la del sistema, con lo que cada versión haga de ella.
+
+**Y la clave, al final.** El usuario la pidió antes de la release, y la revisión ya había dado
+con la pieza que la justifica (la alerta de AlarmKit). Va en `[app]`, no en `[ios]`: el color
+de marca es el mismo en los dos sistemas, a diferencia de `[ios] background`, que es de la
+pantalla de arranque de iOS. `[app] accent` y `accent_dark` generan en iOS el `AccentColor` del
+catálogo, nombrado en el xcconfig como color de acento global; en Android son dos constantes
+de `RayTabs`, y la barra elige según el modo al construirse (ya se rehace al cambiar de modo).
+La llamada gana a la clave, y `""` vuelve a la clave: en iOS sale solo (un `tintColor` nulo
+hereda el acento global) y en Android se hace a mano.

@@ -490,6 +490,7 @@ The same `main` runs in all three places, but the system underneath does not beh
 | Alarms (`std/alarm`) | none (`"unsupported"`) | iOS 26+: AlarmKit, the system alert that breaks through silent mode and Focus (shell from 1.27.94 on); before iOS 26, `"unsupported"` | ring in a loop with the app closed: `setAlarmClock`, a foreground service and an alarm screen over the lock screen (shell from 1.27.93 on) |
 | `ui.tab_bar(h, tabs, selected)` | none (`Err`): the page shows its own bar | the system tab bar (`UITabBarController`, Liquid Glass on iOS 26) over the page; taps arrive as `"tab"` events; shell from 1.27.120 on | the Material 3 NavigationBar below the page, with `[android] material = true` (`Err` without it) |
 | `ui.nav_bar(h, bar)` | none (`Err`): the page shows its own bar | the system navigation bar (`UINavigationBar`): title, large title, back, buttons, buttons with a menu, search; events `"nav"`, `"back"`, `"search"`; shell from 1.27.120 on | the framework `Toolbar` above the page; no large title, every button on the right |
+| `ui.set_accent(h, "#rrggbb")` | does nothing (`Ok`) | the tint of the window: the selected tab, the buttons of alerts and the caret of the page; the buttons of the navigation bar up to iOS 18 (iOS 26 draws them in one color); shell from 1.27.122 on | the selected tab of the tab bar (icon, label and indicator), with `[android] material = true`; shell from 1.27.122 on |
 | `ui.popup_menu_at(h, x, y, items)` | opens at the pointer, like `ui.popup_menu` | the system menu (`UIMenu`, iOS 17.4+; Liquid Glass on iOS 26) anchored to a point of the page; the choice arrives as a `"menu"` event | the framework `PopupMenu` anchored to that point; same event |
 | `ui.message` / `ui.alert` / `ui.confirm` | the native dialog of each desktop | the system alert (`UIAlertController`); the last button is the cancel one; shell from 1.27.120 on | the system `AlertDialog`; back or a tap outside answers the last button |
 | `ui.share(h, text, files)` | none (`Err`): offer "copy" with `ui.clipboard_write` | the system share sheet (`UIActivityViewController`), text, links and files; shell from 1.27.120 on | the system chooser (`ACTION_SEND`), text and links only for now |
@@ -554,6 +555,7 @@ And what is declared in `ray.toml`:
 | `[ios] background_audio` | audio keeps playing with the app in the background (`playback` session: opening the app stops other apps' music) |
 | `[ios] audio_session` | `"playback"`, `"playback_mix"` (the app sounds with the silent switch on WITHOUT stopping other apps' music) or `"play_and_record"` (allows recording with `audio.open_input` and adds the microphone permission text), without the background mode |
 | `[ios] background` / `background_dark` | the color (`#rrggbb`) of the launch screen and of the view under the page: no white flash; `background_dark` for dark mode |
+| `[app] accent` / `accent_dark` | the brand color (`#rrggbb`) of the native pieces, and its dark variant: the selected tab of the tab bar on both systems, and on iOS also the buttons of alerts and the alert of `std/alarm`. On iOS it also tints the caret of the page (`caret-color` in CSS keeps your own). Without the key, the system's blue. `ui.set_accent` changes it at run time |
 | `[ios] sounds` | files (caf/aiff/wav, ≤ 30 s) copied into the bundle for `std/notify`'s `Notification.sound_name` |
 | `[android] application_id` | an application id different from `[app] id` |
 | `[android] background_audio` | the same on Android, with a foreground service |
@@ -581,5 +583,5 @@ And what is declared in `ray.toml`:
 The same Notes, now also on the **desktop**: macOS, Linux and Windows with native menus, dialogs
 and SQLite, in the [cross-platform app](cross-platform.en.md).
 
-<!-- sync: sha256:9c13621d545b -->
-<!-- sync: sha256:9c13621d545b -->
+<!-- sync: sha256:b1bd1a1700be -->
+<!-- sync: sha256:b1bd1a1700be -->

@@ -14,8 +14,20 @@ Todas las versiones notables de raylang. El formato sigue el espíritu de
 - **El aviso de rangos de dependencias sale al resolver, no en cada orden** (ray-surf #533):
   `'net' resolves to … outside the range … that mcp asks for` se repetía en cada `ray check`,
   `run` y `test`. Ahora sale cuando la resolución descarga algo y en `ray update`.
-- **Documentación**: `ui.clipboard_read`/`clipboard_write` dicen que son solo de escritorio
-  (ray-remote #522); `MenuItem.icon` remite a las formas de `TabItem.icon` y dice dónde vale cada
+- **Clase y caja de un `char`** (ray-surf #532): `c.is_digit()` (ASCII `0`–`9`),
+  `is_alphabetic`, `is_alphanumeric`, `is_whitespace`, `is_uppercase`, `is_lowercase` (Unicode) y
+  `c.to_upper()` / `c.to_lower()`, que devuelven un `char`. Cada app escribía
+  `char_code(c) >= 48 && …` a mano, solo para ASCII. **Ojo si ya tenías los tuyos**: una función
+  libre `is_digit(c: char)` sigue valiendo llamada como `is_digit(c)`, pero `c.is_digit()` llama
+  ahora a la del lenguaje (un método gana a una función libre); y un trait propio que dé a
+  `char` un método con uno de esos nombres es un error de «método ambiguo»: cámbiale el nombre.
+- **`ui.set_visible(h, bool)`** (ray-surf #531): oculta una ventana sin cerrarla y la vuelve a
+  mostrar. Antes había que aparcarla fuera de la pantalla con `set_position`. macOS, Linux y
+  Windows; una ventana hija vuelve colgada de su madre.
+- **El portapapeles funciona en iOS y Android** (ray-remote #522): `ui.clipboard_write` y
+  `ui.clipboard_read` daban `Err` en el teléfono. Pasan por el shell y no piden un gesto en la
+  página. Hay que regenerar el shell con `ray bundle --ios` / `--android`.
+- **Documentación**: `MenuItem.icon` remite a las formas de `TabItem.icon` y dice dónde vale cada
   una (raynative #521); `fs.WatchEvent` dice que `path` es la ruta real y que los eventos pueden
   repetirse o agruparse, y `fs.watch` remite a él (ray-sublime #523).
 

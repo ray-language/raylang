@@ -1417,6 +1417,16 @@ pub fn center(h: int) -> Result<int, string> {
     if (r[0] == "ok") { Result.Ok(0) } else { Result.Err(r[1]) }
 }
 
+/// Hides an OPEN window without closing it (`false`), or shows it again (`true`). A hidden
+/// window keeps its page, its state and its place: the way to keep several windows ready and
+/// show one at a time (the tabs of a browser), instead of parking them off screen. Showing a
+/// window does not give it the keyboard: call `focus` for that. A child window (`parent`) comes
+/// back attached to its parent. Desktop only; on a phone it is `Ok` with no effect.
+pub fn set_visible(h: int, visible: bool) -> Result<int, string> {
+    let r = __ui_window(h, "visible", if (visible) { "1" } else { "0" });
+    if (r[0] == "ok") { Result.Ok(0) } else { Result.Err(r[1]) }
+}
+
 /// Minimizes an OPEN window to the Dock / taskbar (M260).
 pub fn minimize(h: int) -> Result<int, string> {
     let r = __ui_window(h, "minimize", "");
@@ -1494,16 +1504,19 @@ pub fn reveal(path: string) -> Result<int, string> {
     if (r[0] == "ok") { Result.Ok(0) } else { Result.Err(r[1]) }
 }
 
-/// Puts `text` on the system clipboard (M235). Desktop only: on iOS and Android it is an `Err`
-/// (use the page's `navigator.clipboard` there). Works without a window on macOS and Windows (a
-/// terminal app can copy); on Linux it needs a graphical session (GTK).
+/// Puts `text` on the system clipboard (M235). Works without a window on macOS and Windows (a
+/// terminal app can copy); on Linux it needs a graphical session (GTK). On iOS and Android it
+/// goes through the app shell and needs no gesture on the page, unlike `navigator.clipboard`
+/// (`Err` on a shell generated before raylang 1.27.123: regenerate it with `ray bundle`).
 pub fn clipboard_write(text: string) -> Result<int, string> {
     let r = __ui_clipboard("write", text);
     if (r[0] == "ok") { Result.Ok(0) } else { Result.Err(r[1]) }
 }
 
-/// The text on the system clipboard, or `""` when it holds no text (M235). Desktop only: on iOS
-/// and Android it is an `Err` (use the page's `navigator.clipboard` there).
+/// The text on the system clipboard, or `""` when it holds no text (M235). On a phone it goes
+/// through the app shell, like `clipboard_write`: iOS asks the user before handing over text
+/// copied in another app (the call waits for the answer, and a refusal reads as `""`), and
+/// Android only lets the app in the foreground read it (`""` otherwise).
 pub fn clipboard_read() -> Result<string, string> {
     let r = __ui_clipboard("read", "");
     if (r[0] == "ok") { Result.Ok(r[1]) } else { Result.Err(r[1]) }

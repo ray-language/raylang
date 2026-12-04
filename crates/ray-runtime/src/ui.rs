@@ -1218,6 +1218,14 @@ pub fn clipboard_write(text: &str) -> Result<(), String> {
         *headless_clipboard().lock().unwrap() = text.to_string();
         return Ok(());
     }
+    // ray-remote #522: en el teléfono el portapapeles es del shell (UIPasteboard, ClipboardManager).
+    #[cfg(any(target_os = "ios", target_os = "android", feature = "ui-shell"))]
+    if shell::active() {
+        if !shell::has_capability(shell::CAP_CLIPBOARD) {
+            return Err("ui: this app shell has no clipboard (regenerate it with `ray bundle --ios` / `--android`, raylang 1.27.123 or newer)".to_string());
+        }
+        return shell::request("clipboard_write", &text.replace('\0', "")).map(|_| ());
+    }
     #[cfg(target_os = "macos")]
     {
         return mac::clipboard_write(text);
@@ -1238,6 +1246,14 @@ pub fn clipboard_write(text: &str) -> Result<(), String> {
 pub fn clipboard_read() -> Result<String, String> {
     if headless() {
         return Ok(headless_clipboard().lock().unwrap().clone());
+    }
+    // ray-remote #522: en el teléfono el portapapeles es del shell (UIPasteboard, ClipboardManager).
+    #[cfg(any(target_os = "ios", target_os = "android", feature = "ui-shell"))]
+    if shell::active() {
+        if !shell::has_capability(shell::CAP_CLIPBOARD) {
+            return Err("ui: this app shell has no clipboard (regenerate it with `ray bundle --ios` / `--android`, raylang 1.27.123 or newer)".to_string());
+        }
+        return shell::request("clipboard_read", "");
     }
     #[cfg(target_os = "macos")]
     {
@@ -1604,6 +1620,8 @@ pub enum WindowCmd {
     Center,
     Minimize,
     Maximize,
+    /// ray-surf #531: oculta la ventana sin cerrarla, o la vuelve a mostrar (sin darle el foco).
+    Visible(bool),
     /// M441 (rayreq #312): la apariencia (clara/oscura/sistema) de la ventana.
     Appearance(Appearance),
 }
@@ -3273,6 +3291,7 @@ pub fn window_op(id: i64, op: &str, arg: &str) -> Result<(), String> {
         }
         "center" => Some(WindowCmd::Center),
         "minimize" => Some(WindowCmd::Minimize),
+        "visible" => Some(WindowCmd::Visible(on)),
         "maximize" => Some(WindowCmd::Maximize),
         // M441 (rayreq #312): `set_appearance(h, mode)`; con h = 0 llega a `app_appearance`.
         "appearance" => Some(WindowCmd::Appearance(
@@ -7511,6 +7530,12 @@ mod mac {
         fn CGDisplayBounds(display: u32) -> CGRect;
     }
 
+    /// ray-surf #531: las ventanas hijas ocultas y el id de su madre (ver `Visible`).
+    fn hidden_children() -> &'static std::sync::Mutex<std::collections::HashMap<i64, i64>> {
+        static MAP: std::sync::OnceLock<std::sync::Mutex<std::collections::HashMap<i64, i64>>> = std::sync::OnceLock::new();
+        MAP.get_or_init(Default::default)
+    }
+
     /// M260: operaciones de geometría/estado en el hilo principal. Las coordenadas de
     /// `set_position` son de PANTALLA con origen arriba-izquierda (como Windows/GTK): se convierten
     /// al origen abajo-izquierda de AppKit con la altura de la pantalla principal.
@@ -7543,6 +7568,34 @@ mod mac {
                     }
                     C::Center => plain(w, sel(b"center\0")),
                     C::Minimize => set_id(w, sel(b"miniaturize:\0"), std::ptr::null_mut()),
+                    // ray-surf #531. `orderOut:` SUELTA a una ventana hija de su madre, así que
+                    // se apunta de quién era (por id: la madre puede cerrarse entre tanto) y al
+                    // mostrarla se vuelve a colgar, que además la ordena encima.
+                    C::Visible(false) => {
+                        let get_id: MsgId = std::mem::transmute(msg_send());
+                        let parent = get_id(w, sel(b"parentWindow\0"));
+                        if !parent.is_null()
+                            && let (Some(child), Some(parent)) = (window_id_of(w), window_id_of(parent))
+                        {
+                            hidden_children().lock().unwrap().insert(child, parent);
+                        }
+                        set_id(w, sel(b"orderOut:\0"), std::ptr::null_mut());
+                    }
+                    C::Visible(true) => {
+                        let parent = window_id_of(w).and_then(|child| hidden_children().lock().unwrap().remove(&child)).and_then(|parent| {
+                            match super::windows().lock().unwrap().get(&parent) {
+                                Some(super::WinState { win: Win::Mac { window, .. }, closed: false, .. }) => Some(*window),
+                                _ => None,
+                            }
+                        });
+                        match parent {
+                            Some(parent) => {
+                                let add_child: MsgVoidIdI64 = std::mem::transmute(msg_send());
+                                add_child(parent as Id, sel(b"addChildWindow:ordered:\0"), w, NS_WINDOW_ABOVE);
+                            }
+                            None => set_id(w, sel(b"orderFront:\0"), std::ptr::null_mut()),
+                        }
+                    }
                     C::Maximize => set_id(w, sel(b"zoom:\0"), std::ptr::null_mut()),
                     // M441 (rayreq #312): `setAppearance:` (nil = la del sistema). Los menús
                     // contextuales, las hojas y los diálogos anclados a la ventana la heredan.
@@ -9569,6 +9622,8 @@ mod gtk {
         get_size: Option<unsafe extern "C" fn(Widget, *mut i32, *mut i32)>,
         get_position: Option<unsafe extern "C" fn(Widget, *mut i32, *mut i32)>,
         iconify: Option<FnWidgetOp>,
+        hide: Option<FnWidgetOp>,
+        show: Option<FnWidgetOp>,
         maximize: Option<FnWidgetOp>,
         screen_default: Option<unsafe extern "C" fn() -> *mut c_void>,
         screen_width: Option<unsafe extern "C" fn(*mut c_void) -> i32>,
@@ -9625,6 +9680,8 @@ mod gtk {
                     get_size: opt(gtk, c"gtk_window_get_size").map(|p| std::mem::transmute::<*mut c_void, unsafe extern "C" fn(Widget, *mut i32, *mut i32)>(p)),
                     get_position: opt(gtk, c"gtk_window_get_position").map(|p| std::mem::transmute::<*mut c_void, unsafe extern "C" fn(Widget, *mut i32, *mut i32)>(p)),
                     iconify: opt(gtk, c"gtk_window_iconify").map(|p| std::mem::transmute::<*mut c_void, FnWidgetOp>(p)),
+                    hide: opt(gtk, c"gtk_widget_hide").map(|p| std::mem::transmute::<*mut c_void, FnWidgetOp>(p)),
+                    show: opt(gtk, c"gtk_widget_show").map(|p| std::mem::transmute::<*mut c_void, FnWidgetOp>(p)),
                     maximize: opt(gtk, c"gtk_window_maximize").map(|p| std::mem::transmute::<*mut c_void, FnWidgetOp>(p)),
                     screen_default: opt(gdk, c"gdk_screen_get_default").map(|p| std::mem::transmute::<*mut c_void, unsafe extern "C" fn() -> *mut c_void>(p)),
                     screen_width: opt(gdk, c"gdk_screen_get_width").map(|p| std::mem::transmute::<*mut c_void, unsafe extern "C" fn(*mut c_void) -> i32>(p)),
@@ -9758,6 +9815,8 @@ mod gtk {
                         }
                     }
                     C::Minimize => { if let Some(f) = wa.iconify { f(w); } }
+                    // ray-surf #531.
+                    C::Visible(on) => { if let Some(f) = if on { wa.show } else { wa.hide } { f(w); } }
                     C::Maximize => { if let Some(f) = wa.maximize { f(w); } }
                     // M441 (rayreq #312): en GTK 3 la preferencia de tema es de la APLICACIÓN;
                     // una ventana la aplica a todas (documentado).
@@ -10262,6 +10321,9 @@ mod shell {
     /// pepa #525: bit 128 = el shell aplica `set_accent` a sus piezas nativas.
     #[cfg_attr(not(any(target_os = "ios", target_os = "android", feature = "ui-shell")), allow(dead_code))]
     pub const CAP_ACCENT: i32 = 128;
+    /// ray-remote #522: bit 256 = el shell lee y escribe el portapapeles del sistema.
+    #[cfg_attr(not(any(target_os = "ios", target_os = "android", feature = "ui-shell")), allow(dead_code))]
+    pub const CAP_CLIPBOARD: i32 = 256;
     static CAPS: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(0);
 
     #[unsafe(no_mangle)]
@@ -12860,6 +12922,8 @@ mod win {
                         }
                     }
                     C::Minimize => { let _ = ShowWindow(hwnd, SW_MINIMIZE); }
+                    // ray-surf #531: `SW_SHOWNA` la muestra sin activarla.
+                    C::Visible(on) => { let _ = ShowWindow(hwnd, if on { SW_SHOWNA } else { SW_HIDE }); }
                     C::Maximize => { let _ = ShowWindow(hwnd, SW_MAXIMIZE); }
                 }
             }

@@ -249,6 +249,54 @@ impl StrOps for string {
     fn to_bytes(self) -> bytes { __to_bytes(self) }
 }
 
+// ray-surf #532: la clase y la caja de un `char`. Cada app reescribía `char_code(c) >= 48 && …`,
+// solo para ASCII.
+/// Char operations: classification and case.
+trait CharOps {
+    /// Whether it is an ASCII digit, `0` to `9` (what a number or an identifier is made of; other
+    /// scripts' digits are not: `is_alphanumeric` counts them).
+    fn is_digit(self) -> bool;
+    /// Whether it is a letter, in any script (Unicode `Alphabetic`).
+    fn is_alphabetic(self) -> bool;
+    /// Whether it is a letter or a number, in any script (Unicode).
+    fn is_alphanumeric(self) -> bool;
+    /// Whether it is white space: space, tab, line breaks and the Unicode spaces.
+    fn is_whitespace(self) -> bool;
+    /// Whether it is an uppercase letter (Unicode).
+    fn is_uppercase(self) -> bool;
+    /// Whether it is a lowercase letter (Unicode).
+    fn is_lowercase(self) -> bool;
+    /// Its uppercase form, or the char itself when it has none or it is more than one char
+    /// (`'ß'`: the string `"ß".to_upper()` gives `"SS"`).
+    fn to_upper(self) -> char;
+    /// Its lowercase form, or the char itself when it has none or it is more than one char.
+    fn to_lower(self) -> char;
+}
+
+impl CharOps for char {
+    fn is_digit(self) -> bool { __char_is(self, "digit") }
+
+    fn is_alphabetic(self) -> bool { __char_is(self, "alphabetic") }
+
+    fn is_alphanumeric(self) -> bool { __char_is(self, "alphanumeric") }
+
+    fn is_whitespace(self) -> bool { __char_is(self, "whitespace") }
+
+    fn is_uppercase(self) -> bool { __char_is(self, "uppercase") }
+
+    fn is_lowercase(self) -> bool { __char_is(self, "lowercase") }
+
+    fn to_upper(self) -> char {
+        let mapped = __chars(__to_upper(chars_to_string([self], 0, 1)));
+        if (mapped.len() == 1) { mapped[0] } else { self }
+    }
+
+    fn to_lower(self) -> char {
+        let mapped = __chars(__to_lower(chars_to_string([self], 0, 1)));
+        if (mapped.len() == 1) { mapped[0] } else { self }
+    }
+}
+
 // Operaciones de bytes (M48.4d): un solo impl (`bytes`).
 /// Bytes operations: slice by octet index.
 trait BytesOps {

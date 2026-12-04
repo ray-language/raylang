@@ -7954,6 +7954,12 @@ mod mac {
                 let set_i64: MsgVoidI64 = std::mem::transmute(msg_send());
                 let set_f64: unsafe extern "C" fn(Id, Sel, f64) = std::mem::transmute(msg_send());
                 let init_frame: MsgInitFrame = std::mem::transmute(msg_send());
+                // La ventana sigue abierta AHORA, en el hilo principal: si otra fibra la cerró
+                // entre que se leyó su puntero y este bloque, su fila ya no está y la
+                // liberación va encolada por delante.
+                if window_id_of(window as Id).is_none() {
+                    return Err("ui: not an open window".to_string());
+                }
                 let content = get(window as Id, sel(b"contentView\0"));
                 if content.is_null() {
                     return Err("ui: the window has no content view".to_string());
@@ -11348,6 +11354,10 @@ mod gtk {
                     if let Some(f) = va.set_no_show_all {
                         f(webview, 1);
                     }
+                    // Su `background` es entonces el de la ventana (el webview no se ve).
+                    if let (Some(rgb), Some(f)) = (super::effective_background(&opts), va.override_background) {
+                        f(window, 0, &gdk_rgba(Some(rgb)));
+                    }
                 } else {
                     (api.load_uri)(webview, url.as_ptr());
                 }
@@ -13979,7 +13989,7 @@ mod win {
                     // pone a 0 para que nadie lo vuelva a leer.
                     unsafe {
                         SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
-                        view_layouts().lock().unwrap().remove(&(hwnd.0 as usize));
+                        let was_view = view_layouts().lock().unwrap().remove(&(hwnd.0 as usize)).is_some();
                         // El foco apuntado: el de esta ventana (clave) y el que señalaba a esta
                         // vista (valor).
                         last_focus().lock().unwrap().retain(|root, page| *root != hwnd.0 as usize && *page != hwnd.0 as usize);
@@ -13989,7 +13999,14 @@ mod win {
                         // Si la cerró el usuario, sale ahora, con sus vistas por delante; y una
                         // vista destruida con su ventana ya quedó marcada por ella.
                         if ctx.alive.swap(false, Ordering::SeqCst) && !super::window_gone(ctx.id) {
-                            super::mark_closed(ctx.id);
+                            if super::windows().lock().unwrap().contains_key(&ctx.id) {
+                                super::mark_closed(ctx.id);
+                            } else if !was_view {
+                                // La ventana se destruyó antes de que su apertura la registrara
+                                // (el usuario la cerró mientras arrancaba WebView2): el programa
+                                // recibirá su handle y debe recibir también su `closed`.
+                                super::push_event("closed", ctx.id, "");
+                            }
                         }
                         if let Some(c) = &ctx.controller {
                             let _ = c.Close();
@@ -15212,6 +15229,12 @@ mod win {
                         let _ = ShowWindow(hwnd, if on { SW_SHOWNA } else { SW_HIDE });
                     }
                     super::ViewCmd::Focus => {
+                        // Como `focus` de una ventana: restaurada y al frente, y luego el teclado.
+                        let root = GetAncestor(hwnd, GA_ROOT);
+                        if IsIconic(root).as_bool() {
+                            let _ = ShowWindow(root, SW_RESTORE);
+                        }
+                        let _ = SetForegroundWindow(root);
                         let _ = windows::Win32::UI::Input::KeyboardAndMouse::SetFocus(Some(hwnd));
                         let ctx_ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut WinCtx;
                         if !ctx_ptr.is_null()
@@ -15332,7 +15355,7 @@ mod win {
                 // M327: el fondo hasta que la página pinte — el HWND lo borra de ese color y
                 // WebView2 lo usa como fondo por defecto.
                 let background = super::effective_background(&opts);
-                let ctx = Box::new(WinCtx { id, alive: alive2, controller: None, webview: None, menu_tags, accels, min_track, fullscreen_saved: None, background: background.map(colorref), drops_script: None, in_size_move: false, frame_armed: false });
+                let ctx = Box::new(WinCtx { id, alive: alive2, controller: None, webview: None, menu_tags, accels, min_track, fullscreen_saved: None, background: background.map(colorref).or_else(|| url.is_empty().then(|| windows::Win32::Graphics::Gdi::GetSysColor(windows::Win32::Graphics::Gdi::COLOR_WINDOW))), drops_script: None, in_size_move: false, frame_armed: false });
                 SetWindowLongPtrW(hwnd, GWLP_USERDATA, Box::into_raw(ctx) as isize);
                 let _ = ShowWindow(hwnd, SW_SHOW);
                 // ray-surf #550: una ventana sin página (url "") es un contenedor de vistas: su

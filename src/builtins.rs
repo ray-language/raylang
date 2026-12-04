@@ -2672,18 +2672,16 @@ pub fn handle_is_open(h: i64) -> bool {
 pub fn close_handle(h: i64) {
     // ray-surf #550: cerrar una ventana suelta también los handles de sus vistas (cada uno
     // cierra la suya al soltarse, antes que la ventana).
+    // Un solo paso por el cerrojo para lo que no es una ventana (archivos, sockets, pipes).
+    let removed = registry().lock().unwrap().open.remove(&h);
     #[cfg(all(feature = "ui", any(unix, windows), not(target_arch = "wasm32")))]
-    {
-        let views = match registry().lock().unwrap().open.get(&h) {
-            Some(OpenHandle::Window(w)) => ray_runtime::ui::views_of(w.0),
-            _ => Vec::new(),
-        };
-        for view in views {
+    if let Some(OpenHandle::Window(w)) = &removed {
+        for view in ray_runtime::ui::views_of(w.0) {
             let handle = registry().lock().unwrap().open.remove(&view);
             drop(handle);
         }
     }
-    registry().lock().unwrap().open.remove(&h);
+    drop(removed);
     nonblocking_handles().lock().unwrap().remove(&h); // M170b: higiene (los ids no se reusan)
     // M56.4: limpia el estado de timeout del socket (los ids no se reusan; es solo higiene).
     read_timeouts().lock().unwrap().remove(&h);

@@ -23681,3 +23681,25 @@ entrada del `unsafe` de las vistas.
   aceptar y callar.
 - `add_view` solo monta los paquetes web si la vista lleva página; `popup_menu` solo pide el
   marco de la vista si hay un punto que traducir.
+
+**Quinta tanda.**
+- macOS: `add_view` comprueba en el hilo principal que la ventana sigue abierta antes de
+  tocarla (otra fibra pudo cerrarla entre que se leyó su puntero y ese momento).
+- Windows: una ventana sin página borra su fondo (antes, lo que ninguna vista cubría se
+  quedaba con los píxeles viejos); `focus(vista)` restaura y trae al frente su ventana; una
+  ventana destruida antes de que su apertura la registrara sigue emitiendo su `closed`.
+- GTK: el `background` de una ventana sin página pinta la ventana.
+- `close(h)` de algo que no es una ventana vuelve a pasar una sola vez por el cerrojo del
+  registro.
+- Documentado, sin cambiar: el evento `menu` de un `popup_menu` pedido con el handle de una
+  vista lleva el handle de su VENTANA.
+
+**Lo que enseñan cinco tandas.** Tres de las cinco trajeron una carrera entre fibras al cerrar
+(una orden sobre una vista recién cerrada, `eval_js` sobre ella, crear una vista en una ventana
+recién cerrada). Todas tienen la misma forma: el hilo del programa lee un puntero nativo con el
+cerrojo del mapa, lo suelta, y el trabajo se ejecuta más tarde en el hilo de UI. GTK y Windows
+llevaban una señal de vida por ventana para eso; el backend de macOS no la tiene tampoco para
+las ventanas (una orden de ventana encolada tras un `close` desde otra fibra tiene el mismo
+problema, anterior a este arco). Las vistas ya la llevan en los tres. Lo que queda es deuda del
+backend de macOS, no de las vistas: una señal de vida por ventana, comprobada en cada bloque
+del hilo principal.

@@ -27,6 +27,14 @@ Todas las versiones notables de raylang. El formato sigue el espíritu de
 - **El portapapeles funciona en iOS y Android** (ray-remote #522): `ui.clipboard_write` y
   `ui.clipboard_read` daban `Err` en el teléfono. Pasan por el shell y no piden un gesto en la
   página. Hay que regenerar el shell con `ray bundle --ios` / `--android`.
+- **`WindowOptions.bridge = "off"`** (ray-surf #529): una ventana cuya página no recibe
+  `window.ray` y cuyos mensajes se descartan, para mostrar web ajena (la pestaña de un
+  navegador, un inicio de sesión OAuth). El puente es de la ventana, no del origen: sin la
+  opción, cualquier página a la que la ventana navegue puede mandar eventos `message` al
+  programa. Ahora está documentado. macOS, Linux y Windows.
+- **macOS: una ventana abierta con la app ya activa emite su `focused`** (ray-surf #530). Solo
+  lo emitía la primera; de la segunda en adelante el evento de apertura se perdía, y un
+  `ui.focus` posterior sobre esa ventana tampoco lo daba porque ya tenía el foco.
 - **Documentación**: `MenuItem.icon` remite a las formas de `TabItem.icon` y dice dónde vale cada
   una (raynative #521); `fs.WatchEvent` dice que `path` es la ruta real y que los eventos pueden
   repetirse o agruparse, y `fs.watch` remite a él (ray-sublime #523).

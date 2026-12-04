@@ -152,7 +152,13 @@ pub fn open(title: string, url: string, width: int, height: int) -> Result<int, 
 /// `ui.menu` unless it is a `"panel"` or has a `parent` — an About box, a preferences window or a
 /// palette carry no menu bar —, `"show"` always attaches it and `"hide"` never does. A window
 /// without the bar still fires the menus' shortcuts (Windows), also the one of an item that is
-/// disabled. Build it with `ui.options(width, height)` and tweak the fields you need.
+/// disabled. `bridge` (ray-surf #529) decides whether the page can talk to the program: `""`
+/// (the default) gives EVERY page the window loads `window.ray`, also a page of another origin
+/// it navigates to, and its `window.ray.send` arrives as a `message` event; `"off"` gives the
+/// page no `window.ray` and drops anything it sends. Use `"off"` for a window that shows web you
+/// did not write (a browser tab, an OAuth login), and never pass the events of such a window to
+/// code that acts on them, like the `elements` bridge. Desktop only: a phone app has one window,
+/// its own page. Build it with `ui.options(width, height)` and tweak the fields you need.
 pub struct WindowOptions {
     width: int,
     height: int,
@@ -172,6 +178,7 @@ pub struct WindowOptions {
     y: int,
     titlebar: string,
     menu_bar: string,
+    bridge: string,
 }
 
 /// The defaults of `ui.open` as a `WindowOptions`: no minimum, resizable, centered, no autosave,
@@ -195,7 +202,8 @@ pub fn options(width: int, height: int) -> WindowOptions {
         x: 0,
         y: 0,
         titlebar: "",
-        menu_bar: ""
+        menu_bar: "",
+        bridge: ""
     }
 }
 
@@ -229,6 +237,8 @@ fn extra_text(o: WindowOptions) -> string {
         + o.titlebar
         + ";menu_bar="
         + o.menu_bar
+        + ";bridge="
+        + o.bridge
 }
 
 /// Like `open`, with `WindowOptions`: `ui.open_with("App", url, ui.options(1024, 720))` after

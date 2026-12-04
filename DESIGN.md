@@ -23284,6 +23284,36 @@ hereda las reglas del sistema y la doc las cuenta: iOS pregunta antes de entrega
 app, y Android solo deja leer a la app en primer plano. Comprobado en el simulador de iOS 17.5
 (el pasteboard del sistema recibe el texto) y en el emulador de Android 15.
 
-**Hallado de paso (#530, sin tocar).** `ui.focus` sobre una ventana hija sin borde sí emite
-`focused`. Lo que falta es el `focused` de su apertura: la hija nace como ventana clave sin
-evento, y un `focus` posterior sobre ella no cambia nada, así que tampoco lo emite.
+**Hallado de paso (#530).** `ui.focus` sobre una ventana hija sin borde sí emite `focused`. Lo
+que falta es el `focused` de su apertura; se resuelve en §505.
+
+## 505. Tercer lote: el `focused` de apertura en macOS y el puente por ventana (dic 2026)
+
+**El `focused` que se perdía (ray-surf #530).** El hallazgo decía que `ui.focus` sobre una
+ventana hija sin borde no emitía `focused`. Reproducido con ventanas reales, el fallo era otro y
+más ancho: en macOS solo la PRIMERA ventana emitía `focused` al abrirse. El evento sale de
+`windowDidBecomeKey:`, que busca el id de la ventana en el mapa. La primera ventana pasa a clave
+tarde, cuando la app termina de activarse, y para entonces ya está en el mapa. De la segunda en
+adelante la app ya está activa: `makeKeyAndOrderFront:` la hace clave dentro de la apertura,
+antes de registrarla, y el evento no encontraba id. El `focus` posterior tampoco lo daba porque
+la ventana ya era la clave. Ahora el delegado apunta la ventana que pasó a clave sin id y quien
+la registra emite el evento: uno por cada «pasó a clave», sin duplicar. No afecta a GTK ni a
+Windows, que llevan el id en el contexto del callback.
+
+**El puente es de la ventana (ray-surf #529).** `window.ray` se inyecta en el marco principal
+de todo documento que la ventana cargue, y siempre fue así: no se mira el origen. Para una app
+con sus propias páginas da igual; para una que muestra web ajena, esa web puede llenar la cola
+de eventos y, si el programa pasa los eventos a `elements/bridge`, pedir diálogos nativos. Se
+documenta, y se añade `WindowOptions.bridge = "off"`: la ventana no inyecta el shim y descarta
+lo que la página mande a mano por el canal nativo (`webkit.messageHandlers.ray`, que existe con
+o sin shim). El descarte está en un solo sitio, `push_page_message`, por donde pasan los tres
+backends.
+
+Es un texto y no un booleano porque el siguiente valor ya se ve venir: un puente solo para las
+páginas de la app (`ray://app`), que exige mirar el origen del mensaje en cada backend y decidir
+qué cuenta como «de la app» bajo `ray dev`. No se hizo: quien hoy muestra web ajena necesita
+apagarlo, y con el filtro por origen a medias no se gana nada. Tampoco se añadió el origen al
+evento `message`, que cambiaría su forma. Apagar el puente apaga también lo que viaja por él
+(el arrastre de una ventana `full_content` desde la página, las sueltas de archivos en Windows).
+Comprobado en macOS con tres ventanas: la protegida no entrega ni el mensaje de carga ni los
+de `eval_js`; la misma página sin la opción sí. GTK y Windows solo compilan en el CI.

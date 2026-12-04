@@ -574,7 +574,27 @@ fn windows() -> &'static Mutex<HashMap<i64, WinState>> {
 
 /// Marca la ventana como cerrada y emite su evento `closed` si aún no se emitió. Punto único:
 /// lo llaman el delegate (botón rojo) y `close_window` (cierre programático).
+/// ray-surf #529: las ventanas abiertas con `bridge = "off"`. Su página puede ser de
+/// cualquiera: no recibe `window.ray` y lo que mande a mano por el canal nativo se descarta.
+fn bridge_off() -> &'static Mutex<std::collections::HashSet<i64>> {
+    static SET: OnceLock<Mutex<std::collections::HashSet<i64>>> = OnceLock::new();
+    SET.get_or_init(Default::default)
+}
+
+fn bridge_is_off(id: i64) -> bool {
+    bridge_off().lock().unwrap().contains(&id)
+}
+
+/// Un `window.ray.send` de la página de la ventana `id` → evento `message`, salvo que la ventana
+/// tenga el puente apagado.
+fn push_page_message(id: i64, body: &str) {
+    if !bridge_is_off(id) {
+        push_event("message", id, body);
+    }
+}
+
 fn mark_closed(id: i64) {
+    bridge_off().lock().unwrap().remove(&id);
     let mut map = windows().lock().unwrap();
     if let Some(w) = map.get_mut(&id)
         && !w.closed
@@ -1494,6 +1514,9 @@ pub struct WindowOptions {
     /// `panel` o tenga `parent` (un About, unas preferencias, una paleta), `"show"` = siempre,
     /// `"hide"` = nunca.
     pub menu_bar: String,
+    /// ray-surf #529: `"off"` = la página de esta ventana no habla con el programa (ni
+    /// `window.ray` ni mensajes): para ventanas que muestran web ajena. `""` = como siempre.
+    pub bridge: String,
 }
 
 impl WindowOptions {
@@ -1527,6 +1550,7 @@ impl WindowOptions {
             y: 0,
             titlebar: String::new(),
             menu_bar: String::new(),
+            bridge: String::new(),
         }
     }
 }
@@ -1558,11 +1582,15 @@ pub fn apply_extra(opts: &mut WindowOptions, text: &str) -> Result<(), String> {
             "y" => opts.y = int()?,
             "titlebar" => opts.titlebar = v.to_string(),
             "menu_bar" => opts.menu_bar = v.to_string(),
+            "bridge" => opts.bridge = v.to_string(),
             _ => return Err(format!("ui: unknown window option '{k}'")),
         }
     }
     if !matches!(opts.titlebar.as_str(), "" | "compact" | "tall") {
         return Err(format!("ui: unsupported titlebar '{}' (\"\", compact, tall)", opts.titlebar));
+    }
+    if !matches!(opts.bridge.as_str(), "" | "off") {
+        return Err(format!("ui: unsupported bridge '{}' (\"\", off)", opts.bridge));
     }
     if !matches!(opts.menu_bar.as_str(), "" | "show" | "hide") {
         return Err(format!("ui: unsupported menu_bar '{}' (\"\", show, hide)", opts.menu_bar));
@@ -2355,6 +2383,13 @@ pub fn open_window_with(id: i64, title: &str, url: &str, opts: &WindowOptions) -
 }
 
 fn open_placed(id: i64, title: &str, url: &str, opts: &WindowOptions) -> Result<(), String> {
+    // ray-surf #529: antes de abrir, para que el backend ya no inyecte el shim.
+    if opts.bridge == "off" {
+        bridge_off().lock().unwrap().insert(id);
+        if ui_trace() {
+            eprintln!("[ui] bridge {id} off");
+        }
+    }
     let (width, height) = (opts.width, opts.height);
     notify_dev_windowed();
     if headless() {
@@ -2386,7 +2421,7 @@ fn open_placed(id: i64, title: &str, url: &str, opts: &WindowOptions) -> Result<
         if let Ok(msg) = std::env::var("RAY_UI_MSG")
             && !msg.is_empty()
         {
-            push_event("message", id, &msg);
+            push_page_message(id, &msg);
         }
         headless_inject_open_once();
         return Ok(());
@@ -2415,7 +2450,16 @@ fn open_placed(id: i64, title: &str, url: &str, opts: &WindowOptions) -> Result<
     {
         ensure_app()?;
         let mw = mac::open_window(title, url, opts.clone())?;
+        let opened = match &mw {
+            Win::Mac { window, .. } => *window,
+            _ => 0,
+        };
         windows().lock().unwrap().insert(id, WinState { win: mw, closed: false, intercept_close: false });
+        // ray-surf #530: si ya pasó a ser la ventana clave durante la apertura, su `focused`
+        // quedó pendiente (aún no tenía id): sale ahora.
+        if mac::take_pending_key(opened) {
+            push_event("focused", id, "");
+        }
         Ok(())
     }
     #[cfg(target_os = "linux")]
@@ -5731,8 +5775,13 @@ mod mac {
                     let object: MsgId = std::mem::transmute(msg_send());
                     object(notification, sel(b"object\0"))
                 };
-                if let Some(id) = window_id_of(win) {
-                    super::push_event("focused", id, "");
+                match window_id_of(win) {
+                    Some(id) => super::push_event("focused", id, ""),
+                    // ray-surf #530: con la app ya activa, `makeKeyAndOrderFront:` la hace clave
+                    // DENTRO de la apertura, antes de que el mapa la conozca (la primera ventana
+                    // no lo sufría: pasa a clave más tarde, al activarse la app). Se apunta, y
+                    // quien la registra emite el evento.
+                    None => PENDING_KEY.store(win as usize, std::sync::atomic::Ordering::SeqCst),
                 }
             }
             // M257: el cierre pedido por el USUARIO (botón rojo, ⌘W → performClose:) pregunta
@@ -5973,7 +6022,7 @@ mod mac {
                 });
                 drop(map);
                 if let Some(id) = found {
-                    super::push_event("message", id, &body);
+                    super::push_page_message(id, &body);
                 }
             }
             fn about_info_snapshot() -> Option<super::AboutInfo> {
@@ -7235,7 +7284,10 @@ mod mac {
                     0,
                     1,
                 );
-                set_id(ucc, sel(b"addUserScript:\0"), script);
+                // ray-surf #529: con el puente apagado la página no recibe `window.ray`.
+                if opts.bridge != "off" {
+                    set_id(ucc, sel(b"addUserScript:\0"), script);
+                }
                 plain(script, sel(b"release\0")); // el controller lo retiene
                 // M226: el esquema `ray://` — el handler es un singleton (sin estado por
                 // ventana: los montajes son del proceso) y se registra SIEMPRE, porque la
@@ -7528,6 +7580,14 @@ mod mac {
     unsafe extern "C" {
         fn CGMainDisplayID() -> u32;
         fn CGDisplayBounds(display: u32) -> CGRect;
+    }
+
+    /// ray-surf #530: la ventana que pasó a clave antes de tener id (ver `window_did_become_key`).
+    static PENDING_KEY: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+    /// ray-surf #530: ¿quedó pendiente el `focused` de esta ventana? Lo consume.
+    pub(super) fn take_pending_key(window: usize) -> bool {
+        window != 0 && PENDING_KEY.compare_exchange(window, 0, std::sync::atomic::Ordering::SeqCst, std::sync::atomic::Ordering::SeqCst).is_ok()
     }
 
     /// ray-surf #531: las ventanas hijas ocultas y el id de su madre (ver `Visible`).
@@ -9383,7 +9443,7 @@ mod gtk {
         if owned == super::SHIM_DRAG || owned == super::SHIM_ZOOM {
             return;
         }
-        super::push_event("message", ctx.id, &owned);
+        super::push_page_message(ctx.id, &owned);
     }
 
     extern "C" fn drop_msg_ctx(data: *mut c_void, _closure: *mut c_void) {
@@ -9477,7 +9537,8 @@ mod gtk {
                     // WEBKIT_USER_CONTENT_INJECT_TOP_FRAME = 1; INJECTION_TIME_START = 0.
                     let shim = std::ffi::CString::new(super::RAY_JS_SHIM).unwrap();
                     let script = script_new(shim.as_ptr(), 1, 0, std::ptr::null(), std::ptr::null());
-                    if !script.is_null() {
+                    // ray-surf #529: con el puente apagado la página no recibe `window.ray`.
+                    if !script.is_null() && opts.bridge != "off" {
                         add_script(ucm, script);
                     }
                     let _ = register(ucm, c"ray".as_ptr());
@@ -12424,7 +12485,8 @@ mod win {
             }
         }
         // El shim, antes de que cargue cualquier documento (fire-and-forget: no se espera el id).
-        {
+        // ray-surf #529: con el puente apagado la página no recibe `window.ray`.
+        if !super::bridge_is_off(id) {
             let js = wide(&shim());
             let wv = webview.clone();
             let _ = AddScriptToExecuteOnDocumentCreatedCompletedHandler::wait_for_async_operation(
@@ -12534,7 +12596,7 @@ mod win {
                                 }
                                 return Ok(());
                             }
-                            super::push_event("message", id, &text);
+                            super::push_page_message(id, &text);
                         }
                     }
                     Ok(())

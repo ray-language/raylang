@@ -1176,6 +1176,7 @@ pub fn pair(prefill: Option<&str>, name: &str) -> String {
             y: 0,
             titlebar: String::new(),
             menu_bar: String::new(),
+            bridge: String::new(),
         };
         if let Err(e) = ui::open_window_with(1, "raylang dev", "ray://app/__raydev/pair.html", &opts) {
             eprintln!("[dev-client] cannot show the pairing page: {e}");

@@ -568,9 +568,12 @@ fn ensure_impl(manifest: &Manifest, update: bool) -> Result<usize, String> {
     // pedida. Si esa versión queda FUERA del rango de otro solicitante (`db` pide `net = "^0.13"`
     // y el proyecto `^0.15`), ese paquete se compila contra algo que declaró incompatible: se
     // avisa, que antes pasaba en silencio («dependencies up to date»).
-    // ray-surf #533: solo cuando esta resolución trajo algo o es un `ray update`. Con todo ya
-    // en la caché el aviso se repetía en cada `ray check`/`run`/`test` y tapaba los útiles.
-    let mut names: Vec<&String> = if update || downloaded > 0 { chosen.keys().collect() } else { Vec::new() };
+    // ray-surf #533: solo cuando esta resolución cambia algo (trajo un paquete, o lo elegido
+    // difiere de lo bloqueado) o es un `ray update`. Con todo igual que en `ray.lock` el aviso
+    // se repetía en cada `ray check`/`run`/`test` y tapaba los útiles.
+    let lock_changed = chosen.len() != locked.len()
+        || chosen.iter().any(|(name, spec)| !locked.get(name).is_some_and(|l| l.url == spec.url && l.git_ref == spec.git_ref));
+    let mut names: Vec<&String> = if update || downloaded > 0 || lock_changed { chosen.keys().collect() } else { Vec::new() };
     names.sort();
     for name in names {
         let requests = all_requests.get(name).map(Vec::as_slice).unwrap_or(&[]);

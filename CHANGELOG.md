@@ -27,6 +27,11 @@ Todas las versiones notables de raylang. El formato sigue el espíritu de
 - **El portapapeles funciona en iOS y Android** (ray-remote #522): `ui.clipboard_write` y
   `ui.clipboard_read` daban `Err` en el teléfono. Pasan por el shell y no piden un gesto en la
   página. Hay que regenerar el shell con `ray bundle --ios` / `--android`.
+- **`RAY_UI_BACKEND=http`: la página de la app en un navegador** (ray-webos #527). El programa
+  corre sin ventanas y sirve sus páginas de `ray://app` en `http://127.0.0.1:<puerto>/` con
+  `window.ray` funcionando (`send`, `request`/`reply`, `eval_js`). Un navegador headless prueba
+  la página de extremo a extremo contra el programa en marcha, sin tocar su bucle. Tres apps
+  habían escrito su propio servidor de vista previa para esto. `RAY_UI_HTTP_PORT` fija el puerto.
 - **Eventos de página y script de usuario en `std/ui`** (ray-surf #528). Con
   `WindowOptions.page_events = true` la ventana cuenta lo que hace su página: `load`
   (`start` / `finish` / `fail`), `navigation` (la URL, también la que la página cambia con

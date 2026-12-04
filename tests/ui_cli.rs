@@ -2201,6 +2201,91 @@ fn main() {
     }
 }
 
+/// ray-webos #527: `RAY_UI_BACKEND=http` — la página de `ray://app` se sirve en 127.0.0.1 con el
+/// shim dentro, `window.ray.send` llega como evento `message` (un POST) y lo que el programa
+/// evalúa baja por el flujo de eventos; sin el token o con otro `Host`, 403. El cliente es un
+/// socket a mano: lo que haría el navegador.
+#[test]
+fn the_http_backend_serves_the_page_and_carries_the_bridge() {
+    use std::io::{BufRead, BufReader, Read, Write};
+    let base = tmp("http_backend");
+    std::fs::write(
+        base.join("prog.ray"),
+        r##"import std/ui;
+fn main() {
+    let _ = ui.mount_bytes("index.html", "<!doctype html><html><head><title>t</title></head><body>page</body></html>".to_bytes());
+    let w = ui.open("app", "ray://app/index.html", 400, 300).unwrap();
+    var go = true;
+    while (go) {
+        match (ui.next_event_timeout(20000)) {
+            Result.Ok(Option.Some(e)) => {
+                print("${e.kind} ${e.tag}");
+                if (e.tag == "ping") { let _ = ui.eval_js(w, "pong(\"a\nb\")"); }
+                if (e.tag == "done") { go = false; }
+            },
+            _ => { print("timeout"); go = false; }
+        }
+    }
+}
+"##,
+    )
+    .unwrap();
+    // Un puerto libre: se pide uno al sistema y se suelta.
+    let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+    let mut child = Command::new(env!("CARGO_BIN_EXE_ray"))
+        .args(["run", "prog.ray"])
+        .current_dir(&base)
+        .env("RAY_UI_BACKEND", "http")
+        .env("RAY_UI_HTTP_PORT", port.to_string())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    // Una petición entera (`Connection: close`): la respuesta hasta el final.
+    let request = |head: String, body: &str| -> Option<String> {
+        let mut s = std::net::TcpStream::connect(("127.0.0.1", port)).ok()?;
+        s.set_read_timeout(Some(std::time::Duration::from_secs(10))).ok()?;
+        s.write_all(format!("{head}\r\nContent-Length: {}\r\n\r\n{body}", body.len()).as_bytes()).ok()?;
+        let mut out = String::new();
+        s.read_to_string(&mut out).ok()?;
+        Some(out)
+    };
+    let get = |path: &str, host: &str| request(format!("GET {path} HTTP/1.1\r\nHost: {host}"), "");
+    let mut page = None;
+    for _ in 0..100 {
+        page = get("/index.html", &format!("127.0.0.1:{port}"));
+        if page.is_some() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    let page = page.expect("el servidor de páginas no arrancó");
+    assert!(page.starts_with("HTTP/1.1 200 OK"), "{page}");
+    assert!(page.contains("<head><script>(function(){var W=1,T=\"") && page.contains("window.ray={send:") && page.contains("<body>page</body>"), "{page}");
+    let token = page.split("T=\"").nth(1).and_then(|t| t.split('"').next()).expect("token").to_string();
+    assert!(get("/", &format!("127.0.0.1:{port}")).unwrap().starts_with("HTTP/1.1 302 Found"));
+    assert!(get("/index.html", "evil.example").unwrap().starts_with("HTTP/1.1 403"));
+    let send = |token: &str, body: &str| request(format!("POST /__ray/send?w=1&t={token} HTTP/1.1\r\nHost: 127.0.0.1:{port}"), body).unwrap();
+    assert!(send("nope", "forged").starts_with("HTTP/1.1 403"));
+    assert!(send(&token, "ping").starts_with("HTTP/1.1 204"));
+    // El flujo: el `eval_js` del programa llega como una línea `data:` con el texto en JSON.
+    let mut events = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
+    events.set_read_timeout(Some(std::time::Duration::from_secs(10))).unwrap();
+    events.write_all(format!("GET /__ray/events?w=1&t={token} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n").as_bytes()).unwrap();
+    let mut lines = BufReader::new(events);
+    let mut data = String::new();
+    while !data.starts_with("data: ") {
+        data.clear();
+        assert!(lines.read_line(&mut data).unwrap() > 0, "el flujo terminó sin datos");
+    }
+    assert_eq!(data.trim_end(), "data: \"pong(\\\"a\\nb\\\")\"");
+    assert!(send(&token, "done").starts_with("HTTP/1.1 204"));
+    let out = child.wait_with_output().unwrap();
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(String::from_utf8_lossy(&out.stdout), "message ping\nmessage done\n", "{err}");
+    assert!(err.contains(&format!("[ui] serving http://127.0.0.1:{port}/")), "{err}");
+}
+
 /// ray-surf #528: `WindowOptions.page_events` — la ventana que lo pide cuenta su carga de
 /// apertura también en headless, y la que no, nada; `user_script` viaja entero aunque lleve
 /// `;`, `%`, `=` y saltos de línea. En VM e intérprete.

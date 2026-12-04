@@ -23361,3 +23361,37 @@ las dos opciones se ignoran.
 otra página, `pushState` con cambio de título, carga fallida, y una ventana sin la opción al
 lado que no emite nada. GTK y Windows solo pasan la comprobación de tipos para su destino: no
 se ejecutaron. El cierre con el botón rojo en macOS tampoco se pudo provocar desde la sesión.
+
+## 507. `RAY_UI_BACKEND=http`: la página de la app en un navegador (ray-webos #527, dic 2026)
+
+Con el backend headless la ventana no carga la página, así que el JavaScript de una app no se
+podía ejecutar en un test. rayfocus, pepa y ray-webos escribieron cada una su `preview.ray`:
+un servidor HTTP a mano, la inyección del import map y un `window.ray` de pega que no hablaba
+el protocolo de verdad. El hallazgo pedía `ui.serve_http(port)` o `ray run --serve-page`.
+
+**Es un backend, no una función.** Lo que se quiere probar es el programa tal cual, con su
+bucle de eventos. Una función obligaría a cambiar el programa para llamarla; un backend se
+elige desde fuera, como `headless`, con la misma variable. `http` es headless (ventanas en
+memoria, diálogos que contestan solos) más un servidor en loopback.
+
+**El puente de verdad, con otro transporte.** El shim es el mismo: habla con
+`webkit.messageHandlers.ray.postMessage`. El servidor antepone un transporte que define ese
+objeto: cada envío es un POST (en fila, para que lleguen en orden) y lo que el programa manda a
+la página (`eval_js`, y por tanto `reply`) baja por un flujo de eventos (`EventSource`) y se
+evalúa. `request`/`reply`, `as_request` y `elements/bridge` funcionan sin saber nada del
+cambio. Lo que el programa evalúa antes de que la página conecte se guarda (hasta 256) y se
+entrega al conectar.
+
+**De qué ventana es una página.** La página que se sirve lleva el id de su ventana: la que se
+abrió con esa ruta o, si ninguna, la primera. `/` redirige a la página de la primera ventana.
+Con varias ventanas sobre la misma ruta gana la más nueva; es un límite conocido.
+
+**Solo std.** Un hilo por conexión y `Connection: close`: es una herramienta de pruebas con un
+navegador delante, no un servidor. No se usó el `net` de nivel 2 porque el runtime no depende
+de paquetes. Las guardas (loopback, `Host`, token) están en SECURITY.
+
+**Lo que no hace.** No hay diálogos ni menús nativos (contestan como en headless), ni eventos
+de página (#528: el navegador de pruebas ya los tiene), ni se sirven las ventanas abiertas con
+una URL `http://` propia: esas ya se pueden abrir en el navegador. **Comprobado** con Chrome
+headless real: `send`, `request` con su `reply`, un `eval_js` anterior a la carga, la hoja de
+estilos, y los 403 de `Host` ajeno y de token malo.

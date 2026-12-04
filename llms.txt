@@ -566,7 +566,10 @@ Regex: `std/regex` has two dialects — its own linear engine (`regex.compile`,
 backreferences, `\\G`, atomic groups; `regex.group_str(m, text, i)`.
 
 Desktop apps (`import std/ui;`, a native window with the system webview; headless in
-tests with `RAY_UI_BACKEND=headless`): `ui.open_with(title, url, ui.options(w, h))` (the window
+tests with `RAY_UI_BACKEND=headless`; `RAY_UI_BACKEND=http` also serves the `ray://app` pages on
+`http://127.0.0.1:<port>/` — printed to stderr, `RAY_UI_HTTP_PORT` fixes it — with `window.ray` working, so a
+headless browser (Playwright) tests the page end to end against the running program: do NOT write your own
+preview server): `ui.open_with(title, url, ui.options(w, h))` (the window
 handle is an `int`; the prelude's `close(h)` closes the window — there is no `ui.close`)
 (`WindowOptions` also has `min_width min_height resizable center autosave
 titlebar_color background minimizable`; `background` (1.27.22) is what the window shows until

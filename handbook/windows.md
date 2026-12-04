@@ -430,7 +430,32 @@ cualquier otra; en macOS la barra es de la app y nada cambia. Sobre una ventana 
 recuerda el marco de cada ventana y comprueba que sigue cabiendo antes de reabrirla con
 `place_at`. Si la página lleva su propio tema claro/oscuro, `set_appearance(h, "light" | "dark" |
 "system")` hace que los menús contextuales, los diálogos y la barra de título nativos lo sigan;
-con `h = 0` vale para toda la app.
+con `h = 0` vale para toda la app. `set_visible(h, false)` oculta una ventana sin cerrarla y
+`set_visible(h, true)` la vuelve a mostrar sin darle el teclado: sirve para tener varias listas
+y enseñar una, como las pestañas de un navegador.
+
+### Ventanas que muestran web ajena
+
+Una ventana puede cargar páginas que no escribiste: la pestaña de un navegador, un inicio de
+sesión OAuth, un lector. Cuatro opciones de `WindowOptions` están pensadas para eso:
+
+- **`bridge = "off"`.** Por defecto toda página que la ventana cargue recibe `window.ray`,
+  también una de otro origen a la que navegue, y lo que mande llega a tu programa como evento
+  `message`. Con `"off"` la página no recibe `window.ray` y lo que envíe se descarta. Ponlo en
+  cualquier ventana con web ajena, y no pases los eventos de una ventana así a código que actúe
+  sobre ellos, como el puente de `elements`.
+- **`page_events = true`.** La ventana cuenta lo que hace su página: `load` con tag `start`,
+  `finish` o `fail`; `navigation` con la URL, también cuando la página la cambia sin recargar
+  (`history.pushState`); y `title` con el título cada vez que cambia.
+- **`user_script`.** JavaScript que corre al inicio de cada documento que la ventana cargue, en
+  el marco principal y antes que los scripts de la página. Va dentro de un bloque: lo que quieras
+  dejar a la vista de la página, ponlo en `window` o declara con `var`; un `let`, un `const` o
+  una `class` no salen del script.
+- **`transparent` y `corner_radius`** (solo macOS; en Linux y Windows se ignoran). Una ventana
+  transparente no pinta fondo, y `corner_radius` con `corners = "bl,br"` redondea las esquinas
+  de su contenido: una ventana hija puesta sobre la madre ya no tapa sus esquinas redondeadas.
+
+Las cuatro son solo de escritorio.
 
 Con `full_content`, en macOS, la página reserva la franja de la barra con
 `window.ray.titlebar_height` y marca con el atributo `data-ray-drag` el elemento que arrastra la

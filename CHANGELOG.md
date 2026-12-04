@@ -6,6 +6,8 @@ Todas las versiones notables de raylang. El formato sigue el espíritu de
 
 ## Sin publicar
 
+## 1.27.123 — 2026-12-04
+
 - **`fs.remove_all` quita también un archivo suelto o un enlace** (ray-webos #539), como `rm -r`.
   Sobre un archivo daba `Not a directory`; de un enlace quita el enlace, no su destino.
 - **`ray fmt` ya no parte la cabecera de un `for` que cabe** (raynative #520). Cuando una línea
@@ -41,7 +43,8 @@ Todas las versiones notables de raylang. El formato sigue el espíritu de
   (`start` / `finish` / `fail`), `navigation` (la URL, también la que la página cambia con
   `history.pushState`) y `title`. `WindowOptions.user_script` es JavaScript que corre al inicio
   de cada documento que la ventana cargue, antes que los scripts de la página. Un navegador, un
-  lector o un cliente OAuth ya no tienen que sondear con `eval_js`. macOS, Linux y Windows.
+  lector o un cliente OAuth ya no tienen que sondear con `eval_js`. macOS, Linux y Windows. El
+  script corre dentro de un bloque: lo que la página deba ver va en `window` o con `var`.
 - **`WindowOptions.bridge = "off"`** (ray-surf #529): una ventana cuya página no recibe
   `window.ray` y cuyos mensajes se descartan, para mostrar web ajena (la pestaña de un
   navegador, un inicio de sesión OAuth). El puente es de la ventana, no del origen: sin la

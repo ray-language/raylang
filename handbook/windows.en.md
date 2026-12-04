@@ -430,7 +430,33 @@ and `screens()` gives the usable area of each screen (the main one first): with 
 remembers each window's frame and checks that it still fits before reopening it with `place_at`.
 If the page carries its own light/dark theme, `set_appearance(h, "light" | "dark" | "system")`
 makes the native popup menus, dialogs and title bar follow it; with `h = 0` it applies to the
-whole app.
+whole app. `set_visible(h, false)` hides a window without closing it and `set_visible(h, true)`
+shows it again without giving it the keyboard: keep several ready and show one, like the tabs of
+a browser.
+
+### Windows that show foreign web
+
+A window can load pages you did not write: a browser tab, an OAuth login, a reader. Four
+`WindowOptions` are made for that:
+
+- **`bridge = "off"`.** By default every page the window loads gets `window.ray`, also a page of
+  another origin it navigates to, and whatever it sends reaches your program as a `message`
+  event. With `"off"` the page gets no `window.ray` and what it sends is dropped. Set it on any
+  window with foreign web, and never pass the events of such a window to code that acts on them,
+  like the `elements` bridge.
+- **`page_events = true`.** The window reports what its page does: `load` with tag `start`,
+  `finish` or `fail`; `navigation` with the URL, also when the page changes it without reloading
+  (`history.pushState`); and `title` with the title every time it changes.
+- **`user_script`.** JavaScript that runs at the start of every document the window loads, in
+  the main frame and before the page's own scripts. It runs inside a block: what the page should
+  see goes on `window` or is declared with `var`; a `let`, a `const` or a `class` stays inside
+  the script.
+- **`transparent` and `corner_radius`** (macOS only; ignored on Linux and Windows). A
+  transparent window paints no background, and `corner_radius` with `corners = "bl,br"` rounds
+  the corners of its content: a child window laid over its parent no longer covers the parent's
+  rounded corners.
+
+All four are desktop only.
 
 With `full_content`, on macOS, the page reserves the title bar strip with
 `window.ray.titlebar_height` and marks the element that drags the window with the `data-ray-drag`
@@ -494,4 +520,4 @@ subsystem out of a binary that opens no windows.
 
 The notes leave the device: a [**server-rendered site**](ssr.en.md).
 
-<!-- sync: sha256:dc4b20d9ce3d -->
+<!-- sync: sha256:f9a43adbf440 -->

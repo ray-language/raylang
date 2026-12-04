@@ -195,8 +195,10 @@ fn enforce_queue_cap(q: &mut VecDeque<Event>) {
     }
     let victim = q
         .iter()
-        .position(|(kind, _, _)| kind == "message")
-        .unwrap_or(0); // caso patológico: sin messages, cae el más viejo (la cota manda)
+        // Lo que nace de una página (que puede ser ajena) cae antes que lo del sistema: sus
+        // mensajes y, con `page_events`, su carga, su URL y su título.
+        .position(|(kind, _, _)| matches!(kind.as_str(), "message" | "title" | "navigation" | "load"))
+        .unwrap_or(0); // caso patológico: sin eventos de página, cae el más viejo (la cota manda)
     q.remove(victim);
     let n = DROPPED_EVENTS.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
     // Primer descarte y luego cada 4096: señal sin inundar stderr.
@@ -572,8 +574,6 @@ fn windows() -> &'static Mutex<HashMap<i64, WinState>> {
     WINDOWS.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
-/// Marca la ventana como cerrada y emite su evento `closed` si aún no se emitió. Punto único:
-/// lo llaman el delegate (botón rojo) y `close_window` (cierre programático).
 /// ray-surf #529: las ventanas abiertas con `bridge = "off"`. Su página puede ser de
 /// cualquiera: no recibe `window.ray` y lo que mande a mano por el canal nativo se descarta.
 fn bridge_off() -> &'static Mutex<std::collections::HashSet<i64>> {
@@ -587,9 +587,16 @@ fn page_setups() -> &'static Mutex<HashMap<i64, (bool, String)>> {
     MAP.get_or_init(Default::default)
 }
 
-#[cfg_attr(not(windows), allow(dead_code))]
 fn page_setup(id: i64) -> (bool, String) {
     page_setups().lock().unwrap().get(&id).cloned().unwrap_or_default()
+}
+
+/// ray-surf #528: el script de usuario tal como se inyecta, igual en todos los backends: solo
+/// en el marco principal (WebView2 lo correría también en los hijos) y dentro de un bloque. Un
+/// `if` y no una función, para que sus `var` y sus funciones sigan siendo globales; `let`,
+/// `const` y `class` quedan dentro del bloque en todos los sistemas (documentado).
+fn user_script_source(script: &str) -> String {
+    format!("if(window===window.top){{\n{script}\n}}")
 }
 
 fn bridge_is_off(id: i64) -> bool {
@@ -599,15 +606,48 @@ fn bridge_is_off(id: i64) -> bool {
 /// Un `window.ray.send` de la página de la ventana `id` → evento `message`, salvo que la ventana
 /// tenga el puente apagado.
 fn push_page_message(id: i64, body: &str) {
-    if !bridge_is_off(id) {
+    // Una ventana ya cerrada tampoco habla: su página sigue viva hasta que muere la ventana nativa.
+    if !window_gone(id) && !bridge_is_off(id) {
         push_event("message", id, body);
     }
 }
 
-fn mark_closed(id: i64) {
+/// Los ids de las ventanas que el programa ya cerró. La ventana nativa muere después, en el
+/// hilo de UI, y hasta entonces su página sigue corriendo: nada de lo que mande o haga (mensajes,
+/// carga, título) debe llegar tras el `closed`, con o sin el puente apagado. Un id que se vuelve
+/// a abrir sale de aquí.
+fn closed_ids() -> &'static Mutex<std::collections::HashSet<i64>> {
+    static SET: OnceLock<Mutex<std::collections::HashSet<i64>>> = OnceLock::new();
+    SET.get_or_init(Default::default)
+}
+
+/// ¿Ya se cerró esta ventana? (La cerró el programa, o el usuario y su fila sigue ahí.)
+fn window_gone(id: i64) -> bool {
+    closed_ids().lock().unwrap().contains(&id) || matches!(windows().lock().unwrap().get(&id), Some(w) if w.closed)
+}
+
+/// Un evento que nace de la PÁGINA de una ventana (`load`, `navigation`, `title`): no sale de
+/// una ventana ya cerrada.
+fn push_page_event(kind: &str, id: i64, tag: &str) {
+    if !window_gone(id) {
+        push_event(kind, id, tag);
+    }
+}
+
+/// La fila de la ventana ya no existe: se olvida lo que colgaba de su id. No antes: tras el
+/// botón rojo la fila (y en macOS el webview, con su canal nativo) sigue viva hasta `close(h)`,
+/// y una ventana con el puente apagado debe seguir callada mientras tanto.
+fn forget_window(id: i64) {
+    closed_ids().lock().unwrap().insert(id);
     page_server::close(id);
     bridge_off().lock().unwrap().remove(&id);
     page_setups().lock().unwrap().remove(&id);
+}
+
+/// Marca la ventana como cerrada y emite su evento `closed` si aún no se emitió. Punto único:
+/// lo llaman el delegate (botón rojo) y `close_window` (cierre programático).
+fn mark_closed(id: i64) {
+    page_server::close(id);
     let mut map = windows().lock().unwrap();
     if let Some(w) = map.get_mut(&id)
         && !w.closed
@@ -2426,6 +2466,17 @@ pub fn open_window_with(id: i64, title: &str, url: &str, opts: &WindowOptions) -
 }
 
 fn open_placed(id: i64, title: &str, url: &str, opts: &WindowOptions) -> Result<(), String> {
+    let opened = open_registered(id, title, url, opts);
+    if opened.is_err() {
+        forget_window(id);
+        // No llegó a existir: no es una ventana cerrada.
+        closed_ids().lock().unwrap().remove(&id);
+    }
+    opened
+}
+
+fn open_registered(id: i64, title: &str, url: &str, opts: &WindowOptions) -> Result<(), String> {
+    closed_ids().lock().unwrap().remove(&id);
     if opts.page_events || !opts.user_script.is_empty() {
         page_setups().lock().unwrap().insert(id, (opts.page_events, opts.user_script.clone()));
     }
@@ -2449,6 +2500,11 @@ fn open_placed(id: i64, title: &str, url: &str, opts: &WindowOptions) -> Result<
                 eprintln!("[ui] devtools {id} on");
             }
         }
+        // ray-webos #527: con `RAY_UI_BACKEND=http` la página de la ventana se sirve por HTTP.
+        // Antes de registrar la ventana: si el servidor no arranca, no queda ninguna fila.
+        if page_server::enabled() {
+            page_server::open(id, url)?;
+        }
         let (fx, fy) = if opts.place == "at" { (opts.x, opts.y) } else { (0, 0) };
         windows().lock().unwrap().insert(
             id,
@@ -2456,10 +2512,6 @@ fn open_placed(id: i64, title: &str, url: &str, opts: &WindowOptions) -> Result<
         );
         if ui_trace() && opts.place == "at" {
             eprintln!("[ui] window {id} at {fx},{fy}");
-        }
-        // ray-webos #527: con `RAY_UI_BACKEND=http` la página de la ventana se sirve por HTTP.
-        if page_server::enabled() {
-            page_server::open(id, url)?;
         }
         // M252 (ray-sublime #76): la ventana recién abierta pasa a ser la clave headless, pero
         // NO emite `focused`: abrir no produce eventos en headless (las pruebas del aparcado
@@ -2512,17 +2564,8 @@ fn open_placed(id: i64, title: &str, url: &str, opts: &WindowOptions) -> Result<
     #[cfg(target_os = "macos")]
     {
         ensure_app()?;
-        let mw = mac::open_window(title, url, opts.clone())?;
-        let opened = match &mw {
-            Win::Mac { window, .. } => *window,
-            _ => 0,
-        };
+        let mw = mac::open_window(id, title, url, opts.clone())?;
         windows().lock().unwrap().insert(id, WinState { win: mw, closed: false, intercept_close: false });
-        // ray-surf #530: si ya pasó a ser la ventana clave durante la apertura, su `focused`
-        // quedó pendiente (aún no tenía id): sale ahora.
-        if mac::take_pending_key(opened) {
-            push_event("focused", id, "");
-        }
         Ok(())
     }
     #[cfg(target_os = "linux")]
@@ -3863,6 +3906,7 @@ pub fn reset_for_restart() {
         };
         if is_shell_or_headless {
             windows().lock().unwrap().remove(&id);
+            forget_window(id);
         } else {
             close_window(id);
         }
@@ -3897,6 +3941,7 @@ pub fn close_window(id: i64) {
     gtk::arm_exit_closing(id);
     mark_closed(id);
     let removed = windows().lock().unwrap().remove(&id);
+    forget_window(id);
     match removed {
         None | Some(WinState { win: Win::Headless { .. }, .. }) => {}
         // §80b: la fila del shell — el evento `closed` ya lo emitió el mark_closed genérico;
@@ -5841,13 +5886,12 @@ mod mac {
                     let object: MsgId = std::mem::transmute(msg_send());
                     object(notification, sel(b"object\0"))
                 };
-                match window_id_of(win) {
-                    Some(id) => super::push_event("focused", id, ""),
-                    // ray-surf #530: con la app ya activa, `makeKeyAndOrderFront:` la hace clave
-                    // DENTRO de la apertura, antes de que el mapa la conozca (la primera ventana
-                    // no lo sufría: pasa a clave más tarde, al activarse la app). Se apunta, y
-                    // quien la registra emite el evento.
-                    None => PENDING_KEY.store(win as usize, std::sync::atomic::Ordering::SeqCst),
+                // ray-surf #530: con la app ya activa, `makeKeyAndOrderFront:` la hace clave
+                // DENTRO de la apertura, antes de que el mapa la conozca (la primera ventana no
+                // lo sufría: pasa a clave más tarde, al activarse la app): su id sale de
+                // `early_ids`.
+                if let Some(id) = window_id_of(win).or_else(|| early_id(win as usize)) {
+                    super::push_event("focused", id, "");
                 }
             }
             // M257: el cierre pedido por el USUARIO (botón rojo, ⌘W → performClose:) pregunta
@@ -6002,8 +6046,10 @@ mod mac {
                         _ => None,
                     })
                 };
-                if let Some(id) = found {
-                    super::push_event(kind, id, tag);
+                // La carga puede empezar antes de que el hilo del programa registre la ventana
+                // (como el `focused` de #530): entonces el id sale de `early_ids`.
+                if let Some(id) = found.or_else(|| early_id(webview as usize)) {
+                    super::push_page_event(kind, id, tag);
                 }
             }
             /// El texto de un NSString (o "" si es nil), copiado.
@@ -6032,6 +6078,17 @@ mod mac {
                 page_event(webview, "navigation", &url);
             }
             extern "C" fn nav_finished(_this: Id, _sel: Sel, webview: Id, _navigation: Id) {
+                // Un `replaceState` hecho durante la carga se saltó (lo ignora el KVO mientras
+                // `isLoading`): la URL se vuelve a mirar ahora.
+                // SAFETY: mensajes estándar de WKWebView/NSURL en el hilo principal.
+                let url = unsafe {
+                    let get: MsgId = std::mem::transmute(msg_send());
+                    let u = get(webview, sel(b"URL\0"));
+                    if u.is_null() { String::new() } else { text_of(get(u, sel(b"absoluteString\0"))) }
+                };
+                if !url.is_empty() && last_urls().lock().unwrap().insert(webview as usize, url.clone()).as_deref() != Some(url.as_str()) {
+                    page_event(webview, "navigation", &url);
+                }
                 page_event(webview, "load", "finish");
             }
             // KVO de `title` y `URL` del webview. El título no se puede leer en `didFinish`
@@ -6158,6 +6215,17 @@ mod mac {
                 // M328: los mensajes de control del shim (arrastre/zoom desde una zona
                 // `data-ray-drag`) se atienden aquí, en el hilo principal, con el evento de ratón
                 // en curso — el mismo truco que Tauri; el programa no los ve.
+                let found = {
+                    let map = super::windows().lock().unwrap();
+                    map.iter().find_map(|(id, w)| match &w.win {
+                        Win::Mac { webview, .. } if *webview == wv as usize => Some(*id),
+                        _ => None,
+                    })
+                };
+                // ray-surf #529: con el puente apagado la página no mueve la ventana ni nada.
+                if found.is_some_and(super::bridge_is_off) {
+                    return;
+                }
                 if body == super::SHIM_DRAG || body == super::SHIM_ZOOM {
                     // SAFETY: mensajes estándar en el hilo principal sobre objetos vivos.
                     unsafe {
@@ -6178,12 +6246,6 @@ mod mac {
                     }
                     return;
                 }
-                let map = super::windows().lock().unwrap();
-                let found = map.iter().find_map(|(id, w)| match &w.win {
-                    Win::Mac { webview, .. } if *webview == wv as usize => Some(*id),
-                    _ => None,
-                });
-                drop(map);
                 if let Some(id) = found {
                     super::push_page_message(id, &body);
                 }
@@ -7282,7 +7344,24 @@ mod mac {
     }
 
     /// Crea la ventana + webview EN EL HILO PRINCIPAL y devuelve sus punteros retenidos.
-    pub(super) fn open_window(title: &str, url: &str, opts: super::WindowOptions) -> Result<Win, String> {
+    /// ray-surf #528/#530: puntero (de ventana o de webview) → id, apuntado en el hilo principal
+    /// ANTES de cargar la página y de mostrar la ventana. El mapa de ventanas lo rellena el hilo
+    /// del programa cuando la apertura vuelve, y para entonces AppKit ya pudo avisar de que la
+    /// ventana pasó a clave o de que la carga empezó: esos avisos encuentran el id aquí.
+    fn early_ids() -> &'static std::sync::Mutex<std::collections::HashMap<usize, i64>> {
+        static MAP: std::sync::OnceLock<std::sync::Mutex<std::collections::HashMap<usize, i64>>> = std::sync::OnceLock::new();
+        MAP.get_or_init(Default::default)
+    }
+
+    /// El id de una ventana o de un webview que todavía no está en el mapa de ventanas.
+    fn early_id(pointer: usize) -> Option<i64> {
+        let id = early_ids().lock().unwrap().get(&pointer).copied()?;
+        // Ya registrada: manda el mapa (que sabe si está cerrada). Y entre el `close(h)` del
+        // programa y la muerte de la ventana nativa la fila tampoco está: esa ya se cerró.
+        (!super::windows().lock().unwrap().contains_key(&id) && !super::window_gone(id)).then_some(id)
+    }
+
+    pub(super) fn open_window(id: i64, title: &str, url: &str, opts: super::WindowOptions) -> Result<Win, String> {
         let title = title.to_string();
         let url = url.to_string();
         let (width, height) = (opts.width, opts.height);
@@ -7470,7 +7549,7 @@ mod mac {
                     let user = init_script(
                         alloc(cls(b"WKUserScript\0"), sel(b"alloc\0")),
                         sel(b"initWithSource:injectionTime:forMainFrameOnly:\0"),
-                        nsstring(&opts.user_script),
+                        nsstring(&super::user_script_source(&opts.user_script)),
                         0,
                         1,
                     );
@@ -7527,6 +7606,11 @@ mod mac {
                     return Err(format!("ui: invalid url: {url}"));
                 }
                 let request = id_id(cls(b"NSURLRequest\0"), sel(b"requestWithURL:\0"), ns_url);
+                {
+                    let mut early = early_ids().lock().unwrap();
+                    early.insert(window as usize, id);
+                    early.insert(webview as usize, id);
+                }
                 // ray-surf #528: referencia débil del webview; el delegate vive lo que la ventana.
                 if opts.page_events {
                     set_id(webview, sel(b"setNavigationDelegate:\0"), delegate);
@@ -7573,8 +7657,13 @@ mod mac {
                 if opts.transparent || opts.corner_radius > 0 {
                     let class_item: MsgId = std::mem::transmute(msg_send());
                     let clear = class_item(cls(b"NSColor\0"), sel(b"clearColor\0"));
-                    set_bool(window, sel(b"setOpaque:\0"), 0);
-                    set_id(window, sel(b"setBackgroundColor:\0"), clear);
+                    // El fondo de la ventana solo se quita si se pidió transparente o no tiene
+                    // borde: en una ventana con barra, ese fondo es lo que pinta la barra
+                    // (`titlebar_color`), y sus esquinas ya son las del sistema.
+                    if opts.transparent || is_borderless {
+                        set_bool(window, sel(b"setOpaque:\0"), 0);
+                        set_id(window, sel(b"setBackgroundColor:\0"), clear);
+                    }
                     if opts.transparent {
                         // La página decide qué se ve: el webview deja de pintar su blanco.
                         let id_bool: MsgIdBool = std::mem::transmute(msg_send());
@@ -7854,14 +7943,6 @@ mod mac {
         }
     }
 
-    /// ray-surf #530: la ventana que pasó a clave antes de tener id (ver `window_did_become_key`).
-    static PENDING_KEY: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-
-    /// ray-surf #530: ¿quedó pendiente el `focused` de esta ventana? Lo consume.
-    pub(super) fn take_pending_key(window: usize) -> bool {
-        window != 0 && PENDING_KEY.compare_exchange(window, 0, std::sync::atomic::Ordering::SeqCst, std::sync::atomic::Ordering::SeqCst).is_ok()
-    }
-
     /// ray-surf #531: las ventanas hijas ocultas y el id de su madre (ver `Visible`).
     fn hidden_children() -> &'static std::sync::Mutex<std::collections::HashMap<i64, i64>> {
         static MAP: std::sync::OnceLock<std::sync::Mutex<std::collections::HashMap<i64, i64>>> = std::sync::OnceLock::new();
@@ -8059,6 +8140,11 @@ mod mac {
             // ray-surf #528: y el de navegación, para que una carga en curso no llame a nadie.
             set_id(webview as Id, sel(b"setNavigationDelegate:\0"), std::ptr::null_mut());
             stop_observing(webview);
+            {
+                let mut early = early_ids().lock().unwrap();
+                early.remove(&window);
+                early.remove(&webview);
+            }
             // M152: el user content controller retiene FUERTE al delegate (asimetría con el
             // delegate de ventana, que es weak) — desregistrar el handler ANTES de los
             // release o el delegate sobrevive con la ventana muerta. El controller se pide
@@ -9731,21 +9817,38 @@ mod gtk {
         match event {
             0 => {
                 ctx.state.failed.store(false, Ordering::SeqCst);
-                super::push_event("load", ctx.id, "start");
+                super::push_page_event("load", ctx.id, "start");
             }
             2 => {
                 let url = webview_text(webview, api().as_ref().ok().and_then(|a| a.webview_get_uri));
                 *ctx.state.last_url.lock().unwrap() = url.clone();
-                super::push_event("navigation", ctx.id, &url);
+                super::push_page_event("navigation", ctx.id, &url);
             }
             // WebKitGTK cierra con FINISHED también la carga que falló: esa ya dijo `fail`.
-            3 if !ctx.state.failed.load(Ordering::SeqCst) => super::push_event("load", ctx.id, "finish"),
+            3 if !ctx.state.failed.load(Ordering::SeqCst) => {
+                // La URL que la página cambió durante la carga (`notify::uri` la saltó).
+                let url = webview_text(webview, api().as_ref().ok().and_then(|a| a.webview_get_uri));
+                let changed = {
+                    let mut last = ctx.state.last_url.lock().unwrap();
+                    let changed = !url.is_empty() && *last != url;
+                    if changed {
+                        *last = url.clone();
+                    }
+                    changed
+                };
+                if changed {
+                    super::push_page_event("navigation", ctx.id, &url);
+                }
+                super::push_page_event("load", ctx.id, "finish");
+            }
             _ => {}
         }
     }
 
-    /// `load-failed` (webview, evento, uri, GError*, data) → gboolean. Devuelve FALSE: la página
-    /// de error de WebKitGTK se sigue mostrando.
+    /// `load-failed` (webview, evento, uri, GError*, data) → gboolean. Devuelve TRUE: con FALSE
+    /// WebKitGTK carga su propia página de error, que es otra carga entera (`start`,
+    /// `navigation`, `finish`) justo después del `fail`. Con `page_events` la ventana se queda
+    /// como estaba, igual que en macOS, y quien pidió los eventos enseña su propio aviso.
     extern "C" fn on_load_failed(_webview: Widget, _event: i32, _uri: *const std::ffi::c_char, error: *mut c_void, data: *mut c_void) -> i32 {
         // SAFETY: `data` es el PageCtx de open_window; `error` es un GError vivo (o NULL).
         let ctx = unsafe { &*(data as *const PageCtx) };
@@ -9759,9 +9862,9 @@ mod gtk {
         ctx.state.failed.store(true, Ordering::SeqCst);
         // WEBKIT_NETWORK_ERROR_CANCELLED (302): la canceló una navegación más nueva.
         if code != 302 {
-            super::push_event("load", ctx.id, "fail");
+            super::push_page_event("load", ctx.id, "fail");
         }
-        0
+        1
     }
 
     extern "C" fn on_page_title(webview: Widget, _pspec: *mut c_void, data: *mut c_void) {
@@ -9769,7 +9872,7 @@ mod gtk {
         let ctx = unsafe { &*(data as *const PageCtx) };
         let title = webview_text(webview, api().as_ref().ok().and_then(|a| a.webview_get_title));
         if !title.is_empty() {
-            super::push_event("title", ctx.id, &title);
+            super::push_page_event("title", ctx.id, &title);
         }
     }
 
@@ -9788,7 +9891,7 @@ mod gtk {
         if !url.is_empty() && *last != url {
             *last = url.clone();
             drop(last);
-            super::push_event("navigation", ctx.id, &url);
+            super::push_page_event("navigation", ctx.id, &url);
         }
     }
 
@@ -9802,7 +9905,8 @@ mod gtk {
     extern "C" fn on_script_message(_mgr: Widget, jsres: *mut c_void, data: *mut c_void) {
         // SAFETY: `data` es el MsgCtx de open_window; vive hasta el GClosureNotify.
         let ctx = unsafe { &*(data as *const MsgCtx) };
-        if !ctx.alive.load(Ordering::SeqCst) {
+        // ray-surf #529: con el puente apagado, tampoco los mensajes de control.
+        if !ctx.alive.load(Ordering::SeqCst) || super::bridge_is_off(ctx.id) {
             return;
         }
         let Ok(api) = api().as_ref() else { return };
@@ -9934,7 +10038,7 @@ mod gtk {
                     // ray-surf #528: el script del programa, tras el shim y antes que los de
                     // la página; un NUL dentro lo deja sin script (no es JavaScript válido).
                     if !opts.user_script.is_empty()
-                        && let Ok(user) = std::ffi::CString::new(opts.user_script.as_str())
+                        && let Ok(user) = std::ffi::CString::new(super::user_script_source(&opts.user_script))
                     {
                         let script = script_new(user.as_ptr(), 1, 0, std::ptr::null(), std::ptr::null());
                         if !script.is_null() {
@@ -10105,6 +10209,8 @@ mod gtk {
         iconify: Option<FnWidgetOp>,
         hide: Option<FnWidgetOp>,
         show: Option<FnWidgetOp>,
+        /// `gtk_window_set_focus_on_map`: mostrar una ventana sin darle el teclado.
+        set_focus_on_map: Option<unsafe extern "C" fn(Widget, i32)>,
         maximize: Option<FnWidgetOp>,
         screen_default: Option<unsafe extern "C" fn() -> *mut c_void>,
         screen_width: Option<unsafe extern "C" fn(*mut c_void) -> i32>,
@@ -10163,6 +10269,7 @@ mod gtk {
                     iconify: opt(gtk, c"gtk_window_iconify").map(|p| std::mem::transmute::<*mut c_void, FnWidgetOp>(p)),
                     hide: opt(gtk, c"gtk_widget_hide").map(|p| std::mem::transmute::<*mut c_void, FnWidgetOp>(p)),
                     show: opt(gtk, c"gtk_widget_show").map(|p| std::mem::transmute::<*mut c_void, FnWidgetOp>(p)),
+                    set_focus_on_map: opt(gtk, c"gtk_window_set_focus_on_map").map(|p| std::mem::transmute::<*mut c_void, unsafe extern "C" fn(Widget, i32)>(p)),
                     maximize: opt(gtk, c"gtk_window_maximize").map(|p| std::mem::transmute::<*mut c_void, FnWidgetOp>(p)),
                     screen_default: opt(gdk, c"gdk_screen_get_default").map(|p| std::mem::transmute::<*mut c_void, unsafe extern "C" fn() -> *mut c_void>(p)),
                     screen_width: opt(gdk, c"gdk_screen_get_width").map(|p| std::mem::transmute::<*mut c_void, unsafe extern "C" fn(*mut c_void) -> i32>(p)),
@@ -10297,7 +10404,16 @@ mod gtk {
                     }
                     C::Minimize => { if let Some(f) = wa.iconify { f(w); } }
                     // ray-surf #531.
-                    C::Visible(on) => { if let Some(f) = if on { wa.show } else { wa.hide } { f(w); } }
+                    C::Visible(on) => {
+                        // Al mostrarla no se queda con el teclado (como `orderFront:` y
+                        // `SW_SHOWNA`): quien la enseña decide aparte con `focus`.
+                        if on && let Some(f) = wa.set_focus_on_map {
+                            f(w, 0);
+                        }
+                        if let Some(f) = if on { wa.show } else { wa.hide } {
+                            f(w);
+                        }
+                    }
                     C::Maximize => { if let Some(f) = wa.maximize { f(w); } }
                     // M441 (rayreq #312): en GTK 3 la preferencia de tema es de la APLICACIÓN;
                     // una ventana la aplica a todas (documentado).
@@ -10822,14 +10938,19 @@ mod page_server {
 
     /// La ventana a la que pertenece la página servida en `path`: la que se abrió con esa ruta
     /// (la más nueva) o, si ninguna, la primera abierta. 0 = no hay ventanas.
-    fn window_for(path: &str) -> i64 {
+    fn window_for(path: &str, query: &str) -> i64 {
         let map = pages().lock().unwrap();
         let wanted = super::scheme::path_of(&format!("ray://app{path}")).and_then(Result::ok);
         let mut ids: Vec<i64> = map.keys().copied().collect();
         ids.sort_unstable();
+        // La consulta con la que se abrió la ventana (sin el fragmento, que el navegador no manda).
+        let query_of = |url: &str| url.split('#').next().unwrap_or("").split_once('?').map_or(String::new(), |(_, q)| q.to_string());
+        let same_path = |id: &&i64| wanted.is_some() && super::scheme::path_of(&map[*id].url).and_then(Result::ok) == wanted;
         ids.iter()
             .rev()
-            .find(|id| wanted.is_some() && super::scheme::path_of(&map[*id].url).and_then(Result::ok) == wanted)
+            // Dos ventanas sobre la misma página con distinta consulta: la de esa consulta.
+            .find(|id| same_path(id) && query_of(&map[*id].url) == query)
+            .or_else(|| ids.iter().rev().find(same_path))
             .or(ids.first())
             .copied()
             .unwrap_or(0)
@@ -10858,11 +10979,20 @@ mod page_server {
     /// pega, con los envíos en fila para que lleguen en orden, y el flujo que trae lo que el
     /// programa evalúa) y, detrás, el shim de siempre.
     fn shim(window: i64) -> String {
-        format!(
+        // El script de usuario de la ventana, detrás del shim, como en un backend real. `</script`
+        // dentro del script cerraría la etiqueta: se parte.
+        let (_, user_script) = super::page_setup(window);
+        let user = if user_script.is_empty() { String::new() } else { format!("<script>{}</script>", super::user_script_source(&user_script).replace("</script", "<\\/script")) };
+        // ray-surf #529: una ventana con el puente apagado no recibe `window.ray`.
+        if super::bridge_is_off(window) {
+            return user;
+        }
+        let bridge = format!(
             "<script>(function(){{var W={window},T=\"{token}\",chain=Promise.resolve();window.webkit=window.webkit||{{}};window.webkit.messageHandlers=window.webkit.messageHandlers||{{}};window.webkit.messageHandlers.ray={{postMessage:function(s){{chain=chain.then(function(){{return fetch(\"/__ray/send?w=\"+W+\"&t=\"+T,{{method:\"POST\",body:String(s)}})}}).catch(function(){{}})}}}};var es=new EventSource(\"/__ray/events?w=\"+W+\"&t=\"+T);es.onmessage=function(e){{try{{(0,eval)(JSON.parse(e.data))}}catch(err){{console.error(err)}}}}}})();{shim}</script>",
             token = token(),
             shim = super::RAY_JS_SHIM,
-        )
+        );
+        bridge + &user
     }
 
     /// Dónde va el shim en un documento HTML: tras `<head…>`, o tras `<html…>`, o tras el
@@ -10987,6 +11117,10 @@ mod page_server {
                     reader.get_mut().set_limit(len as u64 + 1);
                     reader.read_exact(&mut body)?;
                     let text = String::from_utf8_lossy(&body);
+                    // Solo de una ventana abierta: una pestaña que sobrevivió a su ventana no habla.
+                    if !pages().lock().unwrap().contains_key(&window) {
+                        return plain(&mut stream_out, 404, "no such window");
+                    }
                     // Los mensajes de control del shim (arrastre, zoom) no son del programa.
                     if text != super::SHIM_DRAG && text != super::SHIM_ZOOM {
                         super::push_page_message(window, &text);
@@ -11003,17 +11137,32 @@ mod page_server {
                 let map = pages().lock().unwrap();
                 map.keys().min().and_then(|id| map[id].url.strip_prefix("ray://app").map(str::to_string))
             };
-            if let Some(location) = first.filter(|l| l != "/" && !l.is_empty()) {
+            // Solo si la ruta es otra: `ray://app/#/home` o `ray://app/?tab=1` son la propia raíz
+            // (el navegador no manda el fragmento, y la redirección no acabaría nunca).
+            if let Some(location) = first.filter(|l| !matches!(l.split(['?', '#']).next().unwrap_or(""), "" | "/")) {
                 return respond(&mut stream_out, 302, &[("Location".into(), location), ("Content-Length".into(), "0".into())], &[]);
             }
         }
-        let response = super::scheme::serve(&format!("ray://app{path}"), &method, headers.get("range").map(String::as_str), headers.get("if-none-match").map(String::as_str));
+        // Solo el documento que el navegador va a mostrar lleva el puente: un iframe o un HTML
+        // pedido con `fetch` no (como en una ventana de verdad, que lo inyecta en el marco
+        // principal). Un cliente que no manda la cabecera (curl) recibe la página con él.
+        let fetch_dest = headers.get("sec-fetch-dest").map(String::as_str);
+        let top_document = fetch_dest.is_none_or(|d| d == "document");
+        // Ese documento se sirve siempre entero: un 304 dejaría al navegador con una copia que
+        // pudo guardarse sin el shim (la misma ruta pedida antes desde un iframe).
+        let conditional = fetch_dest != Some("document");
+        let response = super::scheme::serve(
+            &format!("ray://app{path}"),
+            &method,
+            headers.get("range").filter(|_| conditional).map(String::as_str),
+            headers.get("if-none-match").filter(|_| conditional).map(String::as_str),
+        );
         let is_html = response.headers.iter().any(|(k, v)| k.eq_ignore_ascii_case("content-type") && v.starts_with("text/html"));
         let mut body = if method == "HEAD" { Vec::new() } else { read_body(&response.body)? };
         let mut out_headers = response.headers;
-        if is_html && response.status == 200 && method == "GET" {
+        if is_html && response.status == 200 && method == "GET" && top_document {
             // La página lleva el shim de SU ventana; ya no es el archivo tal cual: sin ETag.
-            body = inject(&body, &shim(window_for(path)));
+            body = inject(&body, &shim(window_for(path, query)));
             out_headers.retain(|(k, _)| !k.eq_ignore_ascii_case("content-length") && !k.eq_ignore_ascii_case("etag") && !k.eq_ignore_ascii_case("accept-ranges"));
             out_headers.push(("Content-Length".into(), body.len().to_string()));
             out_headers.push(("Cache-Control".into(), "no-store".into()));
@@ -11034,19 +11183,63 @@ mod page_server {
             page.clients.push(tx);
             std::mem::take(&mut page.pending)
         };
-        stream.write_all(b"HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Type: text/event-stream\r\nCache-Control: no-store\r\n\r\n")?;
-        for js in pending {
-            stream.write_all(format!("data: {}\n\n", json_string(&js)).as_bytes())?;
+        let mut opening = b"HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Type: text/event-stream\r\nCache-Control: no-store\r\n\r\n".to_vec();
+        for js in &pending {
+            opening.extend_from_slice(format!("data: {}\n\n", json_string(js)).as_bytes());
         }
-        stream.flush()?;
+        // Lo que no llegó a salir por este flujo: a las otras pestañas de la ventana si las
+        // hay, y si no a la cola, delante y en orden, para la pestaña que conecte después (una
+        // recarga, una navegación del navegador de pruebas).
+        let requeue = |mut undelivered: Vec<String>, rx: mpsc::Receiver<String>| {
+            let mut map = pages().lock().unwrap();
+            // Con el cerrojo: nadie manda más por este canal mientras se vacía; al soltarlo, el
+            // emisor de esta pestaña deja de valer y `retain` lo quita.
+            undelivered.extend(rx.try_iter());
+            drop(rx);
+            let Some(page) = map.get_mut(&window) else { return };
+            let mut waiting = Vec::new();
+            for js in undelivered {
+                page.clients.retain(|c| c.send(js.clone()).is_ok());
+                if page.clients.is_empty() {
+                    waiting.push(js);
+                }
+            }
+            waiting.append(&mut page.pending);
+            waiting.truncate(MAX_PENDING);
+            page.pending = waiting;
+        };
+        if stream.write_all(&opening).is_err() || stream.flush().is_err() {
+            // La pestaña se fue antes de recibir nada.
+            requeue(pending, rx);
+            return Ok(());
+        }
+        // ¿Se fue la pestaña? Un `write` a un socket que el otro lado cerró no falla a la primera,
+        // así que se mira antes de cada envío (y cada 250 ms): el cliente no manda nada por este
+        // socket, luego leer 0 octetos es que cerró.
+        stream.set_read_timeout(Some(std::time::Duration::from_millis(1)))?;
+        let gone = |stream: &TcpStream| matches!(stream.peek(&mut [0u8; 1]), Ok(0));
+        let mut idle = 0u32;
         loop {
-            match rx.recv_timeout(std::time::Duration::from_secs(10)) {
-                Ok(js) => stream.write_all(format!("data: {}\n\n", json_string(&js)).as_bytes())?,
-                Err(mpsc::RecvTimeoutError::Timeout) => stream.write_all(b": keep-alive\n\n")?,
+            match rx.recv_timeout(std::time::Duration::from_millis(250)) {
+                Ok(js) => {
+                    if gone(&stream) || stream.write_all(format!("data: {}\n\n", json_string(&js)).as_bytes()).is_err() || stream.flush().is_err() {
+                        requeue(vec![js], rx);
+                        return Ok(());
+                    }
+                    idle = 0;
+                }
+                Err(mpsc::RecvTimeoutError::Timeout) => {
+                    idle += 1;
+                    // Un comentario cada 10 s mantiene viva la conexión a través de un proxy.
+                    let dead = gone(&stream) || (idle % 40 == 0 && (stream.write_all(b": keep-alive\n\n").is_err() || stream.flush().is_err()));
+                    if dead {
+                        requeue(Vec::new(), rx);
+                        return Ok(());
+                    }
+                }
                 // La ventana se cerró: el flujo termina.
                 Err(mpsc::RecvTimeoutError::Disconnected) => return Ok(()),
             }
-            stream.flush()?;
         }
     }
 
@@ -12280,7 +12473,7 @@ mod win {
     use webview2_com::{
         AddScriptToExecuteOnDocumentCreatedCompletedHandler, CallDevToolsProtocolMethodCompletedHandler, CoTaskMemPWSTR,
         CreateCoreWebView2ControllerCompletedHandler, CreateCoreWebView2EnvironmentCompletedHandler,
-        DocumentTitleChangedEventHandler, ExecuteScriptCompletedHandler, NavigationCompletedEventHandler, NavigationStartingEventHandler,
+        ContentLoadingEventHandler, DocumentTitleChangedEventHandler, ExecuteScriptCompletedHandler, NavigationCompletedEventHandler, NavigationStartingEventHandler,
         SourceChangedEventHandler, WebMessageReceivedEventHandler, WebResourceRequestedEventHandler,
     };
     use windows::core::{HSTRING, PCWSTR, PWSTR};
@@ -13273,7 +13466,7 @@ mod win {
         // carga de la página como eventos de la ventana.
         let (page_events, user_script) = super::page_setup(id);
         if !user_script.is_empty() {
-            let js = wide(&user_script);
+            let js = wide(&super::user_script_source(&user_script));
             let wv = webview.clone();
             let _ = AddScriptToExecuteOnDocumentCreatedCompletedHandler::wait_for_async_operation(
                 Box::new(move |handler| {
@@ -13293,12 +13486,41 @@ mod win {
             unsafe {
                 let mut token = 0i64;
                 let _ = webview.add_NavigationStarting(
-                    &NavigationStartingEventHandler::create(Box::new(move |_sender, _args| {
-                        super::push_event("load", id, "start");
+                    &NavigationStartingEventHandler::create(Box::new(move |_sender, args: Option<ICoreWebView2NavigationStartingEventArgs>| {
+                        // Cada salto de un redirect vuelve a pasar por aquí: la carga es una.
+                        let mut redirected = windows::core::BOOL(0);
+                        if let Some(args) = args {
+                            let _ = args.IsRedirected(&mut redirected);
+                        }
+                        if !redirected.as_bool() {
+                            super::push_page_event("load", id, "start");
+                        }
                         Ok(())
                     })),
                     &mut token,
                 );
+                // Un documento nuevo empieza a mostrarse (también en una recarga, que
+                // `SourceChanged` no cuenta porque la URL es la misma). La página de error
+                // de WebView2 no es un documento de la página.
+                let last = last_url.clone();
+                let _ = webview.add_ContentLoading(
+                    &ContentLoadingEventHandler::create(Box::new(move |sender: Option<ICoreWebView2>, args: Option<ICoreWebView2ContentLoadingEventArgs>| {
+                        let (Some(sender), Some(args)) = (sender, args) else { return Ok(()) };
+                        let mut error_page = windows::core::BOOL(0);
+                        let _ = args.IsErrorPage(&mut error_page);
+                        let mut source = PWSTR::null();
+                        if !error_page.as_bool() && sender.Source(&mut source).is_ok() {
+                            let url = text(source);
+                            if !url.is_empty() {
+                                *last.lock().unwrap() = url.clone();
+                                super::push_page_event("navigation", id, &url);
+                            }
+                        }
+                        Ok(())
+                    })),
+                    &mut token,
+                );
+                // Y el cambio que la página hace por su cuenta, sin documento nuevo.
                 let last = last_url.clone();
                 let _ = webview.add_SourceChanged(
                     &SourceChangedEventHandler::create(Box::new(move |sender: Option<ICoreWebView2>, args: Option<ICoreWebView2SourceChangedEventArgs>| {
@@ -13306,13 +13528,13 @@ mod win {
                         let mut new_document = windows::core::BOOL(0);
                         let _ = args.IsNewDocument(&mut new_document);
                         let mut source = PWSTR::null();
-                        if sender.Source(&mut source).is_ok() {
+                        if !new_document.as_bool() && sender.Source(&mut source).is_ok() {
                             let url = text(source);
                             let mut last = last.lock().unwrap();
-                            if !url.is_empty() && (new_document.as_bool() || *last != url) {
+                            if !url.is_empty() && *last != url {
                                 *last = url.clone();
                                 drop(last);
-                                super::push_event("navigation", id, &url);
+                                super::push_page_event("navigation", id, &url);
                             }
                         }
                         Ok(())
@@ -13325,8 +13547,11 @@ mod win {
                         let mut title = PWSTR::null();
                         if sender.DocumentTitle(&mut title).is_ok() {
                             let title = text(title);
-                            if !title.is_empty() {
-                                super::push_event("title", id, &title);
+                            // Sin `<title>`, WebView2 da la URL como título: eso no es un título.
+                            let mut source = PWSTR::null();
+                            let url = if sender.Source(&mut source).is_ok() { text(source) } else { String::new() };
+                            if !title.is_empty() && title != url {
+                                super::push_page_event("title", id, &title);
                             }
                         }
                         Ok(())
@@ -13339,13 +13564,13 @@ mod win {
                         let mut ok = windows::core::BOOL(0);
                         let _ = args.IsSuccess(&mut ok);
                         if ok.as_bool() {
-                            super::push_event("load", id, "finish");
+                            super::push_page_event("load", id, "finish");
                         } else {
                             // La cancelada por una navegación más nueva no es un fallo de la página.
                             let mut status = COREWEBVIEW2_WEB_ERROR_STATUS_UNKNOWN;
                             let _ = args.WebErrorStatus(&mut status);
                             if status != COREWEBVIEW2_WEB_ERROR_STATUS_OPERATION_CANCELED {
-                                super::push_event("load", id, "fail");
+                                super::push_page_event("load", id, "fail");
                             }
                         }
                         Ok(())
@@ -13422,6 +13647,11 @@ mod win {
                         if args.TryGetWebMessageAsString(&mut message).is_ok() {
                             let message = CoTaskMemPWSTR::from(message);
                             let text = message.to_string();
+                            // ray-surf #529: con el puente apagado la página no entrega nada: ni
+                            // mensajes, ni sueltas, ni órdenes de arrastre o zoom.
+                            if super::bridge_is_off(id) {
+                                return Ok(());
+                            }
                             // ray-sublime #436: una suelta de archivos que entrega nuestro script.
                             if let Some(point) = text.strip_prefix(DROP_MESSAGE) {
                                 // SAFETY: `args` es el del evento en curso.

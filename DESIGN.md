@@ -23428,3 +23428,67 @@ ventana con radio 40 y `corners = "bl,br"`, las esquinas de abajo son transparen
 arriba no. El contenido de la página no sale en esas capturas (WebKit no pinta en una ventana
 lanzada desde esta sesión), así que lo que no se vio es la página transparente sobre otra
 ventana, ni la hija colocada sobre las esquinas de una madre real.
+
+## 509. Revisión antes de la 1.27.123 (dic 2026)
+
+Tandas de `/code-review high` sobre todo lo fusionado desde la 1.27.122 (§503–§508). Lo que
+cambió de diseño, no solo de código:
+
+**El estado de una ventana dura lo que su fila.** `bridge_off` se borraba al emitir `closed`,
+pero tras el botón rojo la fila de la ventana y, en macOS, su webview siguen vivos hasta que el
+programa llama a `close(h)`: una página ajena volvía a tener canal justo al cerrarse la ventana.
+Ahora lo que cuelga del id se olvida en un solo sitio (`forget_window`) cuando la fila se quita,
+y una ventana ya cerrada no entrega mensajes de página. Con el puente apagado tampoco pasan los
+mensajes de control del shim (arrastre, zoom, sueltas en Windows).
+
+**En macOS la ventana tiene id antes de mostrarse.** El primer arreglo de #530 apuntaba «pasó a
+clave sin id» y lo entregaba al registrar la ventana; para los eventos de página se copió el
+esquema. Eran dos comprobaciones seguidas con cerrojos distintos, y entre ellas cabía perder el
+evento o dejarlo para una ventana posterior con el mismo puntero. Ahora `open_window` recibe el
+id, como en GTK y en Windows, y lo apunta en el hilo principal antes de cargar y de mostrar: no
+hay nada pendiente que entregar.
+
+**El script de usuario, igual en todas partes.** WebView2 lo corre en todos los marcos; macOS y
+GTK solo en el principal. Para igualarlos hay que envolverlo en `if (window === window.top)`, y
+eso cambia el ámbito de `let`, `const` y `class`. En vez de que solo Windows se comportara
+distinto, se envuelve en los tres (y en el modo `http`) y se documenta.
+
+**Eventos de página.** La URL que la página cambia mientras carga se cuenta al terminar la carga
+(macOS, GTK). En Windows, un `start` por carga y no por salto de redirect, y sin el título de
+pega que WebView2 da a un documento sin `<title>` (la URL).
+
+**`RAY_UI_BACKEND=http`.** El servidor arranca antes de registrar la ventana (si falla, no queda
+fila); respeta `bridge = "off"` e inyecta el script de usuario; solo acepta mensajes de
+ventanas abiertas; `/` no redirige a sí misma cuando la primera ventana abre `ray://app/#…`; y
+lo que el programa manda a una pestaña que ya se fue vuelve a la cola para la siguiente.
+
+**El aviso de rangos** sale también cuando la resolución cambia el `ray.lock`. Con el lock y la
+caché restaurados (un CI) no sale: el conflicto se avisó cuando apareció.
+
+**Sin tocar.** Los métodos de `char` chocan con un trait del usuario del mismo nombre, y el
+error apunta a una línea del prelude y no al archivo del usuario (§504). El aviso va en el
+CHANGELOG.
+
+**Tandas tercera y cuarta.** La tercera cerró lo que una ventana seguía emitiendo entre el
+`close(h)` del programa y la muerte de la ventana nativa: `closed_ids` y una sola compuerta
+(`window_gone`) para los mensajes y los eventos de página, en los tres backends; y con la cola
+llena caen antes los eventos que nacen de una página, también `load`, `navigation` y `title`.
+La cuarta ya no trajo nada grave: en GTK `load-failed` devuelve TRUE (la página de error de
+WebKitGTK contaba como otra carga tras el `fail`); en Windows `navigation` sale de
+`ContentLoading`, para que una recarga también lo cuente; y en el modo `http` varias pestañas
+comparten ventana, lo que no salió por un flujo va a los que quedan, la ventana de una página
+se busca también por su consulta y el documento principal nunca se sirve condicional.
+
+**Deuda que queda anotada.**
+- El estado por ventana de este arco vive en tablas por id o por puntero (`closed_ids`,
+  `bridge_off`, `page_setups` y, en macOS, `early_ids`, `observed_webviews`, `last_urls`,
+  `hidden_children`) en vez de en la fila de la ventana. `closed_ids` crece un entero por
+  ventana cerrada. Lo limpio es registrar la fila antes de llamar al backend y dejarla como
+  lápida hasta que muera la ventana nativa.
+- El modo `http` lee entero en memoria cada archivo que sirve; para un archivo de medios grande
+  haría falta mandarlo por trozos.
+- El aviso de rangos no sale si se edita solo un rango de `ray.toml` y la resolución queda
+  igual que el lock; `ray update` lo enseña.
+- Los métodos de `char` en la VM: una llamada de trait y una comparación de cadenas por
+  consulta, y cuatro reservas por `to_upper`. Sin medir.
+- Windows y GTK de este arco no se ejecutaron: comprobación de tipos y CI.

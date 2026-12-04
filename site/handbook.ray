@@ -171,9 +171,7 @@ fn plain(html: string) -> string {
 // funciona igual en GitHub y en el sitio.
 fn slug(text: string) -> string {
     var out: [string] = [];
-    for c in text
-        .to_lower()
-        .chars() {
+    for c in text.to_lower().chars() {
         let n = char_code(c);
         if (c == ' ') {
             out.push("-");

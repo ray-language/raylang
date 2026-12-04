@@ -49,9 +49,7 @@ fn ports(listing: Result<bytes, string>) -> [Port] {
         Result.Ok(b) => from_utf8(b).unwrap_or(""),
         Result.Err(_) => "",
     };
-    for line in text.split(
-        "\n"
-    ) {
+    for line in text.split("\n") {
         match (line.index_of("\t")) {
             Option.Some(tab) => match (parse_int(line.substring(0, tab))) {
                 Option.Some(id) => out.push(Port { id: id, name: line.substring(tab + 1, line.len()) }),

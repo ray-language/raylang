@@ -1,5 +1,7 @@
 //! M235 (ray-sublime #69): `fs.copy_all` (árbol completo, espejo de `remove_all`) y el builtin
-//! `platform()` del prelude — idénticos en intérprete, VM y binario nativo.
+//! `platform()` del prelude — idénticos en intérprete, VM y binario nativo. ray-webos #539:
+//! `remove_all` quita también un archivo suelto y un enlace (sin tocar su destino; el enlace se
+//! prueba solo donde se puede crear: en Windows pide privilegio).
 
 use std::process::Command;
 
@@ -13,7 +15,7 @@ fn project(name: &str) -> std::path::PathBuf {
     std::fs::write(base.join("tree/sub/deep/c.txt"), "ccc").unwrap();
     std::fs::write(
         base.join("prog.ray"),
-        "import std/fs;\nfn main() -> int {\n    print(platform());\n    let _ = fs.remove_all(\"out\");\n    match (fs.copy_all(\"tree\", \"out\")) { Result.Ok(n) => print(\"copied ${n}\"), Result.Err(e) => print(e) }\n    print(fs.read_file(\"out/sub/deep/c.txt\").unwrap_or(\"?\"));\n    print(fs.is_dir(\"out/sub\"));\n    match (fs.copy_all(\"tree\", \"out\")) { Result.Ok(n) => print(\"again ${n}\"), Result.Err(e) => print(e) }\n    match (fs.copy_all(\"tree/a.txt\", \"out2\")) { Result.Ok(_) => print(\"bad\"), Result.Err(e) => print(e) }\n    match (fs.copy_all(\"nope\", \"out3\")) { Result.Ok(_) => print(\"bad\"), Result.Err(e) => print(e) }\n    0\n}\n",
+        "import std/fs;\nfn main() -> int {\n    print(platform());\n    let _ = fs.remove_all(\"out\");\n    match (fs.copy_all(\"tree\", \"out\")) { Result.Ok(n) => print(\"copied ${n}\"), Result.Err(e) => print(e) }\n    print(fs.read_file(\"out/sub/deep/c.txt\").unwrap_or(\"?\"));\n    print(fs.is_dir(\"out/sub\"));\n    match (fs.copy_all(\"tree\", \"out\")) { Result.Ok(n) => print(\"again ${n}\"), Result.Err(e) => print(e) }\n    match (fs.copy_all(\"tree/a.txt\", \"out2\")) { Result.Ok(_) => print(\"bad\"), Result.Err(e) => print(e) }\n    match (fs.copy_all(\"nope\", \"out3\")) { Result.Ok(_) => print(\"bad\"), Result.Err(e) => print(e) }\n    let _ = fs.write_file(\"lone.txt\", \"x\");\n    match (fs.remove_all(\"lone.txt\")) { Result.Ok(_) => print(\"removed\"), Result.Err(e) => print(e) }\n    print(fs.exists(\"lone.txt\"));\n    match (fs.symlink(\"tree\", \"link\")) { Result.Ok(_) => { let _ = fs.remove_all(\"link\"); }, Result.Err(_) => { } }\n    print(fs.stat(\"link\").is_err());\n    print(fs.exists(\"tree/a.txt\"));\n    0\n}\n",
     )
     .unwrap();
     base
@@ -21,7 +23,7 @@ fn project(name: &str) -> std::path::PathBuf {
 
 fn want() -> String {
     format!(
-        "{}\ncopied 3\nccc\ntrue\nagain 3\nfs: copy_all: 'tree/a.txt' is not a directory\nfs: copy_all: 'nope' is not a directory\n",
+        "{}\ncopied 3\nccc\ntrue\nagain 3\nfs: copy_all: 'tree/a.txt' is not a directory\nfs: copy_all: 'nope' is not a directory\nremoved\nfalse\ntrue\ntrue\n",
         std::env::consts::OS
     )
 }

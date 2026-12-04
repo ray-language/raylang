@@ -23211,3 +23211,36 @@ catálogo, nombrado en el xcconfig como color de acento global; en Android son d
 de `RayTabs`, y la barra elige según el modo al construirse (ya se rehace al cambiar de modo).
 La llamada gana a la clave, y `""` vuelve a la clave: en iOS sale solo (un `tintColor` nulo
 hereda el acento global) y en Android se hace a mano.
+
+## 503. Lote de hallazgos de la 1.27.121: `remove_all`, `ray fmt`, avisos y documentación (dic 2026)
+
+Seis hallazgos pequeños de cinco apps, en una PR.
+
+**`fs.remove_all` sobre un archivo (ray-webos #539).** Era `remove_dir_all` a secas y sobre un
+archivo daba `Not a directory`. El nombre y la doc prometían `rm -r`, y la Papelera de Halo tuvo
+que elegir entre `remove_file` y `remove_all` mirando el tipo. Ahora mira `symlink_metadata`: un
+directorio de verdad va por `remove_dir_all`; lo demás, por `remove_file`. Un enlace nunca se
+sigue; en Windows un enlace a carpeta es un directorio para el sistema y `remove_file` lo
+rechaza, así que tras ese fallo se prueba `remove_dir`. La VM y el nativo llevan la misma
+lógica (en el nativo es una closure en línea: la vía de `rustc` pelado no tiene dónde colgar un
+ayudante).
+
+**`ray fmt` y la cabecera del `for` (raynative #520).** El reparto se decide por sentencia: si
+alguna línea no cabe, la sentencia se reemite forzando el reparto. Las sentencias del cuerpo ya
+se habían medido cada una por su cuenta, así que cuando la que no cabía era una del cuerpo (una
+cadena larga, que no se parte), lo único que el forzado alcanzaba era la llamada de la cabecera.
+`if` y `while` no lo sufrían porque miden su condición sola (`fmt_cond`); el `for` hace ahora lo
+mismo con su iterable. Una cabecera que de verdad no cabe se sigue partiendo.
+
+**El aviso de rangos (ray-surf #533).** El aviso de #405 se imprime al final de cada resolución,
+y cada `ray check`/`run`/`test` resuelve. Con `mcp` pidiendo `net ^0.11.2` junto a un `net 0.18`
+salía siempre y tapaba los avisos útiles. Ahora sale solo si la resolución descargó algo o es
+`ray update`: la primera vez que el conflicto aparece y cada vez que se pide revisar las
+versiones. Se descartó guardar «ya avisado» en el lock: es estado nuevo para un aviso. Queda
+pendiente publicar `mcp` con el rango de `net` al día, que es lo que quita el aviso de raíz.
+
+**Documentación (#521, #522, #523).** `MenuItem.icon` decía que `sf:` solo valía en macOS, y las
+barras del teléfono lo usan. El portapapeles no decía que en el teléfono es `Err`; implementarlo
+en los shells queda para otro lote. `WatchEvent` ya enumeraba los `kind`, pero `fs.watch` no
+remitía a él, y no decía que la ruta llega resuelta ni que FSEvents repite y agrupa: en la
+reproducción llegaron `rename` y `remove`, mezclados con `create` viejos de la misma ruta.

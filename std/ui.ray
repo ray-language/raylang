@@ -366,8 +366,12 @@ pub fn reply_json(window: int, id: int, json: string) -> Result<int, string> {
 /// keys: a character, `f1`..`f12`, `enter`, `escape`, `tab`, `space`, `backspace`, `delete`,
 /// arrows, `home`/`end`, `pageup`/`pagedown`. A single character keeps the old meaning
 /// (`"s"` = cmd+S, `"S"` = cmd+shift+S); empty = no shortcut; an unknown chord is an `Err` from
-/// `menu`. GTK menus stay click-only. `icon` (M236) is an image file path, or `"sf:<name>"`
-/// for an SF Symbol on macOS (ignored elsewhere; Windows takes `.bmp` files only). `enabled`
+/// `menu`. GTK menus stay click-only. `icon` (M236) takes the forms of `TabItem.icon`:
+/// `"sf:<name>"` for an SF Symbol, `"ray://app/<path>"`, an image file path, or several separated
+/// by `|` (the first one the platform understands wins). In a desktop menu, `sf:` works on macOS
+/// only, Windows takes `.bmp` files only and GTK shows a file when the installed library still has
+/// image menu items; in the phone's `nav_bar` and
+/// `popup_menu_at`, `sf:` works on iOS and Android skips it. `enabled`
 /// and `checked` are the initial state — change them later with `set_menu_item`. `children` are
 /// the items of a submenu (see `submenu`); empty for an ordinary item. A tab or a line break in
 /// `title` shows as a space; a `tag` keeps it (a file path can be a tag).
@@ -1490,14 +1494,16 @@ pub fn reveal(path: string) -> Result<int, string> {
     if (r[0] == "ok") { Result.Ok(0) } else { Result.Err(r[1]) }
 }
 
-/// Puts `text` on the system clipboard (M235). Works without a window on macOS and Windows (a
+/// Puts `text` on the system clipboard (M235). Desktop only: on iOS and Android it is an `Err`
+/// (use the page's `navigator.clipboard` there). Works without a window on macOS and Windows (a
 /// terminal app can copy); on Linux it needs a graphical session (GTK).
 pub fn clipboard_write(text: string) -> Result<int, string> {
     let r = __ui_clipboard("write", text);
     if (r[0] == "ok") { Result.Ok(0) } else { Result.Err(r[1]) }
 }
 
-/// The text on the system clipboard, or `""` when it holds no text (M235).
+/// The text on the system clipboard, or `""` when it holds no text (M235). Desktop only: on iOS
+/// and Android it is an `Err` (use the page's `navigator.clipboard` there).
 pub fn clipboard_read() -> Result<string, string> {
     let r = __ui_clipboard("read", "");
     if (r[0] == "ok") { Result.Ok(r[1]) } else { Result.Err(r[1]) }

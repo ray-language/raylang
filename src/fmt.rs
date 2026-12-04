@@ -1278,12 +1278,33 @@ fn fmt_stmt_inner(cur: &mut Cur, st: &Stmt, indent: usize) -> String {
                     format!("({})", ns.join(", "))
                 }
             };
-            let it = match iter {
+            let render = |cur: &mut Cur| match iter {
                 ForIter::Range { start, end } => format!("{}..{}", fmt_expr(cur, start, 0), fmt_expr(cur, end, 0)),
                 ForIter::In(e) => fmt_expr(cur, e, 0),
                 ForIter::Iter { expr, .. } => fmt_expr(cur, expr, 0),
             };
-            format!("{}for {} in {} {}", label_prefix(label), p, it, fmt_block(cur, body, indent))
+            let head = format!("{}for {} in ", label_prefix(label), p);
+            // raynative #520: en la pasada de envuelto la cabecera se MIDE sola (como la condición
+            // de un `if`/`while`, `fmt_cond`): si cabe, se queda plana. Quien no cabía era una línea
+            // del cuerpo, y partir `drain(app)` no la arreglaba.
+            let it = if cur.wrap {
+                let save = cur.i;
+                cur.force = false;
+                let flat = render(cur);
+                let width = INDENT.chars().count() * indent + head.chars().count() + flat.chars().count() + " {".len();
+                if flat.contains('\n') || width <= MAX_WIDTH {
+                    flat
+                } else {
+                    cur.i = save;
+                    cur.force = true;
+                    let split = render(cur);
+                    cur.force = false;
+                    split
+                }
+            } else {
+                render(cur)
+            };
+            format!("{}{} {}", head, it, fmt_block(cur, body, indent))
         }
         StmtKind::Assign { target, value } => {
             format!("{} = {};", fmt_expr(cur, target, 0), fmt_value(cur, value, indent))
@@ -2919,6 +2940,22 @@ mod tests {
         let out = fmt(src);
         assert!(out.contains("r(o()\n"), "el receptor se queda pegado a la llamada: {out}");
         assert!(!out.contains("r(\n"), "no se reparte tambien la lista de argumentos: {out}");
+    }
+
+    /// raynative #520: una línea del cuerpo que no cabe (y no se puede partir) no parte la
+    /// cabecera del `for`, que sí cabe; una cabecera que no cabe se sigue partiendo.
+    #[test]
+    fn an_overflowing_body_does_not_split_a_for_header_that_fits() {
+        let src = "import std/ui;\n\nstruct App {\n    window: int,\n}\n\nfn drain(app: App) -> [string] { [] }\n\nfn flush(app: App) {\n    for ev in drain(app) {\n        if let Result.Err(err) = ui.eval_js(app.window, \"window.onNative && window.onNative(\" + ev + \")\") {\n            eprint(\"x\");\n        }\n    }\n}\n";
+        let out = fmt(src);
+        assert_eq!(out, src);
+        let long = "fn pick(first_argument: int, second_argument: int, third_argument: int) -> [int] { [] }\n\nfn main() {\n    for value in pick(100000000000000, 200000000000000, 300000000000000, 400000000000000, 500000000000000) {\n        print(value);\n    }\n}\n";
+        let out = fmt(long);
+        assert!(out.contains("for value in pick(\n"), "{out}");
+        for l in out.lines() {
+            assert!(l.chars().count() <= MAX_WIDTH, "linea de {} cols: {l:?}", l.chars().count());
+        }
+        assert_eq!(fmt(&out), out, "idempotente");
     }
 
     /// Un argumento que YA es multilínea por su cuenta (una closure) no dispara el reparto de la

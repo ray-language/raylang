@@ -600,7 +600,12 @@ pub fn fs_tagged(op: crate::bytecode::FsOp, args: &[String]) -> Vec<String> {
         // Solo directorios VACÍOS (el borrado recursivo es peligroso → a demanda).
         FsOp::RemoveDir => std::fs::remove_dir(&args[0]),
         // M216: el borrado recursivo, a demanda y con nombre propio (`fs.remove_all`).
-        FsOp::RemoveAll => std::fs::remove_dir_all(&args[0]),
+        // ray-webos #539: también un archivo suelto o un enlace (sin seguirlo), como `rm -r`.
+        FsOp::RemoveAll => match std::fs::symlink_metadata(&args[0]) {
+            // Un enlace a carpeta es, en Windows, un directorio para el sistema: `remove_dir`.
+            Ok(m) if !m.is_dir() => std::fs::remove_file(&args[0]).or_else(|e| if m.file_type().is_symlink() { std::fs::remove_dir(&args[0]) } else { Err(e) }),
+            _ => std::fs::remove_dir_all(&args[0]),
+        },
         // M216: el temporal del sistema, total (["ok", ruta]).
         FsOp::TempDir => {
             return vec!["ok".to_string(), std::env::temp_dir().to_string_lossy().into_owned()];

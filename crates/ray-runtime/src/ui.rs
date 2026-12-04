@@ -13793,8 +13793,12 @@ mod win {
                         SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
                         view_layouts().lock().unwrap().remove(&(hwnd.0 as usize));
                         let ctx = Box::from_raw(ctx_ptr);
-                        if ctx.alive.swap(false, Ordering::SeqCst) {
-                            super::push_event("closed", ctx.id, "");
+                        // Un solo `closed` por ventana. Si la cerró el programa (`close(h)`), ya lo
+                        // emitió y su fila ya no está: aquí no se repite (antes salía dos veces).
+                        // Si la cerró el usuario, sale ahora, con sus vistas por delante; y una
+                        // vista destruida con su ventana ya quedó marcada por ella.
+                        if ctx.alive.swap(false, Ordering::SeqCst) && !super::window_gone(ctx.id) {
+                            super::mark_closed(ctx.id);
                         }
                         if let Some(c) = &ctx.controller {
                             let _ = c.Close();

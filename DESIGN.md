@@ -23565,5 +23565,11 @@ contenedor cuando se pidió y los bordes anclados.
 **Comprobado en Linux** en la VM, con gala como compositor sin pantalla y la app bajo Xwayland:
 el mismo programa da la misma salida que en macOS (handles, mensajes, anclajes al crecer la
 ventana), y en una captura de su ventana se leen el fondo del tema en la vista sin página, el
-color de la tarjeta encima y el de la PÁGINA de la vista. **Windows no se ejecutó**: la VM no
-tenía sesión de escritorio abierta; pasa la comprobación de tipos y lo que diga el CI.
+color de la tarjeta encima y el de la PÁGINA de la vista. **Comprobado en Windows** en la VM,
+dentro de la sesión de escritorio: misma salida, y en la captura de pantalla de la VM se ven la
+vista lateral, la página de la vista y la tarjeta encima, en su sitio tras crecer la ventana.
+
+**Un `closed` de más, que ya estaba.** Al probar en Windows, `close(h)` emitía `closed` dos
+veces: una el cierre común y otra el `WM_DESTROY` de la ventana. No era de las vistas (la
+1.27.121 lo hace igual), pero con ellas se multiplicaba. Ahora `WM_DESTROY` solo lo emite si la
+ventana no la cerró ya el programa, y lo hace por el camino común, que cierra antes sus vistas.

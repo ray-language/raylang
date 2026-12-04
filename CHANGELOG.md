@@ -6,6 +6,7 @@ Todas las versiones notables de raylang. El formato sigue el espíritu de
 
 ## Sin publicar
 
+- **Windows: `close(h)` de una ventana emite `closed` una sola vez.** Salía dos veces.
 - **Vistas dentro de una ventana** (ray-surf #550), en macOS, Linux y Windows. Una ventana puede llevar varias
   vistas: rectángulos de su contenido, cada uno con su handle, con una página o solo su fondo,
   anclados a los bordes de la ventana, ordenables (`raise_view`, `lower_view`) y

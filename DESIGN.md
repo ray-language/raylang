@@ -23468,3 +23468,27 @@ caché restaurados (un CI) no sale: el conflicto se avisó cuando apareció.
 **Sin tocar.** Los métodos de `char` chocan con un trait del usuario del mismo nombre, y el
 error apunta a una línea del prelude y no al archivo del usuario (§504). El aviso va en el
 CHANGELOG.
+
+**Tandas tercera y cuarta.** La tercera cerró lo que una ventana seguía emitiendo entre el
+`close(h)` del programa y la muerte de la ventana nativa: `closed_ids` y una sola compuerta
+(`window_gone`) para los mensajes y los eventos de página, en los tres backends; y con la cola
+llena caen antes los eventos que nacen de una página, también `load`, `navigation` y `title`.
+La cuarta ya no trajo nada grave: en GTK `load-failed` devuelve TRUE (la página de error de
+WebKitGTK contaba como otra carga tras el `fail`); en Windows `navigation` sale de
+`ContentLoading`, para que una recarga también lo cuente; y en el modo `http` varias pestañas
+comparten ventana, lo que no salió por un flujo va a los que quedan, la ventana de una página
+se busca también por su consulta y el documento principal nunca se sirve condicional.
+
+**Deuda que queda anotada.**
+- El estado por ventana de este arco vive en tablas por id o por puntero (`closed_ids`,
+  `bridge_off`, `page_setups` y, en macOS, `early_ids`, `observed_webviews`, `last_urls`,
+  `hidden_children`) en vez de en la fila de la ventana. `closed_ids` crece un entero por
+  ventana cerrada. Lo limpio es registrar la fila antes de llamar al backend y dejarla como
+  lápida hasta que muera la ventana nativa.
+- El modo `http` lee entero en memoria cada archivo que sirve; para un archivo de medios grande
+  haría falta mandarlo por trozos.
+- El aviso de rangos no sale si se edita solo un rango de `ray.toml` y la resolución queda
+  igual que el lock; `ray update` lo enseña.
+- Los métodos de `char` en la VM: una llamada de trait y una comparación de cadenas por
+  consulta, y cuatro reservas por `to_upper`. Sin medir.
+- Windows y GTK de este arco no se ejecutaron: comprobación de tipos y CI.

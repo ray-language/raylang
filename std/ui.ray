@@ -165,7 +165,8 @@ pub fn open(title: string, url: string, width: int, height: int) -> Result<int, 
 /// code that acts on them, like the `elements` bridge. Desktop only: a phone app has one window,
 /// its own page. `page_events = true` (ray-surf #528) makes the window report what its page
 /// does, as events: `load` with tag `"start"`, `"finish"` or `"fail"` (a load cancelled by a
-/// newer one reports nothing); `navigation` with the URL of the document that begins to show (a
+/// newer one reports nothing; after a `"fail"` show your own message: on Linux the window keeps
+/// the page it had instead of the system's error page); `navigation` with the URL of the document that begins to show (a
 /// redirect reports the final one), and also the URL the page changes on its own
 /// (`history.pushState`, a `#fragment`); and `title` with the page's title every time it changes
 /// (it usually arrives right after `load` `"finish"`). `user_script` is JavaScript the window runs at the START of every

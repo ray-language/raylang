@@ -1926,8 +1926,8 @@ impl Transpiler {
             "char_is" if name.starts_with("__") => {
                 out.push_str("{ let __c: char = ");
                 self.emit_expr(out, eff[0])?;
-                out.push_str("; match &*");
-                self.emit_expr(out, eff[1])?;
+                out.push_str("; match ");
+                self.emit_str_ref(out, eff[1])?;
                 out.push_str(" { \"digit\" => __c.is_ascii_digit(), \"alphabetic\" => __c.is_alphabetic(), \"alphanumeric\" => __c.is_alphanumeric(), \"whitespace\" => __c.is_whitespace(), \"uppercase\" => __c.is_uppercase(), \"lowercase\" => __c.is_lowercase(), _ => false } }");
             }
             // char_from_code(n) -> Option<char>: el char del code point (None si inválido, como la VM).

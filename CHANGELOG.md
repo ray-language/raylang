@@ -6,6 +6,8 @@ Todas las versiones notables de raylang. El formato sigue el espíritu de
 
 ## Sin publicar
 
+## 1.27.123 — 2026-12-04
+
 - **`fs.remove_all` quita también un archivo suelto o un enlace** (ray-webos #539), como `rm -r`.
   Sobre un archivo daba `Not a directory`; de un enlace quita el enlace, no su destino.
 - **`ray fmt` ya no parte la cabecera de un `for` que cabe** (raynative #520). Cuando una línea

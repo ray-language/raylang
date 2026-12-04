@@ -9845,8 +9845,10 @@ mod gtk {
         }
     }
 
-    /// `load-failed` (webview, evento, uri, GError*, data) → gboolean. Devuelve FALSE: la página
-    /// de error de WebKitGTK se sigue mostrando.
+    /// `load-failed` (webview, evento, uri, GError*, data) → gboolean. Devuelve TRUE: con FALSE
+    /// WebKitGTK carga su propia página de error, que es otra carga entera (`start`,
+    /// `navigation`, `finish`) justo después del `fail`. Con `page_events` la ventana se queda
+    /// como estaba, igual que en macOS, y quien pidió los eventos enseña su propio aviso.
     extern "C" fn on_load_failed(_webview: Widget, _event: i32, _uri: *const std::ffi::c_char, error: *mut c_void, data: *mut c_void) -> i32 {
         // SAFETY: `data` es el PageCtx de open_window; `error` es un GError vivo (o NULL).
         let ctx = unsafe { &*(data as *const PageCtx) };
@@ -9862,7 +9864,7 @@ mod gtk {
         if code != 302 {
             super::push_page_event("load", ctx.id, "fail");
         }
-        0
+        1
     }
 
     extern "C" fn on_page_title(webview: Widget, _pspec: *mut c_void, data: *mut c_void) {
@@ -10936,14 +10938,19 @@ mod page_server {
 
     /// La ventana a la que pertenece la página servida en `path`: la que se abrió con esa ruta
     /// (la más nueva) o, si ninguna, la primera abierta. 0 = no hay ventanas.
-    fn window_for(path: &str) -> i64 {
+    fn window_for(path: &str, query: &str) -> i64 {
         let map = pages().lock().unwrap();
         let wanted = super::scheme::path_of(&format!("ray://app{path}")).and_then(Result::ok);
         let mut ids: Vec<i64> = map.keys().copied().collect();
         ids.sort_unstable();
+        // La consulta con la que se abrió la ventana (sin el fragmento, que el navegador no manda).
+        let query_of = |url: &str| url.split('#').next().unwrap_or("").split_once('?').map_or(String::new(), |(_, q)| q.to_string());
+        let same_path = |id: &&i64| wanted.is_some() && super::scheme::path_of(&map[*id].url).and_then(Result::ok) == wanted;
         ids.iter()
             .rev()
-            .find(|id| wanted.is_some() && super::scheme::path_of(&map[*id].url).and_then(Result::ok) == wanted)
+            // Dos ventanas sobre la misma página con distinta consulta: la de esa consulta.
+            .find(|id| same_path(id) && query_of(&map[*id].url) == query)
+            .or_else(|| ids.iter().rev().find(same_path))
             .or(ids.first())
             .copied()
             .unwrap_or(0)
@@ -11136,17 +11143,26 @@ mod page_server {
                 return respond(&mut stream_out, 302, &[("Location".into(), location), ("Content-Length".into(), "0".into())], &[]);
             }
         }
-        let response = super::scheme::serve(&format!("ray://app{path}"), &method, headers.get("range").map(String::as_str), headers.get("if-none-match").map(String::as_str));
+        // Solo el documento que el navegador va a mostrar lleva el puente: un iframe o un HTML
+        // pedido con `fetch` no (como en una ventana de verdad, que lo inyecta en el marco
+        // principal). Un cliente que no manda la cabecera (curl) recibe la página con él.
+        let fetch_dest = headers.get("sec-fetch-dest").map(String::as_str);
+        let top_document = fetch_dest.is_none_or(|d| d == "document");
+        // Ese documento se sirve siempre entero: un 304 dejaría al navegador con una copia que
+        // pudo guardarse sin el shim (la misma ruta pedida antes desde un iframe).
+        let conditional = fetch_dest != Some("document");
+        let response = super::scheme::serve(
+            &format!("ray://app{path}"),
+            &method,
+            headers.get("range").filter(|_| conditional).map(String::as_str),
+            headers.get("if-none-match").filter(|_| conditional).map(String::as_str),
+        );
         let is_html = response.headers.iter().any(|(k, v)| k.eq_ignore_ascii_case("content-type") && v.starts_with("text/html"));
         let mut body = if method == "HEAD" { Vec::new() } else { read_body(&response.body)? };
         let mut out_headers = response.headers;
-        // Solo el documento que el navegador va a mostrar: un iframe o un HTML pedido con
-        // `fetch` no llevan el puente (como en una ventana de verdad, que lo inyecta en el
-        // marco principal). Un cliente que no manda la cabecera (curl) recibe la página entera.
-        let top_document = headers.get("sec-fetch-dest").is_none_or(|d| d == "document");
         if is_html && response.status == 200 && method == "GET" && top_document {
             // La página lleva el shim de SU ventana; ya no es el archivo tal cual: sin ETag.
-            body = inject(&body, &shim(window_for(path)));
+            body = inject(&body, &shim(window_for(path, query)));
             out_headers.retain(|(k, _)| !k.eq_ignore_ascii_case("content-length") && !k.eq_ignore_ascii_case("etag") && !k.eq_ignore_ascii_case("accept-ranges"));
             out_headers.push(("Content-Length".into(), body.len().to_string()));
             out_headers.push(("Cache-Control".into(), "no-store".into()));
@@ -11164,25 +11180,37 @@ mod page_server {
                 drop(map);
                 return plain(&mut stream, 404, "no such window");
             };
-            // Una página por ventana: la pestaña que conecta sustituye a la anterior (su flujo
-            // termina al soltarse su emisor), y así un `eval_js` no corre dos veces.
-            page.clients = vec![tx];
+            page.clients.push(tx);
             std::mem::take(&mut page.pending)
         };
         let mut opening = b"HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Type: text/event-stream\r\nCache-Control: no-store\r\n\r\n".to_vec();
         for js in &pending {
             opening.extend_from_slice(format!("data: {}\n\n", json_string(js)).as_bytes());
         }
-        if stream.write_all(&opening).is_err() || stream.flush().is_err() {
-            // La pestaña se fue antes de recibir nada: lo pendiente vuelve a la cola.
+        // Lo que no llegó a salir por este flujo: a las otras pestañas de la ventana si las
+        // hay, y si no a la cola, delante y en orden, para la pestaña que conecte después (una
+        // recarga, una navegación del navegador de pruebas).
+        let requeue = |mut undelivered: Vec<String>, rx: mpsc::Receiver<String>| {
             let mut map = pages().lock().unwrap();
-            if let Some(page) = map.get_mut(&window) {
-                let mut back = pending;
-                back.extend(rx.try_iter());
-                back.append(&mut page.pending);
-                back.truncate(MAX_PENDING);
-                page.pending = back;
+            // Con el cerrojo: nadie manda más por este canal mientras se vacía; al soltarlo, el
+            // emisor de esta pestaña deja de valer y `retain` lo quita.
+            undelivered.extend(rx.try_iter());
+            drop(rx);
+            let Some(page) = map.get_mut(&window) else { return };
+            let mut waiting = Vec::new();
+            for js in undelivered {
+                page.clients.retain(|c| c.send(js.clone()).is_ok());
+                if page.clients.is_empty() {
+                    waiting.push(js);
+                }
             }
+            waiting.append(&mut page.pending);
+            waiting.truncate(MAX_PENDING);
+            page.pending = waiting;
+        };
+        if stream.write_all(&opening).is_err() || stream.flush().is_err() {
+            // La pestaña se fue antes de recibir nada.
+            requeue(pending, rx);
             return Ok(());
         }
         // ¿Se fue la pestaña? Un `write` a un socket que el otro lado cerró no falla a la primera,
@@ -11190,26 +11218,12 @@ mod page_server {
         // socket, luego leer 0 octetos es que cerró.
         stream.set_read_timeout(Some(std::time::Duration::from_millis(1)))?;
         let gone = |stream: &TcpStream| matches!(stream.peek(&mut [0u8; 1]), Ok(0));
-        // Lo que no llegó a salir vuelve a la cola de la ventana, delante y en orden, para la
-        // pestaña que conecte después (una recarga, una navegación del navegador de pruebas).
-        let requeue = |first: Option<String>, rx: mpsc::Receiver<String>| {
-            let mut undelivered: Vec<String> = first.into_iter().collect();
-            let mut map = pages().lock().unwrap();
-            // Con el cerrojo: nadie manda más por este canal mientras se vacía.
-            undelivered.extend(rx.try_iter());
-            drop(rx);
-            if let Some(page) = map.get_mut(&window) {
-                undelivered.append(&mut page.pending);
-                undelivered.truncate(MAX_PENDING);
-                page.pending = undelivered;
-            }
-        };
         let mut idle = 0u32;
         loop {
             match rx.recv_timeout(std::time::Duration::from_millis(250)) {
                 Ok(js) => {
                     if gone(&stream) || stream.write_all(format!("data: {}\n\n", json_string(&js)).as_bytes()).is_err() || stream.flush().is_err() {
-                        requeue(Some(js), rx);
+                        requeue(vec![js], rx);
                         return Ok(());
                     }
                     idle = 0;
@@ -11219,7 +11233,7 @@ mod page_server {
                     // Un comentario cada 10 s mantiene viva la conexión a través de un proxy.
                     let dead = gone(&stream) || (idle % 40 == 0 && (stream.write_all(b": keep-alive\n\n").is_err() || stream.flush().is_err()));
                     if dead {
-                        requeue(None, rx);
+                        requeue(Vec::new(), rx);
                         return Ok(());
                     }
                 }
@@ -12459,7 +12473,7 @@ mod win {
     use webview2_com::{
         AddScriptToExecuteOnDocumentCreatedCompletedHandler, CallDevToolsProtocolMethodCompletedHandler, CoTaskMemPWSTR,
         CreateCoreWebView2ControllerCompletedHandler, CreateCoreWebView2EnvironmentCompletedHandler,
-        DocumentTitleChangedEventHandler, ExecuteScriptCompletedHandler, NavigationCompletedEventHandler, NavigationStartingEventHandler,
+        ContentLoadingEventHandler, DocumentTitleChangedEventHandler, ExecuteScriptCompletedHandler, NavigationCompletedEventHandler, NavigationStartingEventHandler,
         SourceChangedEventHandler, WebMessageReceivedEventHandler, WebResourceRequestedEventHandler,
     };
     use windows::core::{HSTRING, PCWSTR, PWSTR};
@@ -13485,6 +13499,28 @@ mod win {
                     })),
                     &mut token,
                 );
+                // Un documento nuevo empieza a mostrarse (también en una recarga, que
+                // `SourceChanged` no cuenta porque la URL es la misma). La página de error
+                // de WebView2 no es un documento de la página.
+                let last = last_url.clone();
+                let _ = webview.add_ContentLoading(
+                    &ContentLoadingEventHandler::create(Box::new(move |sender: Option<ICoreWebView2>, args: Option<ICoreWebView2ContentLoadingEventArgs>| {
+                        let (Some(sender), Some(args)) = (sender, args) else { return Ok(()) };
+                        let mut error_page = windows::core::BOOL(0);
+                        let _ = args.IsErrorPage(&mut error_page);
+                        let mut source = PWSTR::null();
+                        if !error_page.as_bool() && sender.Source(&mut source).is_ok() {
+                            let url = text(source);
+                            if !url.is_empty() {
+                                *last.lock().unwrap() = url.clone();
+                                super::push_page_event("navigation", id, &url);
+                            }
+                        }
+                        Ok(())
+                    })),
+                    &mut token,
+                );
+                // Y el cambio que la página hace por su cuenta, sin documento nuevo.
                 let last = last_url.clone();
                 let _ = webview.add_SourceChanged(
                     &SourceChangedEventHandler::create(Box::new(move |sender: Option<ICoreWebView2>, args: Option<ICoreWebView2SourceChangedEventArgs>| {
@@ -13492,10 +13528,10 @@ mod win {
                         let mut new_document = windows::core::BOOL(0);
                         let _ = args.IsNewDocument(&mut new_document);
                         let mut source = PWSTR::null();
-                        if sender.Source(&mut source).is_ok() {
+                        if !new_document.as_bool() && sender.Source(&mut source).is_ok() {
                             let url = text(source);
                             let mut last = last.lock().unwrap();
-                            if !url.is_empty() && (new_document.as_bool() || *last != url) {
+                            if !url.is_empty() && *last != url {
                                 *last = url.clone();
                                 drop(last);
                                 super::push_page_event("navigation", id, &url);

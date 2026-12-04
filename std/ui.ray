@@ -90,7 +90,12 @@ pub fn app_url(url: string) -> string {
 /// The handle is a plain `int` like a file or socket handle: the prelude's **`close(h)` closes
 /// the window** (there is no `ui.close`), emitting `closed` for it; a handle already closed by the
 /// user is a no-op. With `RAY_UI_BACKEND=headless` in the environment, windows are in-memory rows
-/// (tests, CI).
+/// (tests, CI). With `RAY_UI_BACKEND=http` they are in-memory rows too, and the pages of
+/// `ray://app` are served on `http://127.0.0.1:<port>/` with `window.ray` working (`send`,
+/// `request`/`reply`, `eval_js`): open that address in any browser, or drive it with a headless
+/// one, to test the page end to end against the running program. The address is printed to
+/// stderr (`[ui] serving http://127.0.0.1:<port>/`); `RAY_UI_HTTP_PORT` fixes the port. It is a
+/// test tool: loopback only, one page per window, no native dialogs or menus.
 pub fn open(title: string, url: string, width: int, height: int) -> Result<int, string> {
     mount_web_packages();
     let r = __ui_open(title, resolve_app_url(url), width, height);

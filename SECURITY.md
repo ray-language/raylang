@@ -185,6 +185,24 @@ Revisión de los bordes donde el código «funciona» y ningún test funcional v
   token solo contesta a un `Host` de loopback o declarado en `hosts` (DNS rebinding), y el de `rpc`
   corta un frame que se queda a medias (`Limits.frame_timeout_ms`).
 
+### El servidor de páginas de `RAY_UI_BACKEND=http` (ray-webos #527)
+
+Solo existe si quien lanza el programa pone `RAY_UI_BACKEND=http`: es una herramienta de pruebas,
+no un modo de producción. Sirve por HTTP lo mismo que el esquema `ray://app` (los montajes del
+programa, con su guarda contra `..`) y lleva el puente `window.ray`. Lo que lo acota:
+
+- escucha solo en `127.0.0.1`;
+- rechaza (403) toda petición cuyo `Host` no sea de loopback, para que un dominio ajeno que
+  resuelva a 127.0.0.1 no llegue a las páginas;
+- el puente (`/__ray/send`, `/__ray/events`) exige un token aleatorio por proceso que solo
+  conoce la página servida: otra web abierta en el mismo navegador puede mandar un POST a
+  loopback, pero no leer la página para aprenderlo;
+- cabeceras acotadas a 64 KiB y cuerpo de un mensaje a 16 MiB.
+
+No hay TLS ni autenticación: cualquier proceso local puede leer las páginas, igual que puede leer
+los archivos del proyecto. Un programa con secretos en sus páginas no debe correr en este modo
+en una máquina compartida.
+
 ### Procesos que lanza `std/ui` (M235)
 
 `ui.open_path`/`ui.reveal` arrancan el lanzador del escritorio (`open`, `xdg-open`, `dbus-send`,

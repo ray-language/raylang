@@ -605,6 +605,7 @@ fn push_page_message(id: i64, body: &str) {
 }
 
 fn mark_closed(id: i64) {
+    page_server::close(id);
     bridge_off().lock().unwrap().remove(&id);
     page_setups().lock().unwrap().remove(&id);
     let mut map = windows().lock().unwrap();
@@ -753,7 +754,8 @@ static FORCED_HEADLESS: std::sync::atomic::AtomicBool = std::sync::atomic::Atomi
 
 fn headless() -> bool {
     match std::env::var("RAY_UI_BACKEND").as_deref() {
-        Ok("headless") => true,
+        // ray-webos #527: `http` es headless con las páginas servidas en 127.0.0.1.
+        Ok("headless") | Ok("http") => true,
         Ok(_) => false,
         Err(_) => FORCED_HEADLESS.load(std::sync::atomic::Ordering::SeqCst),
     }
@@ -2436,6 +2438,10 @@ fn open_placed(id: i64, title: &str, url: &str, opts: &WindowOptions) -> Result<
         if ui_trace() && opts.place == "at" {
             eprintln!("[ui] window {id} at {fx},{fy}");
         }
+        // ray-webos #527: con `RAY_UI_BACKEND=http` la página de la ventana se sirve por HTTP.
+        if page_server::enabled() {
+            page_server::open(id, url)?;
+        }
         // M252 (ray-sublime #76): la ventana recién abierta pasa a ser la clave headless, pero
         // NO emite `focused`: abrir no produce eventos en headless (las pruebas del aparcado
         // cuentan con una cola en silencio tras `open`); `focus(h)` sí lo emite.
@@ -2556,6 +2562,9 @@ pub fn eval_js(id: i64, js: &str) -> Result<(), String> {
                 if ui_trace() {
                     eprintln!("[ui] eval {id} {js}");
                 }
+                // ray-webos #527: con `RAY_UI_BACKEND=http`, a la página que el navegador tiene abierta.
+                drop(map);
+                page_server::eval(id, js);
                 Ok(())
             }
             #[cfg(any(target_os = "ios", target_os = "android", feature = "ui-shell"))]
@@ -10638,6 +10647,357 @@ mod gtk {
                 unsafe { present(window as Widget) };
             }
         });
+    }
+}
+
+// ── ray-webos #527: `RAY_UI_BACKEND=http` — las páginas de `ray://app` por HTTP, para probarlas
+// con un navegador de verdad (uno headless en CI). Es el backend headless (las ventanas son filas
+// en memoria) más un servidor en 127.0.0.1 que sirve lo mismo que el esquema `ray://app` e
+// inyecta el shim con otro transporte: `window.ray.send` es un POST y lo que el programa manda
+// a la página (`eval_js`, `reply`) baja por un flujo de eventos. El bucle del programa no cambia.
+// Solo std: un hilo por conexión, `Connection: close`. Es una herramienta de pruebas, no un
+// servidor: escucha solo en loopback, exige el `Host` de loopback y un token por proceso. ──
+mod page_server {
+    use std::collections::HashMap;
+    use std::io::{BufRead, BufReader, Read, Write};
+    use std::net::{TcpListener, TcpStream};
+    use std::sync::{mpsc, Mutex, OnceLock};
+
+    /// Cuántos `eval_js` se guardan para una página que aún no ha conectado su flujo.
+    const MAX_PENDING: usize = 256;
+    /// Tope del cuerpo de un `window.ray.send`.
+    const MAX_BODY: usize = 16 * 1024 * 1024;
+
+    pub(super) fn enabled() -> bool {
+        matches!(std::env::var("RAY_UI_BACKEND").as_deref(), Ok("http"))
+    }
+
+    #[derive(Default)]
+    struct Page {
+        /// La URL con la que se abrió la ventana (`ray://app/…`).
+        url: String,
+        /// Lo que el programa mandó antes de que la página conectara.
+        pending: Vec<String>,
+        /// Un emisor por pestaña del navegador conectada a esta ventana.
+        clients: Vec<mpsc::Sender<String>>,
+    }
+
+    fn pages() -> &'static Mutex<HashMap<i64, Page>> {
+        static PAGES: OnceLock<Mutex<HashMap<i64, Page>>> = OnceLock::new();
+        PAGES.get_or_init(Default::default)
+    }
+
+    /// Un token por proceso: otra web abierta en el mismo navegador puede mandar un POST a
+    /// loopback, pero no leer nuestra página para aprenderlo.
+    fn token() -> &'static str {
+        static TOKEN: OnceLock<String> = OnceLock::new();
+        TOKEN.get_or_init(|| {
+            use std::hash::{BuildHasher, Hasher};
+            let mut out = String::new();
+            for _ in 0..2 {
+                // Dos claves aleatorias de la std (SipHash con semilla del sistema).
+                out.push_str(&format!("{:016x}", std::collections::hash_map::RandomState::new().build_hasher().finish()));
+            }
+            out
+        })
+    }
+
+    /// Arranca el servidor la primera vez; el puerto sale de `RAY_UI_HTTP_PORT` (0 o sin
+    /// variable = uno libre) y se anuncia por stderr.
+    fn start() -> Result<u16, String> {
+        static PORT: OnceLock<Result<u16, String>> = OnceLock::new();
+        PORT.get_or_init(|| {
+            let wanted = match std::env::var("RAY_UI_HTTP_PORT") {
+                Ok(v) if !v.is_empty() => v.parse::<u16>().map_err(|_| format!("ui: RAY_UI_HTTP_PORT expects a port number, not '{v}'"))?,
+                _ => 0,
+            };
+            let listener = TcpListener::bind(("127.0.0.1", wanted)).map_err(|e| format!("ui: could not serve the pages on 127.0.0.1:{wanted}: {e}"))?;
+            let port = listener.local_addr().map_err(|e| format!("ui: could not serve the pages: {e}"))?.port();
+            eprintln!("[ui] serving http://127.0.0.1:{port}/");
+            std::thread::Builder::new()
+                .name("ray-ui-http".into())
+                .spawn(move || {
+                    for stream in listener.incoming().flatten() {
+                        let _ = std::thread::Builder::new().name("ray-ui-http-conn".into()).spawn(move || {
+                            let _ = handle(stream);
+                        });
+                    }
+                })
+                .map_err(|e| format!("ui: could not serve the pages: {e}"))?;
+            Ok(port)
+        })
+        .clone()
+    }
+
+    /// Una ventana se abre: queda registrada con su URL (y el servidor, en marcha).
+    pub(super) fn open(id: i64, url: &str) -> Result<(), String> {
+        start()?;
+        pages().lock().unwrap().insert(id, Page { url: url.to_string(), ..Default::default() });
+        Ok(())
+    }
+
+    /// Una ventana se cierra: sus flujos terminan (se sueltan los emisores).
+    pub(super) fn close(id: i64) {
+        pages().lock().unwrap().remove(&id);
+    }
+
+    /// `eval_js` / `reply` del programa → la página de esa ventana.
+    pub(super) fn eval(id: i64, js: &str) {
+        let mut map = pages().lock().unwrap();
+        let Some(page) = map.get_mut(&id) else { return };
+        page.clients.retain(|c| c.send(js.to_string()).is_ok());
+        if page.clients.is_empty() && page.pending.len() < MAX_PENDING {
+            page.pending.push(js.to_string());
+        }
+    }
+
+    /// La ventana a la que pertenece la página servida en `path`: la que se abrió con esa ruta
+    /// (la más nueva) o, si ninguna, la primera abierta. 0 = no hay ventanas.
+    fn window_for(path: &str) -> i64 {
+        let map = pages().lock().unwrap();
+        let wanted = super::scheme::path_of(&format!("ray://app{path}")).and_then(Result::ok);
+        let mut ids: Vec<i64> = map.keys().copied().collect();
+        ids.sort_unstable();
+        ids.iter()
+            .rev()
+            .find(|id| wanted.is_some() && super::scheme::path_of(&map[*id].url).and_then(Result::ok) == wanted)
+            .or(ids.first())
+            .copied()
+            .unwrap_or(0)
+    }
+
+    /// Texto → literal de cadena JSON (lo que viaja en una línea `data:` del flujo).
+    fn json_string(s: &str) -> String {
+        let mut out = String::with_capacity(s.len() + 2);
+        out.push('"');
+        for c in s.chars() {
+            match c {
+                '"' => out.push_str("\\\""),
+                '\\' => out.push_str("\\\\"),
+                '\n' => out.push_str("\\n"),
+                '\r' => out.push_str("\\r"),
+                '\t' => out.push_str("\\t"),
+                c if (c as u32) < 0x20 => out.push_str(&format!("\\u{:04x}", c as u32)),
+                c => out.push(c),
+            }
+        }
+        out.push('"');
+        out
+    }
+
+    /// El shim de esta ventana: el transporte por HTTP (un `webkit.messageHandlers.ray` de
+    /// pega, con los envíos en fila para que lleguen en orden, y el flujo que trae lo que el
+    /// programa evalúa) y, detrás, el shim de siempre.
+    fn shim(window: i64) -> String {
+        format!(
+            "<script>(function(){{var W={window},T=\"{token}\",chain=Promise.resolve();window.webkit=window.webkit||{{}};window.webkit.messageHandlers=window.webkit.messageHandlers||{{}};window.webkit.messageHandlers.ray={{postMessage:function(s){{chain=chain.then(function(){{return fetch(\"/__ray/send?w=\"+W+\"&t=\"+T,{{method:\"POST\",body:String(s)}})}}).catch(function(){{}})}}}};var es=new EventSource(\"/__ray/events?w=\"+W+\"&t=\"+T);es.onmessage=function(e){{try{{(0,eval)(JSON.parse(e.data))}}catch(err){{console.error(err)}}}}}})();{shim}</script>",
+            token = token(),
+            shim = super::RAY_JS_SHIM,
+        )
+    }
+
+    /// Dónde va el shim en un documento HTML: tras `<head…>`, o tras `<html…>`, o tras el
+    /// doctype; si no hay ninguno, al principio. Nunca antes del doctype (modo quirks).
+    fn inject(html: &[u8], shim: &str) -> Vec<u8> {
+        let probe: Vec<u8> = html.iter().take(8192).map(u8::to_ascii_lowercase).collect();
+        // La etiqueta entera: `<head>` o `<head …>`, no `<header>`.
+        let after = |tag: &[u8]| -> Option<usize> {
+            let at = (0..probe.len().saturating_sub(tag.len())).find(|&i| {
+                probe[i..].starts_with(tag) && (probe[i + tag.len()] == b'>' || probe[i + tag.len()].is_ascii_whitespace())
+            })?;
+            probe[at..].iter().position(|b| *b == b'>').map(|end| at + end + 1)
+        };
+        let at = after(b"<head").or_else(|| after(b"<html")).or_else(|| after(b"<!doctype")).unwrap_or(0);
+        let mut out = Vec::with_capacity(html.len() + shim.len());
+        out.extend_from_slice(&html[..at]);
+        out.extend_from_slice(shim.as_bytes());
+        out.extend_from_slice(&html[at..]);
+        out
+    }
+
+    fn reason(status: u16) -> &'static str {
+        match status {
+            200 => "OK",
+            204 => "No Content",
+            206 => "Partial Content",
+            302 => "Found",
+            304 => "Not Modified",
+            400 => "Bad Request",
+            403 => "Forbidden",
+            404 => "Not Found",
+            405 => "Method Not Allowed",
+            413 => "Payload Too Large",
+            416 => "Range Not Satisfiable",
+            _ => "Error",
+        }
+    }
+
+    fn respond(stream: &mut TcpStream, status: u16, headers: &[(String, String)], body: &[u8]) -> std::io::Result<()> {
+        let mut head = format!("HTTP/1.1 {status} {}\r\nConnection: close\r\n", reason(status));
+        for (k, v) in headers {
+            head.push_str(&format!("{k}: {v}\r\n"));
+        }
+        head.push_str("\r\n");
+        stream.write_all(head.as_bytes())?;
+        stream.write_all(body)?;
+        stream.flush()
+    }
+
+    fn plain(stream: &mut TcpStream, status: u16, text: &str) -> std::io::Result<()> {
+        respond(
+            stream,
+            status,
+            &[("Content-Type".into(), "text/plain; charset=utf-8".into()), ("Content-Length".into(), text.len().to_string())],
+            text.as_bytes(),
+        )
+    }
+
+    /// El cuerpo entero de una respuesta del esquema (archivo o memoria).
+    fn read_body(body: &super::scheme::Body) -> std::io::Result<Vec<u8>> {
+        match body {
+            super::scheme::Body::Empty => Ok(Vec::new()),
+            super::scheme::Body::Bytes(b, start, len) => Ok(b[*start as usize..(*start + *len) as usize].to_vec()),
+            super::scheme::Body::File { path, start, len } => {
+                let mut out = Vec::with_capacity(*len as usize);
+                let mut offset = 0u64;
+                while offset < *len {
+                    let chunk = super::scheme::read_chunk(path, *start, *len, offset)?;
+                    if chunk.is_empty() {
+                        break;
+                    }
+                    offset += chunk.len() as u64;
+                    out.extend_from_slice(&chunk);
+                }
+                Ok(out)
+            }
+        }
+    }
+
+    fn handle(stream: TcpStream) -> std::io::Result<()> {
+        stream.set_read_timeout(Some(std::time::Duration::from_secs(15)))?;
+        let mut stream_out = stream.try_clone()?;
+        // Cabeceras acotadas; el cuerpo se lee aparte, con su propio tope.
+        let mut reader = BufReader::new(stream.take(64 * 1024));
+        let mut line = String::new();
+        reader.read_line(&mut line)?;
+        let mut parts = line.split_whitespace();
+        let (Some(method), Some(target)) = (parts.next(), parts.next()) else {
+            return plain(&mut stream_out, 400, "bad request");
+        };
+        let (method, target) = (method.to_string(), target.to_string());
+        let mut headers: HashMap<String, String> = HashMap::new();
+        loop {
+            let mut h = String::new();
+            if reader.read_line(&mut h)? == 0 || h.trim().is_empty() {
+                break;
+            }
+            if let Some((k, v)) = h.split_once(':') {
+                headers.insert(k.trim().to_ascii_lowercase(), v.trim().to_string());
+            }
+        }
+        // Solo loopback por nombre: un dominio ajeno que resuelva a 127.0.0.1 no entra.
+        let host = headers.get("host").map(String::as_str).unwrap_or("");
+        let host_name = host.rsplit_once(':').map_or(host, |(h, _)| h);
+        if !matches!(host_name, "127.0.0.1" | "localhost" | "[::1]") {
+            return plain(&mut stream_out, 403, "forbidden");
+        }
+        let (path, query) = target.split_once('?').unwrap_or((target.as_str(), ""));
+        let param = |name: &str| query.split('&').find_map(|p| p.split_once('=').filter(|(k, _)| *k == name).map(|(_, v)| v.to_string()));
+        if let Some(op) = path.strip_prefix("/__ray/") {
+            let window = param("w").and_then(|w| w.parse::<i64>().ok()).unwrap_or(0);
+            if param("t").as_deref() != Some(token()) {
+                return plain(&mut stream_out, 403, "forbidden");
+            }
+            return match (method.as_str(), op) {
+                ("POST", "send") => {
+                    let len = headers.get("content-length").and_then(|v| v.parse::<usize>().ok()).unwrap_or(0);
+                    if len > MAX_BODY {
+                        return plain(&mut stream_out, 413, "message too large");
+                    }
+                    let mut body = vec![0u8; len];
+                    reader.get_mut().set_limit(len as u64 + 1);
+                    reader.read_exact(&mut body)?;
+                    let text = String::from_utf8_lossy(&body);
+                    // Los mensajes de control del shim (arrastre, zoom) no son del programa.
+                    if text != super::SHIM_DRAG && text != super::SHIM_ZOOM {
+                        super::push_page_message(window, &text);
+                    }
+                    respond(&mut stream_out, 204, &[], &[])
+                }
+                ("GET", "events") => events(stream_out, window),
+                _ => plain(&mut stream_out, 404, "not found"),
+            };
+        }
+        // La raíz lleva a la página de la primera ventana abierta.
+        if path == "/" {
+            let first = {
+                let map = pages().lock().unwrap();
+                map.keys().min().and_then(|id| map[id].url.strip_prefix("ray://app").map(str::to_string))
+            };
+            if let Some(location) = first.filter(|l| l != "/" && !l.is_empty()) {
+                return respond(&mut stream_out, 302, &[("Location".into(), location), ("Content-Length".into(), "0".into())], &[]);
+            }
+        }
+        let response = super::scheme::serve(&format!("ray://app{path}"), &method, headers.get("range").map(String::as_str), headers.get("if-none-match").map(String::as_str));
+        let is_html = response.headers.iter().any(|(k, v)| k.eq_ignore_ascii_case("content-type") && v.starts_with("text/html"));
+        let mut body = if method == "HEAD" { Vec::new() } else { read_body(&response.body)? };
+        let mut out_headers = response.headers;
+        if is_html && response.status == 200 && method == "GET" {
+            // La página lleva el shim de SU ventana; ya no es el archivo tal cual: sin ETag.
+            body = inject(&body, &shim(window_for(path)));
+            out_headers.retain(|(k, _)| !k.eq_ignore_ascii_case("content-length") && !k.eq_ignore_ascii_case("etag") && !k.eq_ignore_ascii_case("accept-ranges"));
+            out_headers.push(("Content-Length".into(), body.len().to_string()));
+            out_headers.push(("Cache-Control".into(), "no-store".into()));
+        }
+        respond(&mut stream_out, response.status, &out_headers, &body)
+    }
+
+    /// El flujo de una pestaña: primero lo que el programa mandó antes de que conectara, luego
+    /// cada `eval_js` según llega. Un comentario cada 10 s detecta la pestaña que se fue.
+    fn events(mut stream: TcpStream, window: i64) -> std::io::Result<()> {
+        let (tx, rx) = mpsc::channel::<String>();
+        let pending = {
+            let mut map = pages().lock().unwrap();
+            let Some(page) = map.get_mut(&window) else {
+                drop(map);
+                return plain(&mut stream, 404, "no such window");
+            };
+            page.clients.push(tx);
+            std::mem::take(&mut page.pending)
+        };
+        stream.write_all(b"HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Type: text/event-stream\r\nCache-Control: no-store\r\n\r\n")?;
+        for js in pending {
+            stream.write_all(format!("data: {}\n\n", json_string(&js)).as_bytes())?;
+        }
+        stream.flush()?;
+        loop {
+            match rx.recv_timeout(std::time::Duration::from_secs(10)) {
+                Ok(js) => stream.write_all(format!("data: {}\n\n", json_string(&js)).as_bytes())?,
+                Err(mpsc::RecvTimeoutError::Timeout) => stream.write_all(b": keep-alive\n\n")?,
+                // La ventana se cerró: el flujo termina.
+                Err(mpsc::RecvTimeoutError::Disconnected) => return Ok(()),
+            }
+            stream.flush()?;
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn the_shim_goes_after_the_head_tag_and_never_before_the_doctype() {
+            assert_eq!(inject(b"<!doctype html><html><head><title>t</title></head></html>", "S"), b"<!doctype html><html><head>S<title>t</title></head></html>");
+            assert_eq!(inject(b"<!DOCTYPE html><HTML lang=\"en\"><body>x</body>", "S"), b"<!DOCTYPE html><HTML lang=\"en\">S<body>x</body>");
+            assert_eq!(inject(b"<!doctype html><p>x", "S"), b"<!doctype html>S<p>x");
+            assert_eq!(inject(b"<p>x", "S"), b"S<p>x");
+            assert_eq!(inject(b"<html><header>h</header></html>", "S"), b"<html>S<header>h</header></html>");
+        }
+
+        #[test]
+        fn json_strings_escape_what_a_data_line_cannot_carry() {
+            assert_eq!(json_string("a\"b\\c\nd\u{1}e\u{f1}"), "\"a\\\"b\\\\c\\nd\\u0001e\u{f1}\"");
+        }
     }
 }
 

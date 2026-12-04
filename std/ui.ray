@@ -298,9 +298,11 @@ fn escape_option(s: string) -> string {
 /// content. `anchor` lists the window edges the view stays attached to when the window is
 /// resized (`left`, `top`, `right`, `bottom`, comma separated): with two opposite edges it
 /// stretches (`"left,top,right,bottom"` fills the window minus its margins), with one it keeps
-/// its distance to that edge, and with none on an axis (`""` = no edge at all) it stays centred
-/// where it was; the default is `"left,top"`. `background` is `"#rrggbb"`, or `""`
-/// for the theme's default background, which follows light and dark mode. `corner_radius` and
+/// its distance to that edge, and with none on an axis (`""` = no edge at all) it keeps its
+/// proportion between the two margins (a centred view stays centred); the default is
+/// `"left,top"`. `background` is `"#rrggbb"`, or `""`
+/// for the theme's default background (it follows light and dark mode on macOS and Linux; on
+/// Windows it is the system's window color, which does not change with dark mode). `corner_radius` and
 /// `corners` round the view as in `WindowOptions`. `bridge`, `page_events` and `user_script`
 /// are those of `WindowOptions`, for the view's page.
 ///

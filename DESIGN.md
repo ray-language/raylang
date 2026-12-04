@@ -23624,3 +23624,20 @@ marco de una vista sale del mapa en su `destroy`, no solo al cerrarla el program
 **Pruebas e inventario.** El test de las vistas compila y corre también el binario nativo
 (el espejo de `add_view` en el runtime emitido no lo ejercitaba nadie), y SECURITY tiene la
 entrada del `unsafe` de las vistas.
+
+**Segunda tanda.**
+- Regresión en Linux: `request_attention` elegía la fila más nueva del mapa y luego miraba si
+  era una ventana; con vistas (filas del mismo mapa, de id más alto) no hacía nada. Ahora
+  filtra antes.
+- macOS: el `background` de una vista con página también va bajo la página, como en una
+  ventana (GTK y Windows ya lo hacían).
+- Un eje sin bordes anclados se comporta igual en los tres: el cambio se reparte entre los dos
+  márgenes en proporción (lo que hace AppKit); GTK y Windows lo partían a medias.
+- Una ventana sin página no cuenta cargas (`page_events`) ni admite `eval_js`, en ningún
+  backend: su webview existe pero no se enseña.
+- Una orden de vista sobre algo que no es una vista abierta dice «not an open view» y no el
+  nombre interno de la orden; y si la ventana se cierra mientras se crea la vista, la vista no
+  llega a existir.
+- Una sola enumeración de órdenes de vista (`ViewCmd`) para los tres backends.
+- Sin cambiar, documentado: en Windows el fondo por defecto de una vista es el color de ventana
+  del sistema, que no sigue al modo oscuro.

@@ -530,6 +530,17 @@ enum Win {
     /// `(x, y, ancho, alto)` que `frame` devuelve (#245): lo que abrir, `set_position` y
     /// `set_size` dejarían. Los backends reales se lo preguntan a la ventana.
     Headless { frame: (i64, i64, i64, i64) },
+    /// ray-surf #550: una VISTA dentro de una ventana — un rectángulo del área de contenido de
+    /// `parent`, con su propio handle. Puede llevar una página (un webview) o solo su fondo.
+    /// `frame` es el último marco pedido `(x, y, ancho, alto)`, en puntos desde la esquina
+    /// superior izquierda del contenido de la ventana. Sin `mac` es una vista de mesa (headless).
+    View {
+        parent: i64,
+        frame: (i64, i64, i64, i64),
+        has_page: bool,
+        #[cfg(target_os = "macos")]
+        mac: Option<mac::ViewHandles>,
+    },
     #[cfg(target_os = "macos")]
     Mac {
         window: usize,
@@ -653,9 +664,241 @@ fn mark_closed(id: i64) {
         && !w.closed
     {
         w.closed = true;
+        // ray-surf #550: las vistas de una ventana se cierran con ella, antes que ella.
+        let mut views: Vec<i64> = map.iter().filter(|(_, v)| matches!(&v.win, Win::View { parent, .. } if *parent == id) && !v.closed).map(|(k, _)| *k).collect();
+        views.sort_unstable();
+        for v in &views {
+            if let Some(row) = map.get_mut(v) {
+                row.closed = true;
+            }
+        }
         drop(map);
+        for v in views {
+            push_event("closed", v, "");
+        }
         push_event("closed", id, "");
     }
+}
+
+/// ray-surf #550: los ids de las vistas de una ventana (abiertas o ya marcadas como cerradas).
+fn views_of(window: i64) -> Vec<i64> {
+    let mut ids: Vec<i64> = windows().lock().unwrap().iter().filter(|(_, v)| matches!(&v.win, Win::View { parent, .. } if *parent == window)).map(|(k, _)| *k).collect();
+    ids.sort_unstable();
+    ids
+}
+
+/// ray-surf #550: lo que se pide al crear una vista. Viaja desde `std/ui` como un solo texto
+/// `clave=valor;…` (con `%`, `;` y los saltos de línea escapados), como las opciones nuevas de
+/// una ventana.
+#[derive(Clone, Debug, Default)]
+pub struct ViewOptions {
+    pub x: i64,
+    pub y: i64,
+    pub width: i64,
+    pub height: i64,
+    /// Los bordes de la ventana a los que la vista queda anclada: una lista de `left`, `top`,
+    /// `right`, `bottom`. Dos bordes opuestos = la vista se estira con la ventana.
+    pub anchor: String,
+    /// La página de la vista; `""` = sin página (solo su fondo).
+    pub url: String,
+    /// `#rrggbb`, o `""` = el fondo por defecto del tema (sigue al modo claro/oscuro).
+    pub background: String,
+    pub corner_radius: i64,
+    pub corners: String,
+    pub bridge: String,
+    pub page_events: bool,
+    pub user_script: String,
+}
+
+fn unescape_option(v: &str) -> String {
+    v.replace("%3B", ";").replace("%0A", "\n").replace("%0D", "\r").replace("%25", "%")
+}
+
+fn parse_view_options(spec: &str) -> Result<ViewOptions, String> {
+    let mut o = ViewOptions { anchor: "left,top".to_string(), ..Default::default() };
+    for pair in spec.split(';').filter(|p| !p.is_empty()) {
+        let (k, v) = pair.split_once('=').ok_or_else(|| format!("ui: malformed view option '{pair}'"))?;
+        let int = || v.trim().parse::<i64>().map_err(|_| format!("ui: view option '{k}' expects an integer, not '{v}'"));
+        match k {
+            "x" => o.x = int()?,
+            "y" => o.y = int()?,
+            "width" => o.width = int()?,
+            "height" => o.height = int()?,
+            "anchor" => o.anchor = v.to_string(),
+            "url" => o.url = unescape_option(v),
+            "background" => o.background = v.to_string(),
+            "corner_radius" => o.corner_radius = int()?,
+            "corners" => o.corners = v.to_string(),
+            "bridge" => o.bridge = v.to_string(),
+            "page_events" => o.page_events = v == "1",
+            "user_script" => o.user_script = unescape_option(v),
+            _ => return Err(format!("ui: unknown view option '{k}'")),
+        }
+    }
+    check_view_frame(o.x, o.y, o.width, o.height)?;
+    if !o.anchor.split(',').all(|a| matches!(a.trim(), "left" | "top" | "right" | "bottom")) {
+        return Err(format!("ui: unsupported anchor '{}' (a list of left, top, right, bottom)", o.anchor));
+    }
+    if !o.background.is_empty() && parse_rgb(&o.background).is_none() {
+        return Err(format!("ui: unsupported background color '{}' (expected #rrggbb)", o.background));
+    }
+    if !(0..=256).contains(&o.corner_radius) {
+        return Err(format!("ui: unsupported corner radius {} (0 to 256)", o.corner_radius));
+    }
+    if !o.corners.is_empty() && !o.corners.split(',').all(|c| matches!(c.trim(), "tl" | "tr" | "bl" | "br")) {
+        return Err(format!("ui: unsupported corners '{}' (a list of tl, tr, bl, br)", o.corners));
+    }
+    if !matches!(o.bridge.as_str(), "" | "off") {
+        return Err(format!("ui: unsupported bridge '{}' (\"\", off)", o.bridge));
+    }
+    Ok(o)
+}
+
+fn check_view_frame(x: i64, y: i64, width: i64, height: i64) -> Result<(), String> {
+    if !(1..=16384).contains(&width) || !(1..=16384).contains(&height) {
+        return Err(format!("ui: unsupported view size {width}x{height}"));
+    }
+    if !(-32768..=32768).contains(&x) || !(-32768..=32768).contains(&y) {
+        return Err(format!("ui: unsupported view position {x},{y}"));
+    }
+    Ok(())
+}
+
+/// ray-surf #550: crea una vista dentro de la ventana `window`, con el handle `id` que el host
+/// ya reservó. La vista nace encima de las que hubiera.
+pub fn add_view(id: i64, window: i64, spec: &str) -> Result<(), String> {
+    let opts = parse_view_options(spec)?;
+    let added = add_view_registered(id, window, &opts);
+    if added.is_err() {
+        forget_window(id);
+        closed_ids().lock().unwrap().remove(&id);
+    }
+    added
+}
+
+fn add_view_registered(id: i64, window: i64, opts: &ViewOptions) -> Result<(), String> {
+    closed_ids().lock().unwrap().remove(&id);
+    if opts.page_events || !opts.user_script.is_empty() {
+        page_setups().lock().unwrap().insert(id, (opts.page_events, opts.user_script.clone()));
+    }
+    if opts.bridge == "off" {
+        bridge_off().lock().unwrap().insert(id);
+    }
+    let frame = (opts.x, opts.y, opts.width, opts.height);
+    let has_page = !opts.url.is_empty();
+    let map = windows().lock().unwrap();
+    let Some(parent) = map.get(&window).filter(|w| !w.closed) else {
+        return Err("ui: not an open window".to_string());
+    };
+    match &parent.win {
+        Win::View { .. } => Err("ui: a view cannot hold other views (add it to the window)".to_string()),
+        Win::Headless { .. } => {
+            drop(map);
+            if ui_trace() {
+                eprintln!(
+                    "[ui] view {id} in {window} at {},{} {}x{} anchor {} {}",
+                    opts.x,
+                    opts.y,
+                    opts.width,
+                    opts.height,
+                    opts.anchor,
+                    if has_page { opts.url.as_str() } else { "(no page)" }
+                );
+            }
+            windows().lock().unwrap().insert(
+                id,
+                WinState {
+                    win: Win::View {
+                        parent: window,
+                        frame,
+                        has_page,
+                        #[cfg(target_os = "macos")]
+                        mac: None,
+                    },
+                    closed: false,
+                    intercept_close: false,
+                },
+            );
+            if has_page && opts.page_events {
+                push_event("load", id, "start");
+                push_event("navigation", id, &opts.url);
+                push_event("load", id, "finish");
+            }
+            Ok(())
+        }
+        #[cfg(target_os = "macos")]
+        Win::Mac { window: native, .. } => {
+            let native = *native;
+            drop(map);
+            let handles = mac::add_view(id, native, opts.clone())?;
+            windows().lock().unwrap().insert(
+                id,
+                WinState { win: Win::View { parent: window, frame, has_page, mac: Some(handles) }, closed: false, intercept_close: false },
+            );
+            Ok(())
+        }
+        #[allow(unreachable_patterns)]
+        _ => Err("ui: views are not available on this platform yet (macOS, and the headless backend for tests)".to_string()),
+    }
+}
+
+/// ray-surf #550: las órdenes de una vista (`view_frame`, `raise`, `lower`, `visible`). `None`
+/// si `id` no es una vista: la orden es de ventana y sigue su camino.
+fn view_op(id: i64, op: &str, arg: &str) -> Option<Result<(), String>> {
+    let mut map = windows().lock().unwrap();
+    let state = map.get_mut(&id)?;
+    let Win::View { frame, .. } = &mut state.win else { return None };
+    if state.closed {
+        return Some(Err("ui: not an open view".to_string()));
+    }
+    #[derive(Clone, Copy)]
+    enum Cmd {
+        Frame(i64, i64, i64, i64),
+        Raise,
+        Lower,
+        Visible(bool),
+    }
+    let cmd = match op {
+        "view_frame" => {
+            let parts: Vec<i64> = arg.split(',').filter_map(|p| p.trim().parse::<i64>().ok()).collect();
+            if parts.len() != 4 {
+                return Some(Err(format!("ui: 'view_frame' expects four integers 'x,y,width,height', not '{arg}'")));
+            }
+            if let Err(e) = check_view_frame(parts[0], parts[1], parts[2], parts[3]) {
+                return Some(Err(e));
+            }
+            *frame = (parts[0], parts[1], parts[2], parts[3]);
+            Cmd::Frame(parts[0], parts[1], parts[2], parts[3])
+        }
+        "raise" => Cmd::Raise,
+        "lower" => Cmd::Lower,
+        "visible" => Cmd::Visible(arg == "1" || arg == "true"),
+        _ => return Some(Err(format!("ui: '{op}' works on a window, not on a view"))),
+    };
+    #[cfg(target_os = "macos")]
+    let native = match &state.win {
+        Win::View { mac, .. } => *mac,
+        _ => None,
+    };
+    drop(map);
+    if ui_trace() {
+        match cmd {
+            Cmd::Frame(x, y, w, h) => eprintln!("[ui] view {id} frame {x},{y} {w}x{h}"),
+            Cmd::Raise => eprintln!("[ui] view {id} raise"),
+            Cmd::Lower => eprintln!("[ui] view {id} lower"),
+            Cmd::Visible(on) => eprintln!("[ui] view {id} visible {on}"),
+        }
+    }
+    #[cfg(target_os = "macos")]
+    if let Some(h) = native {
+        match cmd {
+            Cmd::Frame(x, y, w, hh) => mac::view_command(h, mac::ViewCmd::Frame(x, y, w, hh)),
+            Cmd::Raise => mac::view_command(h, mac::ViewCmd::Raise),
+            Cmd::Lower => mac::view_command(h, mac::ViewCmd::Lower),
+            Cmd::Visible(on) => mac::view_command(h, mac::ViewCmd::Visible(on)),
+        }
+    }
+    Some(Ok(()))
 }
 
 // ── El gate del hilo principal ───────────────────────────────────────────────
@@ -1364,6 +1607,8 @@ pub fn set_titlebar_color(id: i64, color: &str) -> Result<(), String> {
     match map.get(&id) {
         None => Err("ui: not an open window".to_string()),
         Some(WinState { closed: true, .. }) => Err("ui: not an open window".to_string()),
+        // ray-surf #550: esto es de una ventana.
+        Some(WinState { win: Win::View { .. }, .. }) => Err("ui: this works on a window, not on a view".to_string()),
         Some(WinState { win: Win::Headless { .. }, .. }) => {
             if ui_trace() {
                 eprintln!("[ui] titlebar {id} {}", if color.is_empty() { "system" } else { color });
@@ -1414,6 +1659,8 @@ pub fn set_background(id: i64, color: &str) -> Result<(), String> {
     match map.get(&id) {
         None => Err("ui: not an open window".to_string()),
         Some(WinState { closed: true, .. }) => Err("ui: not an open window".to_string()),
+        // ray-surf #550: esto es de una ventana.
+        Some(WinState { win: Win::View { .. }, .. }) => Err("ui: this works on a window, not on a view".to_string()),
         Some(WinState { win: Win::Headless { .. }, .. }) => {
             if ui_trace() {
                 eprintln!("[ui] background {id} {}", if color.is_empty() { "system" } else { color });
@@ -1698,6 +1945,17 @@ pub fn window_frame(id: i64) -> Result<(i64, i64, i64, i64), String> {
     };
     match &state.win {
         Win::Headless { frame } => Ok(*frame),
+        // ray-surf #550: el marco de una vista, relativo al contenido de su ventana. En macOS se
+        // le pregunta a la vista (los anclajes la mueven sin que el programa lo pida).
+        Win::View { frame, .. } => {
+            #[cfg(target_os = "macos")]
+            if let Win::View { mac: Some(h), .. } = &state.win {
+                let h = *h;
+                drop(map);
+                return mac::view_frame(h);
+            }
+            Ok(*frame)
+        }
         #[cfg(any(target_os = "ios", target_os = "android", feature = "ui-shell"))]
         Win::Shell => Err("ui: frame is not available in the mobile shells".to_string()),
         #[cfg(target_os = "macos")]
@@ -2632,6 +2890,24 @@ pub fn eval_js(id: i64, js: &str) -> Result<(), String> {
                 page_server::eval(id, js);
                 Ok(())
             }
+            // ray-surf #550: la página de una vista.
+            Win::View { has_page: false, .. } => Err("ui: this view has no page".to_string()),
+            Win::View { .. } => {
+                #[cfg(target_os = "macos")]
+                let native = match &w.win {
+                    Win::View { mac, .. } => *mac,
+                    _ => None,
+                };
+                drop(map);
+                if ui_trace() {
+                    eprintln!("[ui] eval {id} {js}");
+                }
+                #[cfg(target_os = "macos")]
+                if let Some(h) = native {
+                    mac::eval_js(h.webview, js);
+                }
+                Ok(())
+            }
             #[cfg(any(target_os = "ios", target_os = "android", feature = "ui-shell"))]
             Win::Shell => {
                 drop(map);
@@ -3385,6 +3661,10 @@ fn share_op(id: i64, arg: &str) -> Result<(), String> {
 }
 
 pub fn window_op(id: i64, op: &str, arg: &str) -> Result<(), String> {
+    // ray-surf #550: una vista tiene sus propias órdenes.
+    if let Some(done) = view_op(id, op, arg) {
+        return done;
+    }
     let on = arg == "1" || arg == "true";
     if op == "share" {
         return share_op(id, arg);
@@ -3522,6 +3802,8 @@ pub fn window_op(id: i64, op: &str, arg: &str) -> Result<(), String> {
         }
     }
     match &state.win {
+        // ray-surf #550: las órdenes de una vista las atendió `view_op` al entrar.
+        Win::View { .. } => Err(format!("ui: '{op}' works on a window, not on a view")),
         Win::Headless { .. } => {
             if ui_trace() {
                 match cmd {
@@ -3774,6 +4056,8 @@ pub fn popup_menu(id: i64, items: &[String]) -> Result<(), String> {
     match map.get(&id) {
         None => Err("ui: not an open window".to_string()),
         Some(WinState { closed: true, .. }) => Err("ui: not an open window".to_string()),
+        // ray-surf #550: esto es de una ventana.
+        Some(WinState { win: Win::View { .. }, .. }) => Err("ui: this works on a window, not on a view".to_string()),
         Some(WinState { win: Win::Headless { .. }, .. }) => {
             let mut tags = headless_menu_tags().lock().unwrap();
             tags.extend(MenuItemSpec::tags(&decoded));
@@ -3852,6 +4136,24 @@ pub fn focus_window(id: i64) -> Result<(), String> {
         }
         #[cfg(any(target_os = "ios", target_os = "android", feature = "ui-shell"))]
         Some(WinState { win: Win::Shell, .. }) => Ok(()),
+        // ray-surf #550: el teclado para la vista (su página, si la lleva), en su ventana.
+        Some(WinState { win: Win::View { .. }, .. }) => {
+            #[cfg(target_os = "macos")]
+            let native = match map.get(&id) {
+                Some(WinState { win: Win::View { mac, .. }, .. }) => *mac,
+                _ => None,
+            };
+            drop(map);
+            if ui_trace() {
+                eprintln!("[ui] focus view {id}");
+            }
+            #[cfg(target_os = "macos")]
+            if let Some(h) = native {
+                mac::view_command(h, mac::ViewCmd::Focus);
+            }
+            push_event("focused", id, "");
+            Ok(())
+        }
         #[cfg(target_os = "macos")]
         Some(WinState { win: Win::Mac { window, .. }, .. }) => {
             let w = *window;
@@ -3939,11 +4241,21 @@ pub fn close_window(id: i64) {
     // ray-sublime #512: antes de publicar `closed`, que es cuando el programa suele salir.
     #[cfg(target_os = "linux")]
     gtk::arm_exit_closing(id);
+    // ray-surf #550: las vistas de una ventana se van con ella, antes que ella.
+    for view in views_of(id) {
+        close_window(view);
+    }
     mark_closed(id);
     let removed = windows().lock().unwrap().remove(&id);
     forget_window(id);
     match removed {
         None | Some(WinState { win: Win::Headless { .. }, .. }) => {}
+        Some(WinState { win: Win::View { .. }, .. }) => {
+            #[cfg(target_os = "macos")]
+            if let Some(WinState { win: Win::View { mac: Some(h), .. }, .. }) = removed {
+                mac::remove_view_async(h);
+            }
+        }
         // §80b: la fila del shell — el evento `closed` ya lo emitió el mark_closed genérico;
         // avisar al shell (esconder su webview) queda para cuando un dogfood lo pida.
         #[cfg(any(target_os = "ios", target_os = "android", feature = "ui-shell"))]
@@ -6043,6 +6355,7 @@ mod mac {
                     let map = super::windows().lock().unwrap();
                     map.iter().find_map(|(id, w)| match &w.win {
                         Win::Mac { webview: wv, .. } if *wv == webview as usize && !w.closed => Some(*id),
+                        Win::View { mac: Some(h), .. } if h.webview == webview as usize && !w.closed => Some(*id),
                         _ => None,
                     })
                 };
@@ -6219,6 +6532,7 @@ mod mac {
                     let map = super::windows().lock().unwrap();
                     map.iter().find_map(|(id, w)| match &w.win {
                         Win::Mac { webview, .. } if *webview == wv as usize => Some(*id),
+                        Win::View { mac: Some(h), .. } if h.webview == wv as usize => Some(*id),
                         _ => None,
                     })
                 };
@@ -7361,6 +7675,251 @@ mod mac {
         (!super::windows().lock().unwrap().contains_key(&id) && !super::window_gone(id)).then_some(id)
     }
 
+    /// ray-surf #550: lo nativo de una vista: su caja (un NSBox, cuyo relleno sigue al tema), su
+    /// webview y el delegate de ese webview (los dos, 0 si la vista no lleva página). Las tres
+    /// referencias son nuestras (+1) hasta `remove_view_async`.
+    #[derive(Clone, Copy, Debug)]
+    pub(super) struct ViewHandles {
+        pub view: usize,
+        pub webview: usize,
+        pub delegate: usize,
+    }
+
+    #[derive(Clone, Copy)]
+    pub(super) enum ViewCmd {
+        Frame(i64, i64, i64, i64),
+        Raise,
+        Lower,
+        Visible(bool),
+        Focus,
+    }
+
+    /// El marco pedido (origen arriba a la izquierda del contenido) → el rect de AppKit dentro
+    /// de `container` (origen abajo a la izquierda).
+    unsafe fn view_rect(container: Id, x: i64, y: i64, w: i64, h: i64) -> CGRect {
+        // SAFETY: (del llamador) `container` es un NSView vivo en el hilo principal.
+        unsafe {
+            let rect_of: MsgRect = std::mem::transmute(msg_send());
+            let bounds = rect_of(container, sel(b"bounds\0"));
+            CGRect { x: x as f64, y: bounds.h - (y + h) as f64, w: w as f64, h: h as f64 }
+        }
+    }
+
+    /// Crea la vista dentro del contenido de `window`, encima de lo que hubiera.
+    pub(super) fn add_view(id: i64, window: usize, opts: super::ViewOptions) -> Result<ViewHandles, String> {
+        on_main_sync(move || {
+            // SAFETY: hilo principal; `window` es una NSWindow viva del registro; mensajes estándar
+            // de AppKit sobre vistas recién creadas.
+            unsafe {
+                let alloc: MsgId = std::mem::transmute(msg_send());
+                let get: MsgId = std::mem::transmute(msg_send());
+                let set_id: MsgVoidId = std::mem::transmute(msg_send());
+                let set_bool: MsgVoidBool = std::mem::transmute(msg_send());
+                let set_i64: MsgVoidI64 = std::mem::transmute(msg_send());
+                let set_f64: unsafe extern "C" fn(Id, Sel, f64) = std::mem::transmute(msg_send());
+                let init_frame: MsgInitFrame = std::mem::transmute(msg_send());
+                let content = get(window as Id, sel(b"contentView\0"));
+                if content.is_null() {
+                    return Err("ui: the window has no content view".to_string());
+                }
+                let rect = view_rect(content, opts.x, opts.y, opts.width, opts.height);
+                let view = init_frame(alloc(cls(b"NSBox\0"), sel(b"alloc\0")), sel(b"initWithFrame:\0"), rect);
+                if view.is_null() {
+                    return Err("ui: could not create the view".to_string());
+                }
+                // Una caja sin adornos: NSBoxCustom = 4, NSNoTitle = 0, sin borde ni márgenes. Su
+                // relleno es un NSColor: el de la ventana (`windowBackgroundColor`) cambia solo
+                // con el modo claro/oscuro, que es «el fondo por defecto del tema».
+                set_i64(view, sel(b"setBoxType:\0"), 4);
+                set_i64(view, sel(b"setTitlePosition:\0"), 0);
+                set_f64(view, sel(b"setBorderWidth:\0"), 0.0);
+                let set_size: MsgVoidSize = std::mem::transmute(msg_send());
+                set_size(view, sel(b"setContentViewMargins:\0"), CGSize { w: 0.0, h: 0.0 });
+                let fill = match super::parse_rgb(&opts.background) {
+                    Some(rgb) => {
+                        let color_with: MsgIdColor = std::mem::transmute(msg_send());
+                        color_with(cls(b"NSColor\0"), sel(b"colorWithSRGBRed:green:blue:alpha:\0"), rgb.0 as f64 / 255.0, rgb.1 as f64 / 255.0, rgb.2 as f64 / 255.0, 1.0)
+                    }
+                    None => get(cls(b"NSColor\0"), sel(b"windowBackgroundColor\0")),
+                };
+                set_id(view, sel(b"setFillColor:\0"), fill);
+                // Los anclajes → la máscara de autoajuste (NSViewMinXMargin = 1, WidthSizable = 2,
+                // MaxXMargin = 4, MinYMargin = 8, HeightSizable = 16, MaxYMargin = 32; en AppKit
+                // MinY es el margen de ABAJO). Anclada a dos bordes opuestos, se estira; a uno, se
+                // queda a esa distancia de él; a ninguno, reparte el margen.
+                let has = |edge: &str| opts.anchor.split(',').any(|a| a.trim() == edge);
+                let horizontal = match (has("left"), has("right")) {
+                    (true, true) => 2,
+                    (true, false) => 4,
+                    (false, true) => 1,
+                    (false, false) => 1 | 4,
+                };
+                let vertical = match (has("top"), has("bottom")) {
+                    (true, true) => 16,
+                    (true, false) => 8,
+                    (false, true) => 32,
+                    (false, false) => 8 | 32,
+                };
+                set_i64(view, sel(b"setAutoresizingMask:\0"), horizontal | vertical);
+                if opts.corner_radius > 0 {
+                    // Como el contenido de una ventana (#537): `cornerRadius` de la capa y qué
+                    // esquinas (MinXMinY = 1 es la de abajo a la izquierda, MaxXMinY = 2,
+                    // MinXMaxY = 4, MaxXMaxY = 8).
+                    let set_u64: unsafe extern "C" fn(Id, Sel, u64) = std::mem::transmute(msg_send());
+                    set_bool(view, sel(b"setWantsLayer:\0"), 1);
+                    let layer = get(view, sel(b"layer\0"));
+                    if !layer.is_null() {
+                        let mask = if opts.corners.is_empty() {
+                            15
+                        } else {
+                            opts.corners.split(',').fold(0u64, |m, c| {
+                                m | match c.trim() {
+                                    "bl" => 1,
+                                    "br" => 2,
+                                    "tl" => 4,
+                                    "tr" => 8,
+                                    _ => 0,
+                                }
+                            })
+                        };
+                        set_f64(layer, sel(b"setCornerRadius:\0"), opts.corner_radius as f64);
+                        set_u64(layer, sel(b"setMaskedCorners:\0"), mask);
+                        set_bool(layer, sel(b"setMasksToBounds:\0"), 1);
+                    }
+                }
+                let (webview, delegate) = if opts.url.is_empty() {
+                    (std::ptr::null_mut(), std::ptr::null_mut())
+                } else {
+                    let plain: MsgVoid = std::mem::transmute(msg_send());
+                    let id_id: MsgIdId = std::mem::transmute(msg_send());
+                    let ns_url = id_id(cls(b"NSURL\0"), sel(b"URLWithString:\0"), nsstring(&opts.url));
+                    if ns_url.is_null() {
+                        plain(view, sel(b"release\0"));
+                        return Err(format!("ui: invalid url: {}", opts.url));
+                    }
+                    let delegate = get(alloc(delegate_class(), sel(b"alloc\0")), sel(b"init\0"));
+                    let inner = CGRect { x: 0.0, y: 0.0, w: opts.width as f64, h: opts.height as f64 };
+                    let webview = match new_webview(delegate, inner, &opts.bridge, &opts.user_script, 0.0) {
+                        Ok(w) => w,
+                        Err(e) => {
+                            plain(delegate, sel(b"release\0"));
+                            plain(view, sel(b"release\0"));
+                            return Err(e);
+                        }
+                    };
+                    // La caja ajusta su contenido a su tamaño.
+                    set_id(view, sel(b"setContentView:\0"), webview);
+                    early_ids().lock().unwrap().insert(webview as usize, id);
+                    if opts.page_events {
+                        set_id(webview, sel(b"setNavigationDelegate:\0"), delegate);
+                        let observe: unsafe extern "C" fn(Id, Sel, Id, Id, u64, *mut c_void) = std::mem::transmute(msg_send());
+                        for key in ["title", "URL"] {
+                            observe(webview, sel(b"addObserver:forKeyPath:options:context:\0"), delegate, nsstring(key), 0, std::ptr::null_mut());
+                        }
+                        observed_webviews().lock().unwrap().insert(webview as usize, delegate as usize);
+                    }
+                    let request = id_id(cls(b"NSURLRequest\0"), sel(b"requestWithURL:\0"), ns_url);
+                    let _navigation = id_id(webview, sel(b"loadRequest:\0"), request);
+                    (webview, delegate)
+                };
+                set_id(content, sel(b"addSubview:\0"), view);
+                Ok(ViewHandles { view: view as usize, webview: webview as usize, delegate: delegate as usize })
+            }
+        })
+    }
+
+    /// Las órdenes de una vista, en el hilo principal.
+    pub(super) fn view_command(h: ViewHandles, cmd: ViewCmd) {
+        on_main(move || {
+            // SAFETY: hilo principal; la vista es nuestra (+1) hasta `remove_view_async`.
+            unsafe {
+                let view = h.view as Id;
+                let get: MsgId = std::mem::transmute(msg_send());
+                let set_id: MsgVoidId = std::mem::transmute(msg_send());
+                let set_bool: MsgVoidBool = std::mem::transmute(msg_send());
+                let container = get(view, sel(b"superview\0"));
+                match cmd {
+                    ViewCmd::Frame(x, y, w, hh) => {
+                        if !container.is_null() {
+                            let set_frame: unsafe extern "C" fn(Id, Sel, CGRect) = std::mem::transmute(msg_send());
+                            set_frame(view, sel(b"setFrame:\0"), view_rect(container, x, y, w, hh));
+                        }
+                    }
+                    ViewCmd::Raise | ViewCmd::Lower => {
+                        if !container.is_null() {
+                            // Volver a añadir una subvista la recoloca. Arriba: encima de todas.
+                            // Abajo: justo encima de la primera subvista del contenido, que es la
+                            // página de la ventana (debajo de ella no se vería).
+                            let place: unsafe extern "C" fn(Id, Sel, Id, i64, Id) = std::mem::transmute(msg_send());
+                            let base = get(get(container, sel(b"subviews\0")), sel(b"firstObject\0"));
+                            let lower = matches!(cmd, ViewCmd::Lower) && !base.is_null() && base != view;
+                            place(container, sel(b"addSubview:positioned:relativeTo:\0"), view, 1, if lower { base } else { std::ptr::null_mut() });
+                        }
+                    }
+                    ViewCmd::Visible(on) => set_bool(view, sel(b"setHidden:\0"), !on as u8),
+                    ViewCmd::Focus => {
+                        let window = get(view, sel(b"window\0"));
+                        if !window.is_null() {
+                            let first: MsgBoolId = std::mem::transmute(msg_send());
+                            let target = if h.webview != 0 { h.webview as Id } else { view };
+                            set_id(window, sel(b"makeKeyAndOrderFront:\0"), std::ptr::null_mut());
+                            let _ = first(window, sel(b"makeFirstResponder:\0"), target);
+                        }
+                    }
+                }
+            }
+        });
+    }
+
+    /// El marco actual de una vista, en las coordenadas de `std/ui` (origen arriba a la izquierda).
+    pub(super) fn view_frame(h: ViewHandles) -> Result<(i64, i64, i64, i64), String> {
+        on_main_sync(move || {
+            // SAFETY: hilo principal; la vista es nuestra (+1).
+            unsafe {
+                let get: MsgId = std::mem::transmute(msg_send());
+                let rect_of: MsgRect = std::mem::transmute(msg_send());
+                let view = h.view as Id;
+                let f = rect_of(view, sel(b"frame\0"));
+                let container = get(view, sel(b"superview\0"));
+                let top = if container.is_null() { 0.0 } else { rect_of(container, sel(b"bounds\0")).h - f.y - f.h };
+                Ok((f.x.round() as i64, top.round() as i64, f.w.round() as i64, f.h.round() as i64))
+            }
+        })
+    }
+
+    /// Quita la vista de su ventana y suelta lo nuestro.
+    pub(super) fn remove_view_async(h: ViewHandles) {
+        on_main(move || {
+            // SAFETY: hilo principal; las tres referencias son nuestras (+1) y se sueltan una vez
+            // (la fila de la vista ya salió del mapa).
+            unsafe {
+                let get: MsgId = std::mem::transmute(msg_send());
+                let set_id: MsgVoidId = std::mem::transmute(msg_send());
+                let plain: MsgVoid = std::mem::transmute(msg_send());
+                if h.webview != 0 {
+                    let webview = h.webview as Id;
+                    set_id(webview, sel(b"setNavigationDelegate:\0"), std::ptr::null_mut());
+                    stop_observing(h.webview);
+                    early_ids().lock().unwrap().remove(&h.webview);
+                    // El user content controller retiene FUERTE al delegate (ver close_window_async).
+                    let cfg = get(webview, sel(b"configuration\0"));
+                    if !cfg.is_null() {
+                        let ucc = get(cfg, sel(b"userContentController\0"));
+                        if !ucc.is_null() {
+                            set_id(ucc, sel(b"removeScriptMessageHandlerForName:\0"), nsstring("ray"));
+                        }
+                    }
+                }
+                plain(h.view as Id, sel(b"removeFromSuperview\0"));
+                if h.webview != 0 {
+                    plain(h.webview as Id, sel(b"release\0"));
+                    plain(h.delegate as Id, sel(b"release\0"));
+                }
+                plain(h.view as Id, sel(b"release\0"));
+            }
+        });
+    }
+
     /// El WKWebView de una ventana o de una vista (ray-surf #550): su configuración (puente IPC,
     /// shim, script de usuario, esquema `ray://`, inspector en desarrollo) y el webview. Antes
     /// vivía dentro de `open_window`; una vista con página necesita el mismo. `delegate` recibe
@@ -7619,11 +8178,16 @@ mod mac {
                 set_id(window, sel(b"setContentView:\0"), container);
                 plain(container, sel(b"release\0")); // la ventana lo retiene
 
-                let ns_url = id_id(cls(b"NSURL\0"), sel(b"URLWithString:\0"), nsstring(&url));
-                if ns_url.is_null() {
+                // ray-surf #550: una ventana sin página (url "") es un contenedor de vistas: su
+                // webview no carga nada y queda oculto, y se ve el fondo de la ventana.
+                let ns_url = if url.is_empty() { std::ptr::null_mut() } else { id_id(cls(b"NSURL\0"), sel(b"URLWithString:\0"), nsstring(&url)) };
+                if ns_url.is_null() && !url.is_empty() {
                     return Err(format!("ui: invalid url: {url}"));
                 }
-                let request = id_id(cls(b"NSURLRequest\0"), sel(b"requestWithURL:\0"), ns_url);
+                if url.is_empty() {
+                    set_bool(webview, sel(b"setHidden:\0"), 1);
+                }
+                let request = if url.is_empty() { std::ptr::null_mut() } else { id_id(cls(b"NSURLRequest\0"), sel(b"requestWithURL:\0"), ns_url) };
                 {
                     let mut early = early_ids().lock().unwrap();
                     early.insert(window as usize, id);
@@ -7638,7 +8202,9 @@ mod mac {
                     }
                     observed_webviews().lock().unwrap().insert(webview as usize, delegate as usize);
                 }
-                let _navigation = id_id(webview, sel(b"loadRequest:\0"), request);
+                if !request.is_null() {
+                    let _navigation = id_id(webview, sel(b"loadRequest:\0"), request);
+                }
 
                 // El delegate NO es retenido por la ventana (referencia débil de AppKit): se
                 // retiene en el registro y se libera junto a la ventana (el controller, en

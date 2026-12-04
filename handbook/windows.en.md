@@ -468,8 +468,8 @@ fn main() {
   `ui.view_window(view)` tell what you have and which window it belongs to. Window-only calls
   (title, menus, full screen) are an `Err` on a view.
 
-Closing a window closes its views first, and each one emits its `closed`. For now views exist on
-macOS only; on Linux and Windows `add_view` returns an `Err`.
+Closing a window closes its views first, and each one emits its `closed`. Views exist on macOS,
+Linux and Windows; a view's rounded corners (`corner_radius`), on macOS only.
 
 ### Windows that show foreign web
 
@@ -557,4 +557,4 @@ subsystem out of a binary that opens no windows.
 
 The notes leave the device: a [**server-rendered site**](ssr.en.md).
 
-<!-- sync: sha256:055e92d8dd3b -->
+<!-- sync: sha256:3316effd9ac7 -->

@@ -23202,3 +23202,12 @@ clave de `ray.toml` podría darle el color; se añade si alguien lo pide. Y, com
 simulador de iOS 26.5: la pestaña elegida toma el color, pero los botones de la barra de
 navegación salen monocromos sobre su cristal, porque así los dibuja ese sistema. No se fuerza
 el tinte botón a botón: la barra es la del sistema, con lo que cada versión haga de ella.
+
+**Y la clave, al final.** El usuario la pidió antes de la release, y la revisión ya había dado
+con la pieza que la justifica (la alerta de AlarmKit). Va en `[app]`, no en `[ios]`: el color
+de marca es el mismo en los dos sistemas, a diferencia de `[ios] background`, que es de la
+pantalla de arranque de iOS. `[app] accent` y `accent_dark` generan en iOS el `AccentColor` del
+catálogo, nombrado en el xcconfig como color de acento global; en Android son dos constantes
+de `RayTabs`, y la barra elige según el modo al construirse (ya se rehace al cambiar de modo).
+La llamada gana a la clave, y `""` vuelve a la clave: en iOS sale solo (un `tintColor` nulo
+hereda el acento global) y en Android se hace a mano.

@@ -1547,7 +1547,20 @@ final class RayTabs {
     private static boolean hidden;
     private static boolean applying; // la selección la mueve el programa: sin evento
     private static String last;      // la última barra pedida (la Activity se recrea)
-    private static Integer accent;   // ui.set_accent: el color de la pestaña elegida (null = el del tema)
+    private static Integer accent;   // ui.set_accent: el color de la pestaña elegida (null = el de ray.toml)
+    // `[app] accent` / `accent_dark` de ray.toml: el color con el que nace la barra (null = el del tema).
+    private static final Integer ACCENT_LIGHT = /*RAY_ACCENT_LIGHT*/null;
+    private static final Integer ACCENT_DARK = /*RAY_ACCENT_DARK*/null;
+
+    // El color que toca: el pedido en ejecución, o el de ray.toml para el modo claro u oscuro.
+    private static Integer accentNow(android.content.Context c) {
+        if (accent != null) {
+            return accent;
+        }
+        boolean night = (c.getResources().getConfiguration().uiMode
+            & android.content.res.Configuration.UI_MODE_NIGHT_MASK) == android.content.res.Configuration.UI_MODE_NIGHT_YES;
+        return night && ACCENT_DARK != null ? ACCENT_DARK : ACCENT_LIGHT;
+    }
 
     // Una petición `tab_bar` / `tab_bar_hidden` / `accent` de RayBridge.onRequest, en el main thread.
     static void apply(long id, String op, String arg) {
@@ -1628,7 +1641,8 @@ final class RayTabs {
                     }
                 }
             });
-            if (accent != null) {
+            Integer color = accentNow(a);
+            if (color != null) {
                 // La pestaña elegida con el color de la app (icono, texto y, atenuado, su
                 // indicador); las demás conservan el color del tema.
                 android.content.res.ColorStateList base = bar.getItemIconTintList();
@@ -1638,11 +1652,11 @@ final class RayTabs {
                 // Una pestaña deshabilitada, atenuada (38 %, como en Material), elegida o no.
                 android.content.res.ColorStateList tint = new android.content.res.ColorStateList(
                     new int[][] {{-android.R.attr.state_enabled}, {android.R.attr.state_checked}, {}},
-                    new int[] {(idle & 0x00ffffff) | 0x61000000, accent, idle});
+                    new int[] {(idle & 0x00ffffff) | 0x61000000, color, idle});
                 bar.setItemIconTintList(tint);
                 bar.setItemTextColor(tint);
                 bar.setItemActiveIndicatorColor(
-                    android.content.res.ColorStateList.valueOf((accent & 0x00ffffff) | 0x33000000));
+                    android.content.res.ColorStateList.valueOf((color & 0x00ffffff) | 0x33000000));
             }
         }
         int count = records.length - 1;
@@ -3537,7 +3551,7 @@ mod devtools_tests {
         let base = std::env::temp_dir().join(format!("ray_android_devtools_{}", std::process::id()));
         for (devtools, want) in [(true, true), (false, false)] {
             let _ = std::fs::remove_dir_all(&base);
-            super::write_project(&base, "App", "org.example.app", "1.0.0", 1, "arm64-v8a", false, devtools, false, None, false, false, false, false).unwrap();
+            super::write_project(&base, "App", "org.example.app", "1.0.0", 1, "arm64-v8a", false, devtools, false, None, false, false, false, false, None).unwrap();
             let src = std::fs::read_to_string(base.join("app/src/main/java/org/raylang/shell/MainActivity.java")).unwrap();
             assert_eq!(src.contains("setWebContentsDebuggingEnabled(true)"), want, "devtools={devtools}");
             assert!(!src.contains("/*RAY_DEVTOOLS*/"), "el marcador no queda en el proyecto");
@@ -3564,6 +3578,8 @@ pub fn write_project(
     record_audio: bool,
     // ray-elements #519: `[android] material` → Material Components y `RayTabs` (ui.tab_bar).
     material: bool,
+    // pepa #525: `[app] accent` y `accent_dark` → el color con el que nace la pestaña elegida.
+    accent: Option<(&str, Option<&str>)>,
 ) -> Result<(), String> {
     let write = |rel: &str, content: &str| -> Result<(), String> {
         let p = dir.join(rel);
@@ -3581,7 +3597,11 @@ pub fn write_project(
     let _ = std::fs::remove_file(dir.join("app/src/main/res/raw/ray_keep.xml"));
     if material {
         write("app/src/main/res/raw/ray_keep.xml", RESOURCES_KEEP_XML)?;
-        write("app/src/main/java/org/raylang/shell/RayTabs.java", RAY_TABS_JAVA)?;
+        let color = |hex: Option<&str>| hex.map_or("null".to_string(), |h| format!("Integer.valueOf(0xff{})", &h[1..]));
+        let tabs = RAY_TABS_JAVA
+            .replace("/*RAY_ACCENT_LIGHT*/null", &color(accent.map(|a| a.0)))
+            .replace("/*RAY_ACCENT_DARK*/null", &color(accent.and_then(|a| a.1)));
+        write("app/src/main/java/org/raylang/shell/RayTabs.java", &tabs)?;
         write("app/proguard-rules.pro", PROGUARD_RULES)?;
     }
     // Con Material el shell declara la capacidad 2 (barra de pestañas) y atiende sus peticiones.
@@ -3810,7 +3830,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&base);
         let read = |rel: &str| std::fs::read_to_string(base.join(rel)).unwrap();
         let java = "app/src/main/java/org/raylang/shell";
-        write_project(&base, "App", "org.example.app", "1.0.0", 1, "'arm64-v8a'", false, false, false, None, false, false, false, true).unwrap();
+        write_project(&base, "App", "org.example.app", "1.0.0", 1, "'arm64-v8a'", false, false, false, None, false, false, false, true, None).unwrap();
         let gradle = read("app/build.gradle");
         assert!(gradle.contains("implementation 'com.google.android.material:material:1.12.0'") && gradle.contains("minifyEnabled true") && gradle.contains("'proguard-rules.pro'"), "{gradle}");
         assert!(read("app/proguard-rules.pro").contains("-keep class org.raylang.shell.** { *; }"));
@@ -3834,8 +3854,14 @@ mod tests {
         assert!(tabs.contains("bar.setItemIconTintList(tint);") && tabs.contains("if (!java.util.Objects.equals(next, accent)) {"));
         let main = read(&format!("{java}/MainActivity.java"));
         assert!(main.find("rayCurrent = this;").unwrap() < main.rfind("RayTabs.restore();").unwrap(), "la barra renace con la Activity ya publicada");
+        // pepa #525: sin `[app] accent` la barra nace con el color del tema; con él, con el suyo
+        // (y el del modo oscuro, si lo hay).
+        assert!(tabs.contains("ACCENT_LIGHT = null;") && tabs.contains("ACCENT_DARK = null;") && tabs.contains("Integer color = accentNow(a);"));
+        write_project(&base, "App", "org.example.app", "1.0.0", 1, "'arm64-v8a'", false, false, false, None, false, false, false, true, Some(("#2e7d32", Some("#81c784")))).unwrap();
+        let tinted = read(&format!("{java}/RayTabs.java"));
+        assert!(tinted.contains("ACCENT_LIGHT = Integer.valueOf(0xff2e7d32);") && tinted.contains("ACCENT_DARK = Integer.valueOf(0xff81c784);"), "{tinted}");
         // Sin el opt-in, sobre el MISMO directorio.
-        write_project(&base, "App", "org.example.app", "1.0.0", 1, "'arm64-v8a'", false, false, false, None, false, false, false, false).unwrap();
+        write_project(&base, "App", "org.example.app", "1.0.0", 1, "'arm64-v8a'", false, false, false, None, false, false, false, false, None).unwrap();
         assert!(!base.join(format!("{java}/RayTabs.java")).exists() && !base.join("app/proguard-rules.pro").exists());
         assert!(!base.join("app/src/main/res/raw/ray_keep.xml").exists());
         let gradle = read("app/build.gradle");
@@ -3883,7 +3909,7 @@ mod tests {
         let base = std::env::temp_dir().join(format!("ray_android_audio_{}", std::process::id()));
         for (bg, want) in [(true, true), (false, false)] {
             let _ = std::fs::remove_dir_all(&base);
-            write_project(&base, "App", "org.example.app", "1.0.0", 1, "'arm64-v8a'", false, false, bg, None, false, false, false, false).unwrap();
+            write_project(&base, "App", "org.example.app", "1.0.0", 1, "'arm64-v8a'", false, false, bg, None, false, false, false, false, None).unwrap();
             let main = std::fs::read_to_string(base.join("app/src/main/java/org/raylang/shell/MainActivity.java")).unwrap();
             assert_eq!(main.contains("RAY_BACKGROUND_AUDIO = true;"), want, "bg={bg}");
             assert!(!main.contains("/*RAY_BACKGROUND_AUDIO*/"), "sin marcador");
@@ -3923,14 +3949,14 @@ mod tests {
         let base = std::env::temp_dir().join(format!("ray-android-devlink-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&base);
         std::fs::create_dir_all(&base).unwrap();
-        write_project(&base, "App", "org.example.app.dev", "1.0.0", 1, "'arm64-v8a'", false, true, false, Some("org.example.app.dev"), false, false, false, false).unwrap();
+        write_project(&base, "App", "org.example.app.dev", "1.0.0", 1, "'arm64-v8a'", false, true, false, Some("org.example.app.dev"), false, false, false, false, None).unwrap();
         let main = std::fs::read_to_string(base.join("app/src/main/java/org/raylang/shell/MainActivity.java")).unwrap();
         assert!(main.contains("rayDevLink(getIntent());"));
         assert!(main.contains("protected void onNewIntent(Intent intent)"));
         assert!(main.contains("\"org.example.app.dev\".equals(data.getScheme())"));
         let bridge = std::fs::read_to_string(base.join("app/src/main/java/org/raylang/shell/RayBridge.java")).unwrap();
         assert!(bridge.contains("public static native void devLink(String url);"));
-        write_project(&base, "App", "org.example.app", "1.0.0", 1, "'arm64-v8a'", false, false, false, None, false, false, false, false).unwrap();
+        write_project(&base, "App", "org.example.app", "1.0.0", 1, "'arm64-v8a'", false, false, false, None, false, false, false, false, None).unwrap();
         let main = std::fs::read_to_string(base.join("app/src/main/java/org/raylang/shell/MainActivity.java")).unwrap();
         assert!(!main.contains("rayDevLink"));
         assert!(main.contains("protected void onNewIntent(Intent intent)"), "M442: onNewIntent existe siempre");
@@ -3967,7 +3993,7 @@ mod tests {
         let base = std::env::temp_dir().join(format!("ray_android_alarm_{}", std::process::id()));
         for alarm in [true, false] {
             let _ = std::fs::remove_dir_all(&base);
-            write_project(&base, "App", "org.example.app", "1.0.0", 1, "'arm64-v8a'", false, false, false, None, false, alarm, false, false).unwrap();
+            write_project(&base, "App", "org.example.app", "1.0.0", 1, "'arm64-v8a'", false, false, false, None, false, alarm, false, false, None).unwrap();
             let java = std::fs::read_to_string(base.join("app/src/main/java/org/raylang/shell/RayAlarm.java")).unwrap();
             assert_eq!(java.contains("static final boolean ENABLED = true;"), alarm);
             for f in ["RayAlarmReceiver.java", "RayAlarmService.java", "RayAlarmActivity.java"] {
@@ -4025,7 +4051,7 @@ mod tests {
         let base = std::env::temp_dir().join(format!("ray_android_notify_{}", std::process::id()));
         for (exact, want) in [(true, "EXACT_ALARMS = true;"), (false, "EXACT_ALARMS = false;")] {
             let _ = std::fs::remove_dir_all(&base);
-            write_project(&base, "App", "org.example.app", "1.0.0", 1, "'arm64-v8a'", false, false, false, None, exact, false, false, false).unwrap();
+            write_project(&base, "App", "org.example.app", "1.0.0", 1, "'arm64-v8a'", false, false, false, None, exact, false, false, false, None).unwrap();
             let notify = std::fs::read_to_string(base.join("app/src/main/java/org/raylang/shell/RayNotify.java")).unwrap();
             assert!(notify.contains(want) && !notify.contains("/*RAY_EXACT_ALARMS*/"), "exact={exact}");
             assert!(base.join("app/src/main/java/org/raylang/shell/RayNotifyReceiver.java").is_file());

@@ -723,7 +723,7 @@ static NSString *rayLastNav;            // la última barra pedida (reconexión 
 static UIUserInterfaceStyle rayAppearance = UIUserInterfaceStyleUnspecified;
 // `ui.set_accent`: el tinte de la ventana, que heredan la pestaña elegida, los botones de la
 // barra de navegación (hasta iOS 18; iOS 26 los dibuja monocromos) y los de las alertas
-// (nil = el del sistema).
+// (nil = el del `AccentColor` del catálogo, `[app] accent`, o el del sistema).
 static UIColor *rayAccent;
 
 @implementation RayNav
@@ -1797,6 +1797,8 @@ pub struct ShellOptions {
     pub background_audio: bool,
     /// M447 (pepa #334): el catálogo trae el color `LaunchBackground` (`[ios] background`).
     pub launch_color: bool,
+    /// pepa #525: el catálogo trae el color `AccentColor` (`[app] accent`).
+    pub accent_color: bool,
     /// M447 (pepa #336): `[ios] audio_session` — `"playback"` o `"playback_mix"` (MixWithOthers);
     /// M463: `"play_and_record"`, la que permite grabar.
     pub audio_session: Option<String>,
@@ -1834,6 +1836,11 @@ fn xcconfig(name: &str, bundle_id: &str, version: &str, signing: &Signing, opts:
     // M324 (ray808 #15): el icono del catálogo lo compila Xcode solo si el ajuste lo nombra.
     if opts.icon {
         sign.push_str("ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon\n");
+    }
+    // pepa #525: el color de acento global: el tinte con el que nacen las ventanas de la app (y
+    // el de la alerta de AlarmKit, que suena sin el programa).
+    if opts.accent_color {
+        sign.push_str("ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor\n");
     }
     // M324 (ray808 #18): std/audio en iOS es AudioQueue (AudioToolbox); la sesión de fondo, AVFoundation.
     // M403 (rayplay #170): std/media es MPNowPlayingInfoCenter/MPRemoteCommandCenter (MediaPlayer), siempre.
@@ -2034,7 +2041,7 @@ pub fn write_project(
     opts: ShellOptions,
     plist_extra: &[(String, crate::manifest::PlistValue)],
 ) -> Result<(), String> {
-    let ShellOptions { devtools, icon, background_audio, launch_color, ref audio_session, ref sounds, alarm, ref url_scheme, .. } = opts;
+    let ShellOptions { devtools, icon, background_audio, launch_color, accent_color, ref audio_session, ref sounds, alarm, ref url_scheme, .. } = opts;
     let write = |rel: &str, content: &str| -> Result<(), String> {
         let p = dir.join(rel);
         if let Some(parent) = p.parent() {
@@ -2165,7 +2172,7 @@ pub fn write_project(
         write(&format!("Shell/{lang}.lproj/InfoPlist.strings"), &info_plist_strings(keys))?;
         extra_resources.push((format!("{lang}.lproj"), "folder"));
     }
-    write(&format!("{name}.xcodeproj/project.pbxproj"), &pbxproj(name, icon || launch_color, &sound_names, alarm, &extra_resources))?;
+    write(&format!("{name}.xcodeproj/project.pbxproj"), &pbxproj(name, icon || launch_color || accent_color, &sound_names, alarm, &extra_resources))?;
     write("README.md", &readme(name))?;
     Ok(())
 }
@@ -2308,6 +2315,9 @@ mod tests {
         let opts = ShellOptions { icon: true, ..Default::default() };
         assert!(xcconfig("Demo", "org.raylang.demo", "1.0.0", &Signing::default(), &opts).contains("ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon\n"));
         assert!(!xcconfig("Demo", "org.raylang.demo", "1.0.0", &Signing::default(), &ShellOptions::default()).contains("ASSETCATALOG"));
+        // pepa #525: `[app] accent` nombra el color de acento global del catálogo.
+        let accent = ShellOptions { accent_color: true, ..Default::default() };
+        assert!(xcconfig("Demo", "org.raylang.demo", "1.0.0", &Signing::default(), &accent).contains("ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor\n"));
     }
 
     /// M463: `audio_session = "play_and_record"` pone la categoría que permite grabar.

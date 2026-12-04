@@ -2685,7 +2685,7 @@ fn cmd_bundle(args: &[String]) {
         }
         let abis = abis.join(", ");
         if let Err(e) =
-            crate::bundle_android::write_project(&proj, &name, &app_id, &version, build_number.or(manifest.as_ref().and_then(|m| m.app_build)).unwrap_or(1), &abis, mipmaps.is_some(), devtools, manifest.as_ref().is_some_and(|m| m.android_background_audio), if dev { Some(app_id.as_str()) } else { None }, manifest.as_ref().is_some_and(|m| m.android_exact_alarms), dev || uses_module(&path, "std/alarm"), dev || manifest.as_ref().is_some_and(|m| m.android_record_audio), manifest.as_ref().is_some_and(|m| m.android_material))
+            crate::bundle_android::write_project(&proj, &name, &app_id, &version, build_number.or(manifest.as_ref().and_then(|m| m.app_build)).unwrap_or(1), &abis, mipmaps.is_some(), devtools, manifest.as_ref().is_some_and(|m| m.android_background_audio), if dev { Some(app_id.as_str()) } else { None }, manifest.as_ref().is_some_and(|m| m.android_exact_alarms), dev || uses_module(&path, "std/alarm"), dev || manifest.as_ref().is_some_and(|m| m.android_record_audio), manifest.as_ref().is_some_and(|m| m.android_material), manifest.as_ref().and_then(|m| m.app_accent.as_deref().map(|l| (l, m.app_accent_dark.as_deref()))))
         {
             eprintln!("bundle: could not write the Gradle project: {e}");
             process::exit(74);
@@ -2921,7 +2921,12 @@ fn cmd_bundle(args: &[String]) {
         let launch_color = manifest
             .as_ref()
             .and_then(|m| m.ios_background.as_deref().map(|l| (l.to_string(), m.ios_background_dark.clone())))
-            .is_some_and(|(l, d)| write_ios_launch_color(&proj, &l, d.as_deref()));
+            .is_some_and(|(l, d)| write_ios_catalog_color(&proj, "LaunchBackground", &l, d.as_deref()));
+        // pepa #525: `[app] accent` → el `AccentColor` del catálogo, el tinte con el que nace la app.
+        let accent_color = manifest
+            .as_ref()
+            .and_then(|m| m.app_accent.as_deref().map(|l| (l.to_string(), m.app_accent_dark.clone())))
+            .is_some_and(|(l, d)| write_ios_catalog_color(&proj, "AccentColor", &l, d.as_deref()));
         let audio_session = manifest.as_ref().and_then(|m| m.ios_audio_session.clone());
         // M463: grabar exige la clave de uso del micrófono (una del usuario en `[app.plist]` manda).
         if audio_session.as_deref() == Some("play_and_record") && !ios_plist.iter().any(|(k, _)| k == "NSMicrophoneUsageDescription") {
@@ -2942,6 +2947,7 @@ fn cmd_bundle(args: &[String]) {
             icon: icon_ok,
             background_audio,
             launch_color,
+            accent_color,
             audio_session,
             sounds,
             alarm,
@@ -3555,8 +3561,9 @@ fn preserved_lib_missing_symbol(lib: &Path) -> Option<&'static str> {
 
 /// M447 (pepa #334): el color `LaunchBackground` del catálogo (`[ios] background`, con la variante
 /// oscura de `background_dark` si la hay): la pantalla de arranque y la vista bajo la página.
+/// pepa #525: también el `AccentColor` de `[app] accent` / `accent_dark`.
 /// `true` si quedó escrito (el proyecto cablea el catálogo).
-fn write_ios_launch_color(proj: &Path, light: &str, dark: Option<&str>) -> bool {
+fn write_ios_catalog_color(proj: &Path, name: &str, light: &str, dark: Option<&str>) -> bool {
     let comps = |hex: &str| {
         let h = &hex[1..];
         format!(
@@ -3573,12 +3580,12 @@ fn write_ios_launch_color(proj: &Path, light: &str, dark: Option<&str>) -> bool 
             comps(d)
         ));
     }
-    let set = proj.join("Shell/Assets.xcassets/LaunchBackground.colorset");
+    let set = proj.join(format!("Shell/Assets.xcassets/{name}.colorset"));
     let ok = fs::create_dir_all(&set).is_ok()
         && fs::write(set.join("Contents.json"), format!("{{\n  \"colors\": [\n{colors}\n  ],\n  \"info\": {{ \"author\": \"xcode\", \"version\": 1 }}\n}}\n")).is_ok()
         && fs::write(proj.join("Shell/Assets.xcassets/Contents.json"), "{\n  \"info\": { \"author\": \"xcode\", \"version\": 1 }\n}\n").is_ok();
     if !ok {
-        eprintln!("bundle: warning: could not write the launch color; continuing without it");
+        eprintln!("bundle: warning: could not write the {name} color; continuing without it");
     }
     ok
 }

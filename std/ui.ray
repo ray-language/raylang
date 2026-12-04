@@ -838,6 +838,9 @@ pub fn hide_tab_bar(h: int, hidden: bool) -> Result<int, string> {
 /// theme. Needs a shell of raylang 1.27.122 or newer (`Err` on an older one). On the desktop
 /// there is nothing to tint: `Ok`, no effect. A malformed color is an `Err` everywhere.
 ///
+/// A color that never changes needs no call: `[app] accent = "#rrggbb"` in `ray.toml` (and
+/// `accent_dark` for dark mode) is the color the app starts with, and the one `""` goes back to.
+///
 /// ```raylang
 /// let _ = ui.set_accent(w, "#2e7d32");
 /// ```

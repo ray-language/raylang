@@ -107,6 +107,11 @@ pub struct Manifest {
     /// `name` sigue dando el binario, la carpeta del bundle, los artefactos y el id por defecto.
     pub app_display_name: Option<String>,
     pub app_icon: Option<String>,
+    /// pepa #525: `[app] accent = "#rrggbb"` (y `accent_dark`) — el color de marca con el que
+    /// nacen las piezas nativas del teléfono (iOS: el `AccentColor` del catálogo; Android: la
+    /// pestaña elegida). `ui.set_accent` lo cambia en ejecución.
+    pub app_accent: Option<String>,
+    pub app_accent_dark: Option<String>,
     /// ray-daw #452: `[app.macos] icon` — un `.icns` o un `.iconset` hechos a mano para el `.app`
     /// (cada tamaño por separado: la versión simplificada de 16 y 32 px); gana a `icon` en macOS.
     pub app_icon_macos: Option<String>,
@@ -300,6 +305,8 @@ pub(crate) fn parse(src: &str, root: PathBuf) -> Result<Manifest, String> {
     let mut android_material = false;
     let mut ios_background = None;
     let mut ios_background_dark = None;
+    let mut app_accent = None;
+    let mut app_accent_dark = None;
     let mut ios_audio_session = None;
     let mut ios_sounds = Vec::new();
     let mut app_build = None;
@@ -439,6 +446,14 @@ pub(crate) fn parse(src: &str, root: PathBuf) -> Result<Manifest, String> {
                 "name" => app_name = Some(as_string()?),
                 "display_name" => app_display_name = Some(as_string()?),
                 "icon" => app_icon = Some(as_string()?),
+                // pepa #525: el color de marca de las piezas nativas (y su variante oscura).
+                "accent" | "accent_dark" => {
+                    let c = as_string()?;
+                    if !(c.len() == 7 && c.starts_with('#') && c[1..].chars().all(|ch| ch.is_ascii_hexdigit())) {
+                        return Err(err(num, "the color must be #rrggbb"));
+                    }
+                    if key == "accent" { app_accent = Some(c) } else { app_accent_dark = Some(c) }
+                }
                 "id" => app_id = Some(as_string()?),
                 // M458 (pepa #412): el número de compilación de las tiendas.
                 "build" => {
@@ -571,6 +586,9 @@ pub(crate) fn parse(src: &str, root: PathBuf) -> Result<Manifest, String> {
     if ios_background_dark.is_some() && ios_background.is_none() {
         return Err("ray.toml: [ios] background_dark needs [ios] background (the light color)".to_string());
     }
+    if app_accent_dark.is_some() && app_accent.is_none() {
+        return Err("ray.toml: [app] accent_dark needs [app] accent (the light color)".to_string());
+    }
     Ok(Manifest {
         name: name.ok_or("ray.toml: missing 'name' in [package]")?,
         version: version.ok_or("ray.toml: missing 'version' in [package]")?,
@@ -595,6 +613,8 @@ pub(crate) fn parse(src: &str, root: PathBuf) -> Result<Manifest, String> {
         ios_background_audio,
         ios_background,
         ios_background_dark,
+        app_accent,
+        app_accent_dark,
         ios_audio_session,
         ios_sounds,
         app_build,
@@ -892,6 +912,12 @@ mod tests {
         // ray-elements #519: `[android] material` es opt-in.
         assert!(!m.android_material && !bare.android_material);
         assert!(parse_src("[package]\nname = \"demo\"\nversion = \"0.1.0\"\n\n[android]\nmaterial = true\n").unwrap().android_material);
+        // pepa #525: `[app] accent` y su variante oscura; mal formado o la oscura sola, error.
+        let m = parse_src("[package]\nname = \"demo\"\nversion = \"0.1.0\"\n\n[app]\naccent = \"#2e7d32\"\naccent_dark = \"#81c784\"\n").unwrap();
+        assert_eq!((m.app_accent.as_deref(), m.app_accent_dark.as_deref()), (Some("#2e7d32"), Some("#81c784")));
+        assert!(bare.app_accent.is_none());
+        assert!(parse_src("[package]\nname = \"demo\"\nversion = \"0.1.0\"\n\n[app]\naccent = \"green\"\n").unwrap_err().contains("#rrggbb"));
+        assert!(parse_src("[package]\nname = \"demo\"\nversion = \"0.1.0\"\n\n[app]\naccent_dark = \"#81c784\"\n").unwrap_err().contains("accent_dark needs"));
         let bad = parse_src("[package]\nname = \"demo\"\nversion = \"0.1.0\"\n\n[ios]\nbackground_audio = \"yes\"\n");
         assert!(bad.unwrap_err().contains("must be true or false"));
     }

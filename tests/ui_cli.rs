@@ -2201,6 +2201,42 @@ fn main() {
     }
 }
 
+/// ray-surf #529: `WindowOptions.bridge = "off"` — los mensajes de la página de esa ventana no
+/// llegan al programa (headless los inyecta con RAY_UI_MSG, uno por ventana); un valor
+/// desconocido es `Err`. En VM e intérprete.
+#[test]
+fn a_window_with_the_bridge_off_delivers_no_page_messages() {
+    let base = tmp("bridge_off");
+    std::fs::write(
+        base.join("prog.ray"),
+        r##"import std/ui;
+fn main() {
+    var o = ui.options(300, 200);
+    o.bridge = "off";
+    let quiet = ui.open_with("foreign", "about:blank", o).unwrap();
+    let own = ui.open("own", "about:blank", 300, 200).unwrap();
+    var go = true;
+    while (go) {
+        match (ui.next_event_timeout(200)) {
+            Result.Ok(Option.Some(e)) => print("${e.kind} ${e.window == own} ${e.window == quiet} ${e.tag}"),
+            _ => { go = false; }
+        }
+    }
+    var bad = ui.options(300, 200);
+    bad.bridge = "nope";
+    match (ui.open_with("x", "about:blank", bad)) { Result.Ok(_) => print("opened"), Result.Err(e) => print(e) }
+}
+"##,
+    )
+    .unwrap();
+    for engine in [&["run", "prog.ray"][..], &["run", "--interp", "prog.ray"][..]] {
+        let out = Command::new(env!("CARGO_BIN_EXE_ray")).args(engine).current_dir(&base).env("RAY_UI_BACKEND", "headless").env("RAY_UI_TRACE", "1").env("RAY_UI_MSG", "hello").output().unwrap();
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(String::from_utf8_lossy(&out.stdout), "message true false hello\nui: unsupported bridge 'nope' (\"\", off)\n", "{engine:?}\n{err}");
+        assert!(err.contains("[ui] bridge ") && err.contains(" off"), "{engine:?}\n{err}");
+    }
+}
+
 /// ray-surf #531: `ui.set_visible` — oculta y muestra una ventana abierta, deja su traza y
 /// rechaza una cerrada; el portapapeles de headless sigue haciendo la ida y vuelta (ray-remote
 /// #522 solo cambia el camino del teléfono). En VM e intérprete.

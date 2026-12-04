@@ -7361,6 +7361,117 @@ mod mac {
         (!super::windows().lock().unwrap().contains_key(&id) && !super::window_gone(id)).then_some(id)
     }
 
+    /// El WKWebView de una ventana o de una vista (ray-surf #550): su configuración (puente IPC,
+    /// shim, script de usuario, esquema `ray://`, inspector en desarrollo) y el webview. Antes
+    /// vivía dentro de `open_window`; una vista con página necesita el mismo. `delegate` recibe
+    /// los mensajes del puente. Hilo principal.
+    unsafe fn new_webview(delegate: Id, rect: CGRect, bridge: &str, user_script: &str, titlebar_height: f64) -> Result<Id, String> {
+        // SAFETY: (del llamador) hilo principal; mensajes estándar de WebKit sobre objetos recién creados.
+        unsafe {
+            let alloc: MsgId = std::mem::transmute(msg_send());
+            let set_id: MsgVoidId = std::mem::transmute(msg_send());
+            let set_bool: MsgVoidBool = std::mem::transmute(msg_send());
+            let plain: MsgVoid = std::mem::transmute(msg_send());
+            {
+                // M152 — puente IPC JS→raylang: WKWebViewConfiguration con nuestro user
+                // content controller. El handler "ray" recibe los postMessage (el delegate
+                // implementa userContentController:didReceiveScriptMessage:) y el user
+                // script inyecta window.ray.send en el MAIN frame al arrancar el documento.
+                // OJO ciclo de vida: el controller retiene FUERTE al delegate — se
+                // desregistra en close_window_async antes de los release.
+                let init_plain: MsgId = std::mem::transmute(msg_send());
+                let cfg = init_plain(
+                    alloc(cls(b"WKWebViewConfiguration\0"), sel(b"alloc\0")),
+                    sel(b"init\0"),
+                );
+                // M231: el inspector web (menú contextual "Inspect Element" y el menú Develop de
+                // Safari) solo si el host lo pidió (`ray dev`, `--devtools`): `developerExtrasEnabled` es una
+                // preferencia por KVC (así lo hacen Electron/tauri) y `inspectable` (13.3+) además
+                // permite inspeccionar desde Safari; en producción ninguna de las dos.
+                let devtools = super::devtools_enabled();
+                if devtools {
+                    let get_prefs: MsgId = std::mem::transmute(msg_send());
+                    let prefs = get_prefs(cfg, sel(b"preferences\0"));
+                    let number: MsgIdBool = std::mem::transmute(msg_send());
+                    let yes = number(cls(b"NSNumber\0"), sel(b"numberWithBool:\0"), 1);
+                    let set_kv: MsgVoidIdId = std::mem::transmute(msg_send());
+                    set_kv(prefs, sel(b"setValue:forKey:\0"), yes, nsstring("developerExtrasEnabled"));
+                }
+                let get_ucc: MsgId = std::mem::transmute(msg_send());
+                let ucc = get_ucc(cfg, sel(b"userContentController\0"));
+                let add_handler: MsgVoidIdId = std::mem::transmute(msg_send());
+                add_handler(
+                    ucc,
+                    sel(b"addScriptMessageHandler:name:\0"),
+                    delegate,
+                    nsstring("ray"),
+                );
+                let init_script: MsgInitUserScript = std::mem::transmute(msg_send());
+                // injectionTime 0 = WKUserScriptInjectionTimeAtDocumentStart; 1 = solo main frame.
+                // M328: el shim lleva la altura de la barra que la página tiene encima (0 salvo
+                // `full_content`), para que reserve ese margen con `window.ray.titlebar_height`.
+                let shim_src = if titlebar_height > 0.0 {
+                    format!("{}window.ray.titlebar_height={};", super::RAY_JS_SHIM, titlebar_height.round() as i64)
+                } else {
+                    super::RAY_JS_SHIM.to_string()
+                };
+                let script = init_script(
+                    alloc(cls(b"WKUserScript\0"), sel(b"alloc\0")),
+                    sel(b"initWithSource:injectionTime:forMainFrameOnly:\0"),
+                    nsstring(&shim_src),
+                    0,
+                    1,
+                );
+                // ray-surf #529: con el puente apagado la página no recibe `window.ray`.
+                if bridge != "off" {
+                    set_id(ucc, sel(b"addUserScript:\0"), script);
+                }
+                plain(script, sel(b"release\0")); // el controller lo retiene
+                // ray-surf #528: el script del programa, tras el shim (ya tiene `window.ray`) y
+                // antes que los de la página; en cada documento del marco principal.
+                if !user_script.is_empty() {
+                    let user = init_script(
+                        alloc(cls(b"WKUserScript\0"), sel(b"alloc\0")),
+                        sel(b"initWithSource:injectionTime:forMainFrameOnly:\0"),
+                        nsstring(&super::user_script_source(&user_script)),
+                        0,
+                        1,
+                    );
+                    set_id(ucc, sel(b"addUserScript:\0"), user);
+                    plain(user, sel(b"release\0"));
+                }
+                // M226: el esquema `ray://` — el handler es un singleton (sin estado por
+                // ventana: los montajes son del proceso) y se registra SIEMPRE, porque la
+                // configuration no admite cambios tras crear el webview y un programa puede
+                // montar después de abrir.
+                let add_scheme: MsgVoidIdId = std::mem::transmute(msg_send());
+                add_scheme(cfg, sel(b"setURLSchemeHandler:forURLScheme:\0"), scheme_handler(), nsstring(super::scheme::SCHEME));
+
+                let init_frame_cfg: MsgInitFrameCfg = std::mem::transmute(msg_send());
+                let webview = init_frame_cfg(
+                    alloc(webview_class(), sel(b"alloc\0")),
+                    sel(b"initWithFrame:configuration:\0"),
+                    rect,
+                    cfg,
+                );
+                plain(cfg, sel(b"release\0")); // el webview posee su copia
+                if webview.is_null() {
+                    return Err("ui: could not create the webview".to_string());
+                }
+                // Un webview recién creado no acepta sueltas: su dirección puede ser la de uno
+                // de una ventana ya cerrada que sí las aceptaba.
+                accept_drops(webview as usize, false);
+                if devtools {
+                    let responds: MsgBoolSel = std::mem::transmute(msg_send());
+                    if responds(webview, sel(b"respondsToSelector:\0"), sel(b"setInspectable:\0")) != 0 {
+                        set_bool(webview, sel(b"setInspectable:\0"), 1);
+                    }
+                }
+                Ok(webview)
+            }
+        }
+    }
+
     pub(super) fn open_window(id: i64, title: &str, url: &str, opts: super::WindowOptions) -> Result<Win, String> {
         let title = title.to_string();
         let url = url.to_string();
@@ -7489,100 +7600,7 @@ mod mac {
                     init(delegate, sel(b"init\0"))
                 };
 
-                // M152 — puente IPC JS→raylang: WKWebViewConfiguration con nuestro user
-                // content controller. El handler "ray" recibe los postMessage (el delegate
-                // implementa userContentController:didReceiveScriptMessage:) y el user
-                // script inyecta window.ray.send en el MAIN frame al arrancar el documento.
-                // OJO ciclo de vida: el controller retiene FUERTE al delegate — se
-                // desregistra en close_window_async antes de los release.
-                let init_plain: MsgId = std::mem::transmute(msg_send());
-                let cfg = init_plain(
-                    alloc(cls(b"WKWebViewConfiguration\0"), sel(b"alloc\0")),
-                    sel(b"init\0"),
-                );
-                // M231: el inspector web (menú contextual "Inspect Element" y el menú Develop de
-                // Safari) solo si el host lo pidió (`ray dev`, `--devtools`): `developerExtrasEnabled` es una
-                // preferencia por KVC (así lo hacen Electron/tauri) y `inspectable` (13.3+) además
-                // permite inspeccionar desde Safari; en producción ninguna de las dos.
-                let devtools = super::devtools_enabled();
-                if devtools {
-                    let get_prefs: MsgId = std::mem::transmute(msg_send());
-                    let prefs = get_prefs(cfg, sel(b"preferences\0"));
-                    let number: MsgIdBool = std::mem::transmute(msg_send());
-                    let yes = number(cls(b"NSNumber\0"), sel(b"numberWithBool:\0"), 1);
-                    let set_kv: MsgVoidIdId = std::mem::transmute(msg_send());
-                    set_kv(prefs, sel(b"setValue:forKey:\0"), yes, nsstring("developerExtrasEnabled"));
-                }
-                let get_ucc: MsgId = std::mem::transmute(msg_send());
-                let ucc = get_ucc(cfg, sel(b"userContentController\0"));
-                let add_handler: MsgVoidIdId = std::mem::transmute(msg_send());
-                add_handler(
-                    ucc,
-                    sel(b"addScriptMessageHandler:name:\0"),
-                    delegate,
-                    nsstring("ray"),
-                );
-                let init_script: MsgInitUserScript = std::mem::transmute(msg_send());
-                // injectionTime 0 = WKUserScriptInjectionTimeAtDocumentStart; 1 = solo main frame.
-                // M328: el shim lleva la altura de la barra que la página tiene encima (0 salvo
-                // `full_content`), para que reserve ese margen con `window.ray.titlebar_height`.
-                let shim_src = if titlebar_height > 0.0 {
-                    format!("{}window.ray.titlebar_height={};", super::RAY_JS_SHIM, titlebar_height.round() as i64)
-                } else {
-                    super::RAY_JS_SHIM.to_string()
-                };
-                let script = init_script(
-                    alloc(cls(b"WKUserScript\0"), sel(b"alloc\0")),
-                    sel(b"initWithSource:injectionTime:forMainFrameOnly:\0"),
-                    nsstring(&shim_src),
-                    0,
-                    1,
-                );
-                // ray-surf #529: con el puente apagado la página no recibe `window.ray`.
-                if opts.bridge != "off" {
-                    set_id(ucc, sel(b"addUserScript:\0"), script);
-                }
-                plain(script, sel(b"release\0")); // el controller lo retiene
-                // ray-surf #528: el script del programa, tras el shim (ya tiene `window.ray`) y
-                // antes que los de la página; en cada documento del marco principal.
-                if !opts.user_script.is_empty() {
-                    let user = init_script(
-                        alloc(cls(b"WKUserScript\0"), sel(b"alloc\0")),
-                        sel(b"initWithSource:injectionTime:forMainFrameOnly:\0"),
-                        nsstring(&super::user_script_source(&opts.user_script)),
-                        0,
-                        1,
-                    );
-                    set_id(ucc, sel(b"addUserScript:\0"), user);
-                    plain(user, sel(b"release\0"));
-                }
-                // M226: el esquema `ray://` — el handler es un singleton (sin estado por
-                // ventana: los montajes son del proceso) y se registra SIEMPRE, porque la
-                // configuration no admite cambios tras crear el webview y un programa puede
-                // montar después de abrir.
-                let add_scheme: MsgVoidIdId = std::mem::transmute(msg_send());
-                add_scheme(cfg, sel(b"setURLSchemeHandler:forURLScheme:\0"), scheme_handler(), nsstring(super::scheme::SCHEME));
-
-                let init_frame_cfg: MsgInitFrameCfg = std::mem::transmute(msg_send());
-                let webview = init_frame_cfg(
-                    alloc(webview_class(), sel(b"alloc\0")),
-                    sel(b"initWithFrame:configuration:\0"),
-                    rect,
-                    cfg,
-                );
-                plain(cfg, sel(b"release\0")); // el webview posee su copia
-                if webview.is_null() {
-                    return Err("ui: could not create the webview".to_string());
-                }
-                // Un webview recién creado no acepta sueltas: su dirección puede ser la de uno
-                // de una ventana ya cerrada que sí las aceptaba.
-                accept_drops(webview as usize, false);
-                if devtools {
-                    let responds: MsgBoolSel = std::mem::transmute(msg_send());
-                    if responds(webview, sel(b"respondsToSelector:\0"), sel(b"setInspectable:\0")) != 0 {
-                        set_bool(webview, sel(b"setInspectable:\0"), 1);
-                    }
-                }
+                let webview = new_webview(delegate, rect, &opts.bridge, &opts.user_script, titlebar_height)?;
                 // M262: el webview NO es el contentView: va dentro de un NSView contenedor
                 // plano, con máscara NSViewWidthSizable (2) | NSViewHeightSizable (16). El
                 // Web Inspector acoplado se añade como HERMANO del webview en su superview y

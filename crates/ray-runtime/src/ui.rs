@@ -176,6 +176,37 @@ fn prime_frame(id: i64, frame: (i64, i64, i64, i64)) {
     last_frames().lock().unwrap().insert(id, frame);
 }
 
+/// ray-webos #542: las ventanas que están en pantalla completa.
+fn fullscreen_ids() -> &'static Mutex<std::collections::HashSet<i64>> {
+    static SET: OnceLock<Mutex<std::collections::HashSet<i64>>> = OnceLock::new();
+    SET.get_or_init(|| Mutex::new(std::collections::HashSet::new()))
+}
+
+/// ray-webos #542: la ventana entró o salió de pantalla completa → ("fullscreen", id,
+/// "true"/"false"), solo si cambió. Punto único: lo llaman los avisos del sistema (macOS, GTK:
+/// también el botón verde o el atajo del gestor de ventanas) y las órdenes donde la pantalla
+/// completa es nuestra (Windows, headless).
+fn note_fullscreen(id: i64, on: bool) {
+    {
+        let mut set = fullscreen_ids().lock().unwrap();
+        let changed = if on { set.insert(id) } else { set.remove(&id) };
+        if !changed {
+            return;
+        }
+    }
+    push_event("fullscreen", id, if on { "true" } else { "false" });
+}
+
+/// ray-webos #542: ¿está la ventana en pantalla completa? `Err` si no es una ventana abierta
+/// (una vista no lo es: se pregunta por su ventana).
+pub fn is_fullscreen(id: i64) -> Result<bool, String> {
+    match windows().lock().unwrap().get(&id).filter(|w| !w.closed) {
+        None => Err("ui: not an open window".to_string()),
+        Some(WinState { win: Win::View { .. }, .. }) => Err("ui: 'is_fullscreen' works on a window, not on a view".to_string()),
+        Some(_) => Ok(fullscreen_ids().lock().unwrap().contains(&id)),
+    }
+}
+
 /// M441: ("frame", id, "x,y,w,h") si el marco cambió respecto al último emitido.
 fn push_frame_event(id: i64, frame: (i64, i64, i64, i64)) {
     {
@@ -660,6 +691,7 @@ fn pageless() -> &'static Mutex<std::collections::HashSet<i64>> {
 /// y una ventana con el puente apagado debe seguir callada mientras tanto.
 fn forget_window(id: i64) {
     pageless().lock().unwrap().remove(&id);
+    fullscreen_ids().lock().unwrap().remove(&id);
     #[cfg(target_os = "linux")]
     gtk::forget_overlay(id);
     closed_ids().lock().unwrap().insert(id);
@@ -4013,6 +4045,9 @@ pub fn window_op(id: i64, op: &str, arg: &str) -> Result<(), String> {
             if let Some(f) = frame_after {
                 push_frame_event(id, f);
             }
+            if let Some(WindowCmd::Fullscreen(full)) = cmd {
+                note_fullscreen(id, full);
+            }
             Ok(())
         }
         #[cfg(any(target_os = "ios", target_os = "android", feature = "ui-shell"))]
@@ -6457,6 +6492,29 @@ mod mac {
                     super::push_event("focused", id, "");
                 }
             }
+            // ray-webos #542: `windowDidEnterFullScreen:`/`windowDidExitFullScreen:` →
+            // ("fullscreen", id, "true"/"false"). Llegan al acabar la animación, venga el cambio
+            // de `set_fullscreen`, del botón verde o de ⌃⌘F.
+            extern "C" fn window_did_enter_full_screen(_this: Id, _sel: Sel, notification: Id) {
+                // SAFETY: el run loop entrega una NSNotification válida; `object` es la ventana.
+                let win = unsafe {
+                    let object: MsgId = std::mem::transmute(msg_send());
+                    object(notification, sel(b"object\0"))
+                };
+                if let Some(id) = window_id_of(win) {
+                    super::note_fullscreen(id, true);
+                }
+            }
+            extern "C" fn window_did_exit_full_screen(_this: Id, _sel: Sel, notification: Id) {
+                // SAFETY: como arriba.
+                let win = unsafe {
+                    let object: MsgId = std::mem::transmute(msg_send());
+                    object(notification, sel(b"object\0"))
+                };
+                if let Some(id) = window_id_of(win) {
+                    super::note_fullscreen(id, false);
+                }
+            }
             // M257: el cierre pedido por el USUARIO (botón rojo, ⌘W → performClose:) pregunta
             // antes: con `intercept_close` se emite `close_requested` y se responde NO (la
             // ventana sigue). `close(h)` va por `[window close]`, que no pasa por aquí.
@@ -6966,6 +7024,19 @@ mod mac {
                     cls_new,
                     sel(b"windowDidBecomeKey:\0"),
                     window_did_become_key as extern "C" fn(Id, Sel, Id) as *const c_void,
+                    c"v@:@".as_ptr(),
+                );
+                // ray-webos #542: entrada y salida de pantalla completa → evento `fullscreen`.
+                class_addMethod(
+                    cls_new,
+                    sel(b"windowDidEnterFullScreen:\0"),
+                    window_did_enter_full_screen as extern "C" fn(Id, Sel, Id) as *const c_void,
+                    c"v@:@".as_ptr(),
+                );
+                class_addMethod(
+                    cls_new,
+                    sel(b"windowDidExitFullScreen:\0"),
+                    window_did_exit_full_screen as extern "C" fn(Id, Sel, Id) as *const c_void,
                     c"v@:@".as_ptr(),
                 );
                 // M441 (rayreq #316): la ventana se movió o cambió de tamaño → ("frame", id,
@@ -11425,6 +11496,9 @@ mod gtk {
                     drop_frame_ctx,
                     0,
                 );
+                // ray-webos #542: `window-state-event` → evento `fullscreen`.
+                let state_ctx = Box::into_raw(Box::new(DestroyCtx { id, alive: alive2.clone() }));
+                (api.signal_connect_ret)(window, c"window-state-event".as_ptr(), on_window_state_event, state_ctx as *mut c_void, drop_destroy_ctx, 0);
                 let ctx = Box::into_raw(Box::new(DestroyCtx { id, alive: alive2 }));
                 (api.signal_connect)(
                     window,
@@ -11762,6 +11836,34 @@ mod gtk {
     extern "C" fn drop_frame_ctx(data: *mut c_void, _closure: *mut c_void) {
         // SAFETY: reclamamos el Box exactamente una vez (GTK invoca el notify al destruir).
         drop(unsafe { Box::from_raw(data as *mut FrameCtx) });
+    }
+
+    /// `GdkEventWindowState` (GDK 3): el estado nuevo de la ventana de nivel superior.
+    #[repr(C)]
+    struct GdkEventWindowState {
+        kind: i32,
+        window: *mut c_void,
+        send_event: i8,
+        changed_mask: u32,
+        new_window_state: u32,
+    }
+    /// `GDK_WINDOW_STATE_FULLSCREEN`.
+    const GDK_WINDOW_STATE_FULLSCREEN: u32 = 1 << 4;
+
+    /// ray-webos #542: `window-state-event` → ("fullscreen", id, "true"/"false") cuando cambia
+    /// ese bit, lo pida `set_fullscreen` o el gestor de ventanas.
+    extern "C" fn on_window_state_event(_w: Widget, event: *mut c_void, data: *mut c_void) -> i32 {
+        // SAFETY: `data` es el DestroyCtx propio de esta señal; vive hasta su GClosureNotify.
+        let ctx = unsafe { &*(data as *const DestroyCtx) };
+        if event.is_null() || !ctx.alive.load(Ordering::SeqCst) {
+            return 0;
+        }
+        // SAFETY: la señal `window-state-event` entrega un GdkEventWindowState válido.
+        let ev = unsafe { &*(event as *const GdkEventWindowState) };
+        if ev.changed_mask & GDK_WINDOW_STATE_FULLSCREEN != 0 {
+            super::note_fullscreen(ctx.id, ev.new_window_state & GDK_WINDOW_STATE_FULLSCREEN != 0);
+        }
+        0 // propagar
     }
 
     /// M441 (rayreq #316): `configure-event` de la ventana → ("frame", id, "x,y,w,h"). GTK lo
@@ -15635,9 +15737,11 @@ mod win {
                             if let Some(m) = monitor_rect(false) {
                                 let _ = SetWindowPos(hwnd, Some(HWND_TOP), m.left, m.top, m.right - m.left, m.bottom - m.top, SWP_FRAMECHANGED | SWP_SHOWWINDOW);
                             }
+                            super::note_fullscreen(ctx.id, true); // ray-webos #542
                         } else if !on && let Some((style, rc)) = ctx.fullscreen_saved.take() {
                             SetWindowLongPtrW(hwnd, GWL_STYLE, style);
                             let _ = SetWindowPos(hwnd, None, rc.left, rc.top, rc.right - rc.left, rc.bottom - rc.top, SWP_FRAMECHANGED | SWP_NOZORDER | SWP_SHOWWINDOW);
+                            super::note_fullscreen(ctx.id, false);
                         }
                     }
                     C::AlwaysOnTop(on) => {

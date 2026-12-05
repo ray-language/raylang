@@ -173,7 +173,11 @@ pub trait CmdOps {
     /// terminal stream with its VT sequences, `err` is closed (the terminal merges both), keys
     /// go in with `write` (Ctrl-C is the byte `0x03`), and `resize` follows the window. Only
     /// with `stream`; `stdin`/`merge_output` are ignored. Linux, macOS and Windows (through ConPTY,
-    /// which needs Windows 10 version 1809 or later).
+    /// which needs Windows 10 version 1809 or later). On Linux and macOS the child starts with
+    /// every signal at its default action, as under a terminal emulator, even when this program
+    /// inherited some ignored (a job started with `&` from a non-interactive `sh` ignores SIGINT
+    /// and SIGQUIT, `nohup` ignores SIGHUP): Ctrl-C interrupts what runs in the pty. A child
+    /// WITHOUT a pty inherits the ignored signals of this program, as any Unix child does.
     fn pty(self, cols: int, rows: int) -> Cmd;
     /// Launches the command. Same promises as `process.run`.
     fn run(self) -> Result<Output, string>;

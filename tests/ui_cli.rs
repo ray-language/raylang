@@ -2637,3 +2637,46 @@ fn main() {
         }
     }
 }
+
+/// ray-webos #542: la pantalla completa se puede preguntar (`ui.is_fullscreen`) y avisa con un
+/// evento `fullscreen` solo cuando cambia. En VM e intérprete.
+#[test]
+fn fullscreen_can_be_asked_and_emits_an_event_when_it_changes() {
+    let base = tmp("fullscreen_state");
+    std::fs::write(
+        base.join("prog.ray"),
+        r##"import std/ui;
+fn ask(h: int) { match (ui.is_fullscreen(h)) { Result.Ok(b) => print("full ${b}"), Result.Err(e) => print(e) } }
+fn main() {
+    let w = ui.open("t", "about:blank", 300, 200).unwrap();
+    let v = ui.add_view(w, ui.view_options(0, 0, 10, 10)).unwrap();
+    ask(w);
+    let _ = ui.set_fullscreen(w, true);
+    let _ = ui.set_fullscreen(w, true);
+    ask(w);
+    let _ = ui.set_fullscreen(w, false);
+    ask(w);
+    ask(v);
+    let _ = close(w);
+    ask(w);
+    var going = true;
+    while (going) {
+        match (ui.next_event_timeout(200)) {
+            Result.Ok(Option.Some(e)) => { if (e.kind == "fullscreen") { print("event ${e.window == w} ${e.tag}"); } },
+            _ => { going = false; },
+        }
+    }
+}
+"##,
+    )
+    .unwrap();
+    for engine in [&["run", "prog.ray"][..], &["run", "--interp", "prog.ray"][..]] {
+        let out = Command::new(env!("CARGO_BIN_EXE_ray")).args(engine).current_dir(&base).env("RAY_UI_BACKEND", "headless").output().unwrap();
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(
+            String::from_utf8_lossy(&out.stdout),
+            "full false\nfull true\nfull false\nui: 'is_fullscreen' works on a window, not on a view\nui: not an open window\nevent true true\nevent true false\n",
+            "{engine:?}\n{err}"
+        );
+    }
+}

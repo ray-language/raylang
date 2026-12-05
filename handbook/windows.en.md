@@ -425,7 +425,10 @@ panel has no File, Edit, View above it, while the menus' shortcuts keep working 
 `o.menu_bar = "show"` gives the bar to such a window and `"hide"` takes it from any other; on
 macOS the bar is the app's and nothing changes. On an open window:
 `set_fullscreen`, `set_always_on_top`, `set_size`, `set_position`, `center`, `minimize`,
-`maximize` and `focus`, which brings it to the front. `frame(h)` tells where it is and how big,
+`maximize` and `focus`, which brings it to the front. `is_fullscreen(h)` tells whether it is
+in full screen, and every entry or exit arrives as a `fullscreen` event with `tag` `"true"` or
+`"false"`, whether `set_fullscreen` asked for it or the user did with the green button: that is
+the moment for the page to take back the room it reserves for the window's buttons. `frame(h)` tells where it is and how big,
 and `screens()` gives the usable area of each screen (the main one first): with both, an app
 remembers each window's frame and checks that it still fits before reopening it with `place_at`.
 If the page carries its own light/dark theme, `set_appearance(h, "light" | "dark" | "system")`
@@ -557,4 +560,4 @@ subsystem out of a binary that opens no windows.
 
 The notes leave the device: a [**server-rendered site**](ssr.en.md).
 
-<!-- sync: sha256:3316effd9ac7 -->
+<!-- sync: sha256:d171615a9604 -->

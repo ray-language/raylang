@@ -2708,13 +2708,23 @@ fn main() {
     show(ui.set_background(w, "green"));
     show(ui.set_background(w, "color-mix(in srgb, red, blue)"));
     show(ui.set_background(w, "rgb(1 2)"));
+    // Los mismos mensajes al abrir: el color rechazado y, después, lo que se acepta.
+    var bad = ui.options(300, 200);
+    bad.background = "nope";
+    show(ui.open_with("t", "about:blank", bad));
+    var bar = ui.options(300, 200);
+    bar.titlebar_color = "#12";
+    show(ui.open_with("t", "about:blank", bar));
+    var card = ui.view_options(0, 0, 10, 10);
+    card.background = "blue";
+    show(ui.add_view(w, card));
 }
 "##,
     )
     .unwrap();
     const LIST: &str = "(expected #rgb, #rrggbb, rgb(), hsl(), color(srgb | display-p3 …), oklch(), oklab(), lab() or lch())";
     let want = format!(
-        "ok\nok\nok\nok\nok\nok\ntrue\nui: unsupported background color 'green' {LIST}\nui: unsupported background color 'color-mix(in srgb, red, blue)' {LIST}\nui: unsupported background color 'rgb(1 2)' {LIST}\n"
+        "ok\nok\nok\nok\nok\nok\ntrue\nui: unsupported background color 'green' {LIST}\nui: unsupported background color 'color-mix(in srgb, red, blue)' {LIST}\nui: unsupported background color 'rgb(1 2)' {LIST}\nui: unsupported background color 'nope' {LIST}\nui: unsupported titlebar color '#12' {LIST}\nui: unsupported background color 'blue' {LIST}\n"
     );
     for engine in [&["run", "prog.ray"][..], &["run", "--interp", "prog.ray"][..]] {
         let out = Command::new(env!("CARGO_BIN_EXE_ray")).args(engine).current_dir(&base).env("RAY_UI_BACKEND", "headless").env("RAY_UI_TRACE", "1").output().unwrap();

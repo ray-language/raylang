@@ -803,7 +803,7 @@ fn parse_view_options(spec: &str) -> Result<ViewOptions, String> {
         return Err(format!("ui: unsupported anchor '{}' (a list of left, top, right, bottom)", o.anchor));
     }
     if !o.background.is_empty() && parse_rgb(&o.background).is_none() {
-        return Err(format!("ui: unsupported background color '{}' (expected {})", crate::color::ACCEPTED, o.background));
+        return Err(format!("ui: unsupported background color '{}' (expected {})", o.background, crate::color::ACCEPTED));
     }
     if !(0..=256).contains(&o.corner_radius) {
         return Err(format!("ui: unsupported corner radius {} (0 to 256)", o.corner_radius));
@@ -2863,10 +2863,10 @@ pub fn open_window_with(id: i64, title: &str, url: &str, opts: &WindowOptions) -
         return Err(format!("ui: unsupported minimum size {}x{} for a {width}x{height} window", opts.min_width, opts.min_height));
     }
     if !opts.titlebar_color.is_empty() && parse_rgb(&opts.titlebar_color).is_none() {
-        return Err(format!("ui: unsupported titlebar color '{}' (expected {})", crate::color::ACCEPTED, opts.titlebar_color));
+        return Err(format!("ui: unsupported titlebar color '{}' (expected {})", opts.titlebar_color, crate::color::ACCEPTED));
     }
     if !opts.background.is_empty() && parse_rgb(&opts.background).is_none() {
-        return Err(format!("ui: unsupported background color '{}' (expected {})", crate::color::ACCEPTED, opts.background));
+        return Err(format!("ui: unsupported background color '{}' (expected {})", opts.background, crate::color::ACCEPTED));
     }
     // M260: tipo de ventana y ventana dueña.
     // M328: `full_content` = el contenido bajo la barra de título (macOS; en Linux/Windows, como

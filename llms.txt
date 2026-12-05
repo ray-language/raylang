@@ -651,8 +651,8 @@ permission with the app in the foreground; the app must be signed with a team �
 buttons never reach the program: an unsigned simulator build rings but answers nothing); the shells carry the alarm pieces only if the program imports `std/alarm`; iOS < 26 and
 desktop: `status()` = `"unsupported"` and `schedule` = `Err` → fall back to `std/notify` with `sound_name`;
 menus:
-`ui.menu(title, [ui.item(tag, title, "cmd+shift+s"), ui.separator()])` (shortcut = one character
-— `"s"` cmd+S, `"S"` cmd+shift+S — or `mod+…+key` with modifiers `cmd` (Command on macOS, Ctrl on
+`ui.menu(title, [ui.item(tag, title, "cmd+shift+s"), ui.separator()])` (shortcut = a chord `mod+…+key`
+— a single character keeps the old meaning: `"s"` cmd+S, `"S"` cmd+shift+S — with modifiers `cmd` (Command on macOS, Ctrl on
 Linux/Windows; aliases `command super meta primary`), `ctrl`/`control`, `alt`/`option`/`opt`,
 `shift`, and key a character, `f1`–`f12`, `enter`/`return`, `escape`/`esc`, `tab`, `space`,
 `backspace`, `delete`/`del`, `up down left right home end pageup pagedown`, case-insensitive;

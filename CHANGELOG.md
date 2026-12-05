@@ -6,7 +6,15 @@ Todas las versiones notables de raylang. El formato sigue el espíritu de
 
 ## Sin publicar
 
+## 1.27.124 — 2026-12-05
+
 - **Windows: `close(h)` de una ventana emite `closed` una sola vez.** Salía dos veces.
+- **El backend nativo tiene `any` y `all` de arreglo** (ray-webos #545). `xs.any(f)` y
+  `xs.all(f)` funcionaban en la VM y en nativo dejaban la función como un stub que entraba en
+  pánico (o no compilaban con `--no-stubs`).
+- **Documentación de menús** (ray-webos #544): qué atajos trae el menú estándar de macOS, a quién
+  le llega una tecla que es atajo de un menú en cada sistema, y qué teclas se queda el sistema.
+  Sale la frase antigua que decía que un atajo era un solo carácter.
 - **Vistas dentro de una ventana** (ray-surf #550), en macOS, Linux y Windows. Una ventana puede llevar varias
   vistas: rectángulos de su contenido, cada uno con su handle, con una página o solo su fondo,
   anclados a los bordes de la ventana, ordenables (`raise_view`, `lower_view`) y

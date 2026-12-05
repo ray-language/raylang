@@ -23573,3 +23573,155 @@ vista lateral, la página de la vista y la tarjeta encima, en su sitio tras crec
 veces: una el cierre común y otra el `WM_DESTROY` de la ventana. No era de las vistas (la
 1.27.121 lo hace igual), pero con ellas se multiplicaba. Ahora `WM_DESTROY` solo lo emite si la
 ventana no la cerró ya el programa, y lo hace por el camino común, que cierra antes sus vistas.
+
+## 511. `any` / `all` en el backend nativo y la doc de menús (ray-webos #545, #544, dic 2026)
+
+**#545.** `any` y `all` de arreglo son funciones del prelude escritas en raylang. El
+transpilador salta las definiciones del prelude que emite a mano (`filter`, `fold`, `map`…) y
+estas dos estaban en esa lista sin tener brazo de emisión: la función que las usaba caía a
+stub. Se añade el brazo, con el mismo bucle que el prelude (relee el largo en cada vuelta, corta
+en el primer elemento que decide). El hallazgo pedía además que el aviso de stubs nombrara
+todos los builtins que faltan de una función y no solo el primero: no se hizo, porque el
+transpilador abandona la función en el primer error y seguir exige otra forma de recorrerla; con
+`any`/`all` dentro, el caso que lo motivó desaparece.
+
+**#544.** Solo documentación, y con una frontera puesta a propósito. Lo que se puede afirmar
+está en el código: el menú estándar de macOS trae nueve atajos y ninguno más; en Windows el
+controlador de WebView2 atiende los atajos de menú y marca el evento como atendido, así que la
+página no lo ve; en GTK los menús no tienen atajos. Lo que NO se pudo comprobar es el orden en
+macOS (no se pueden mandar pulsaciones desde la sesión de pruebas), y la app que lo reportó
+tampoco lo sabía: se defiende de recibir la tecla dos veces. En vez de documentar una
+suposición, la doc dice que ese orden es de WebKit y no es contrato, y da la regla que funciona
+en los tres: cada atajo, en un solo sitio.
+
+## 512. Revisión antes de la 1.27.124 (dic 2026)
+
+Tandas de `/code-review high` sobre lo nuevo desde la 1.27.123 (§510–§511). Lo que cambió:
+
+**Lo que es de la ventana sigue siéndolo con el foco en una vista (Windows).** Una vista es una
+ventana hija con su propio contexto, y dos cosas miraban ese contexto en vez del de la ventana:
+los atajos de menú (el WebView2 de una vista no encontraba ninguno) y los comandos de edición
+del menú (iban a la página de la ventana, no a la de la vista con el foco). Los atajos se
+buscan ahora en la ventana raíz. Para la edición hace falta saber qué página tiene el foco, y
+`GetFocus` no lo dice (el HWND con el foco dentro de un WebView2 es de otro proceso): cada
+controlador apunta su `GotFocus`. El arrastre de ventana desde una zona `data-ray-drag` de la
+página de una vista mueve su ventana.
+
+**Una vista como dueña.** El handle que llega en los eventos de la página de una vista es el de
+la vista, y un programa lo pasa como `parent` al abrir un diálogo: se abría sin dueña y sin
+error. Ahora la dueña es la ventana de la vista.
+
+**`focus(vista)` no emite `focused`.** Emitía uno sintético con el handle de la vista, que no
+sale cuando el usuario entra en la vista con el ratón: un programa que guarda «la ventana
+activa» de ese evento acababa con una vista.
+
+**Anclajes.** `anchor = ""` (ningún borde) se rechazaba aunque los tres backends lo implementan.
+En GTK el tamaño de partida de los anclajes se toma al pedir el marco si el overlay ya tiene
+sitio repartido (antes siempre en el reparto siguiente, y un cambio de tamaño inmediato se
+convertía en la línea base); con la ventana recién abierta sigue siendo el primer reparto. El
+marco de una vista sale del mapa en su `destroy`, no solo al cerrarla el programa.
+
+**Pruebas e inventario.** El test de las vistas compila y corre también el binario nativo
+(el espejo de `add_view` en el runtime emitido no lo ejercitaba nadie), y SECURITY tiene la
+entrada del `unsafe` de las vistas.
+
+**Segunda tanda.**
+- Regresión en Linux: `request_attention` elegía la fila más nueva del mapa y luego miraba si
+  era una ventana; con vistas (filas del mismo mapa, de id más alto) no hacía nada. Ahora
+  filtra antes.
+- macOS: el `background` de una vista con página también va bajo la página, como en una
+  ventana (GTK y Windows ya lo hacían).
+- Un eje sin bordes anclados se comporta igual en los tres: el cambio se reparte entre los dos
+  márgenes en proporción (lo que hace AppKit); GTK y Windows lo partían a medias.
+- Una ventana sin página no cuenta cargas (`page_events`) ni admite `eval_js`, en ningún
+  backend: su webview existe pero no se enseña.
+- Una orden de vista sobre algo que no es una vista abierta dice «not an open view» y no el
+  nombre interno de la orden; y si la ventana se cierra mientras se crea la vista, la vista no
+  llega a existir.
+- Una sola enumeración de órdenes de vista (`ViewCmd`) para los tres backends.
+- Sin cambiar, documentado: en Windows el fondo por defecto de una vista es el color de ventana
+  del sistema, que no sigue al modo oscuro.
+
+**Tercera tanda.**
+- Memoria: una orden sobre una vista, encolada desde otra fibra justo después de cerrarla, se
+  ejecutaba en el hilo de UI tras la destrucción y tocaba un widget (GTK) o una caja (macOS)
+  ya liberados. Cada vista tiene ahora su propia señal de vida, que se apaga ANTES de encolar
+  la destrucción (en Windows ya la tenía).
+- Los valores de texto de las opciones (`anchor`, `background`, `corners`, `bridge`, y los de
+  una ventana) viajan escapados: un `;` dentro de uno ya no cuela otra opción, da error.
+- Linux: los roles de edición del menú (copiar, pegar…) van a la página de la vista que tiene
+  el teclado, como en Windows; `focus(vista)` trae su ventana al frente, como en macOS.
+- macOS: subir o bajar una vista devuelve el teclado a quien lo tenía; `focus(vista)` activa
+  la app, como `focus(ventana)`.
+- `popup_menu` con el handle de una vista (el que llega en los eventos de su página) sale en
+  su ventana, con el punto pasado de las coordenadas de la vista a las de la ventana.
+- Windows: el WebView2 de una ventana sin página no se enseña.
+
+**Deuda que queda anotada.**
+- `Win::View` lleva un campo por backend y cada consumidor repite el mismo bloque tres veces;
+  `parse_view_options` repite validaciones de `apply_extra`; el cálculo de la máscara de
+  esquinas está dos veces en macOS.
+- Una ventana sin página crea igualmente su webview, que no se enseña.
+- En Windows el fondo por defecto de una vista no sigue al modo oscuro.
+
+**Cuarta tanda.**
+- La señal de vida de la tercera tanda no cubría `eval_js` (ni `reply`, que pasa por él): en
+  GTK miraba la de la ventana y en macOS ninguna. Ahora en GTK la señal de la vista la apagan
+  su cierre y el `destroy` del widget, y vale para todo; en macOS `view_eval_js` la comprueba
+  en el hilo principal.
+- Los mapas por dirección (marcos, páginas, foco) solo se tocan mientras el widget o el HWND
+  son de la vista: quitar una vista que ya destruyó su ventana no borra la entrada de otra que
+  reutilizó la dirección.
+- GTK: el tamaño de partida de los anclajes es el de la VENTANA (el que `ui.frame` da al
+  programa), no el del overlay. Con barra de menús el overlay es más bajo, y una vista a
+  tamaño completo anclada a los cuatro bordes se recortaba; ahora los anclajes absorben la
+  barra. Comprobado en la VM: en una ventana de 500×300 con barra, la vista queda en 500×273.
+- El host suelta los handles de las vistas al cerrar su ventana (VM y runtime emitido).
+- El modo `http` no sirve la página de una vista: `add_view` con página da `Err` ahí en vez de
+  aceptar y callar.
+- `add_view` solo monta los paquetes web si la vista lleva página; `popup_menu` solo pide el
+  marco de la vista si hay un punto que traducir.
+
+**Quinta tanda.**
+- macOS: `add_view` comprueba en el hilo principal que la ventana sigue abierta antes de
+  tocarla (otra fibra pudo cerrarla entre que se leyó su puntero y ese momento).
+- Windows: una ventana sin página borra su fondo (antes, lo que ninguna vista cubría se
+  quedaba con los píxeles viejos); `focus(vista)` restaura y trae al frente su ventana; una
+  ventana destruida antes de que su apertura la registrara sigue emitiendo su `closed`.
+- GTK: el `background` de una ventana sin página pinta la ventana.
+- `close(h)` de algo que no es una ventana vuelve a pasar una sola vez por el cerrojo del
+  registro.
+- Documentado, sin cambiar: el evento `menu` de un `popup_menu` pedido con el handle de una
+  vista lleva el handle de su VENTANA.
+
+**Lo que enseñan cinco tandas.** Tres de las cinco trajeron una carrera entre fibras al cerrar
+(una orden sobre una vista recién cerrada, `eval_js` sobre ella, crear una vista en una ventana
+recién cerrada). Todas tienen la misma forma: el hilo del programa lee un puntero nativo con el
+cerrojo del mapa, lo suelta, y el trabajo se ejecuta más tarde en el hilo de UI. GTK y Windows
+llevaban una señal de vida por ventana para eso; el backend de macOS no la tiene tampoco para
+las ventanas (una orden de ventana encolada tras un `close` desde otra fibra tiene el mismo
+problema, anterior a este arco). Las vistas ya la llevan en los tres. Lo que queda es deuda del
+backend de macOS, no de las vistas: una señal de vida por ventana, comprobada en cada bloque
+del hilo principal.
+
+**Sexta y séptima tandas.** La sexta cerró lo último de memoria (en macOS las vistas vivas se
+apuntan por id y no por puntero), hizo que en GTK leer un marco y volver a ponerlo no lo cambie,
+y que `set_background` de una ventana sin página pinte la ventana. La séptima ya no trajo nada
+grave: en Windows ese color se ve al momento, y una vista añadida por otra fibra mientras se
+cerraba la ventana se va con ella.
+
+**Deuda que sale con la 1.27.124, anotada.**
+- GTK, ventana con barra de menús: el marco de una vista se mide contra el contenido si cabe
+  en él y contra la ventana si no, y antes del primer reparto siempre contra la ventana. Una
+  vista anclada abajo, añadida justo al abrir, queda la altura de la barra más arriba que si se
+  añade después. Lo correcto es un solo espacio de coordenadas (el contenido), que pide que el
+  tamaño pedido de una ventana GTK sea el de su contenido y no incluya la barra.
+- macOS: `set_background` de una ventana sin página cambia el fondo de la ventana, que es
+  también lo que tiñe la barra de `titlebar_color`: tras él hay que volver a poner el color de
+  la barra.
+- Windows: si `ui.open` falla después de crear la ventana, sale un `closed` de un handle que el
+  programa nunca recibió (anterior a este arco).
+- La lista de nombres del prelude que el transpilador emite a mano (`names.rs`) no tiene un
+  test que la contraste con sus brazos: así se rompieron `any`/`all`, y la lista aún lleva un
+  `from_utf` sin brazo.
+- Una ventana sin página crea igualmente su webview; `Win::View` lleva un campo por backend.

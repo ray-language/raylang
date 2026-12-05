@@ -3075,6 +3075,25 @@ impl Transpiler {
                 self.emit_expr(out, eff[2])?;
                 out.push_str("; let mut __rt_i = 0usize; loop { let __rt_x = { let __rt_b = __rt_s.borrow(); if __rt_i >= __rt_b.len() { break; } __rt_b[__rt_i].clone() }; __acc = __rt_f(__acc, __rt_x); __rt_i += 1; } __acc }");
             }
+            // ray-webos #545: `any`/`all` de arreglo, las funciones libres del prelude (sus
+            // definiciones se saltan, como `filter`/`fold`, y no tenían brazo: la función que las
+            // usaba caía a stub). El mismo bucle que el prelude: relee el largo en cada vuelta y
+            // corta en el primer elemento que decide.
+            "any" | "all" if !name.contains('#') => {
+                let any = method == "any";
+                out.push_str("{ let __rt_s = ");
+                self.emit_expr(out, eff[0])?;
+                out.push_str("; let __rt_f = ");
+                self.emit_expr(out, eff[1])?;
+                write!(
+                    out,
+                    "; let mut __rt_r = {init}; let mut __rt_i = 0usize; loop {{ let __rt_x = {{ let __rt_b = __rt_s.borrow(); if __rt_i >= __rt_b.len() {{ break; }} __rt_b[__rt_i].clone() }}; if {neg}__rt_f(__rt_x) {{ __rt_r = {hit}; break; }} __rt_i += 1; }} __rt_r }}",
+                    init = !any,
+                    neg = if any { "" } else { "!" },
+                    hit = any,
+                )
+                .unwrap();
+            }
             // Cripto de producción (M43): los primitivos `__*` se interceptan a `ray_runtime::crypto::*`
             // (el MISMO código que la VM → oráculo byte-idéntico) y activan la feature `crypto` de
             // ray-runtime (→ `build_native` genera un proyecto Cargo). NOTA: `method` ya viene SIN el prefijo
@@ -4350,6 +4369,8 @@ impl Transpiler {
                         other => return Err(format!("map with a non-function f {:?}", other)),
                     },
                     "filter" if !n.contains('#') => self.type_of(effargs(recv, args, 0)?)?,
+                    // ray-webos #545: `any`/`all` de arreglo.
+                    "any" | "all" if !n.contains('#') => Type::Bool,
                     "fold" if !n.contains('#') => match self.type_of(effargs(recv, args, 2)?)? {
                         Type::Fn(_, r) => *r,
                         other => return Err(format!("fold with a non-function f {:?}", other)),

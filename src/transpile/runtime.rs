@@ -875,7 +875,8 @@ pub(super) fn emit_runtime_features(out: &mut String, t: &mut Transpiler) {
         // M146: cerrar el handle de una ventana cierra la VENTANA (despacho asíncrono al hilo
         // principal dentro de close_window — este close puede correr en cualquier hilo).
         let ui_close = if t.needs_rt_ui {
-            "if let Some(__RayHandle::Window(w)) = &__e { ray_runtime::ui::close_window(*w); } "
+            // ray-surf #550: cerrar una ventana suelta también los handles de sus vistas.
+            "if let Some(__RayHandle::Window(w)) = &__e { for __v in ray_runtime::ui::views_of(*w) { __ray_reg().lock().unwrap().open.remove(&__v); } ray_runtime::ui::close_window(*w); } "
         } else {
             ""
         };

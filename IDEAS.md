@@ -5036,8 +5036,9 @@ Control, accesibilidad) y hay que seguir a mano la geometría de la madre. Lo na
 vista web dentro de la ventana: `ui.embed_view(h, x, y, w, h, url)` con su propio handle,
 `eval_js`, eventos de página (§506) y puente (§505).
 
-**Hecha en macOS** (DESIGN §510, ray-surf #550): quedó como `ui.add_view`, con vistas que
-llevan o no una página. Lo que sigue abierto es Linux y Windows.
+**Hecha** en los tres sistemas de escritorio (DESIGN §510, ray-surf #550): quedó como
+`ui.add_view`, con vistas que llevan o no una página. Sigue abierto: el `corner_radius` de una
+vista fuera de macOS, vistas dentro de vistas y controles nativos como contenido.
 
 **Impacto**: superficie nueva y grande (un segundo tipo de objeto con handle en `std/ui`), en
 tres backends; no bloquea nada de lo que hay. Con ella, `corner_radius` y `set_visible`

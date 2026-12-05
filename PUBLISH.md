@@ -242,7 +242,10 @@ Lo que hace, en orden:
    requisito del índice con la versión que el hermano declara ahora (`net = "^0.10.1"`): el
    espejo es autocontenido, el consumidor no tiene el monorepo al lado, y el rango deja que el
    índice unifique una sola `net` con lo que pida el proyecto (desde 1.27.67; antes era un tag
-   git exacto y un `llm` viejo arrastraba `net` v0.5.0) — publica primero los hermanos;
+   git exacto y un `llm` viejo arrastraba `net` v0.5.0) — publica primero los hermanos. El
+   rango `^0.x.y` de un paquete 0.x solo admite ese minor: al publicar un minor nuevo de un
+   hermano (`net` 0.19), los paquetes que dependen de él siguen pidiendo el anterior y `ray add`
+   avisa a quien los junte, hasta que se publiquen de nuevo (basta subir su versión de parche);
 4. el README público: las mismas dependencias reescritas, los bloques ```` ```raylang ````
    etiquetados `rust` (GitHub aún no colorea raylang) y, tras el título, el aviso de espejo
    con `ray add <pkg>` y la dependencia git directa;

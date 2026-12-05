@@ -163,3 +163,36 @@ fn conpty_gives_the_child_a_console_on_the_vm_and_natively() {
         assert_eq!(strip_out(&raw), WANT_WIN, "nativo\n{raw}");
     }
 }
+
+/// ray-webos #548: el hijo de un pty nace con las señales en su acción por defecto aunque el
+/// programa haya heredado alguna ignorada. Un `sh` no interactivo lanza sus trabajos de fondo
+/// con SIGINT ignorada, y una señal ignorada sobrevive a `exec`: sin el arreglo el hijo
+/// sobrevive a su propio SIGINT y sale con código 0.
+#[cfg(unix)]
+#[test]
+fn pty_child_gets_default_signals_even_when_the_program_inherited_ignored_ones() {
+    const SIG: &str = r#"import std/process;
+
+fn main() -> int {
+    let p = process.cmd("sh", ["-c", "kill -INT $$; sleep 0.2; echo survived"]).pty(80, 24).stream().unwrap();
+    var going = true;
+    while (going) {
+        match (p.out.recv()) {
+            Option.Some(_) => {},
+            Option.None => { going = false; },
+        }
+    }
+    match (p.wait()) { process.Exit.Code(c) => print("code ${c}"), process.Exit.Signal(s) => print("signal ${s}") }
+    0
+}
+"#;
+    let d = std::env::temp_dir().join("raylang_test_pty_signals");
+    let _ = std::fs::remove_dir_all(&d);
+    std::fs::create_dir_all(&d).unwrap();
+    std::fs::write(d.join("sig.ray"), SIG).unwrap();
+    // El `&` de un sh no interactivo es lo que deja SIGINT ignorada en el programa.
+    let script = format!("'{}' run sig.ray & wait", env!("CARGO_BIN_EXE_ray"));
+    let out = Command::new("sh").args(["-c", &script]).current_dir(&d).output().unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    assert_eq!(String::from_utf8_lossy(&out.stdout), "signal 2\n");
+}

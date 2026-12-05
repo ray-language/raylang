@@ -425,7 +425,10 @@ búsqueda no tiene File, Edit, View encima, y los atajos de los menús siguen fu
 (Windows). `o.menu_bar = "show"` le da la barra a una ventana así y `"hide"` se la quita a
 cualquier otra; en macOS la barra es de la app y nada cambia. Sobre una ventana abierta:
 `set_fullscreen`, `set_always_on_top`, `set_size`, `set_position`, `center`, `minimize`,
-`maximize` y `focus`, que la trae al frente. `frame(h)` dice dónde está y qué tamaño tiene, y
+`maximize` y `focus`, que la trae al frente. `is_fullscreen(h)` dice si está en pantalla
+completa, y cada entrada o salida llega como un evento `fullscreen` con `tag` `"true"` o
+`"false"`, la pida `set_fullscreen` o el usuario con el botón verde: es el momento de que la
+página recupere el hueco que reserva a los botones de la ventana. `frame(h)` dice dónde está y qué tamaño tiene, y
 `screens()` da el área útil de cada pantalla (la principal primero): con las dos, una app
 recuerda el marco de cada ventana y comprueba que sigue cabiendo antes de reabrirla con
 `place_at`. Si la página lleva su propio tema claro/oscuro, `set_appearance(h, "light" | "dark" |

@@ -250,6 +250,15 @@ pub fn spawn_pty(program: &str, args: &[String], opts: &RunOpts, cols: u16, rows
     // SAFETY: `pre_exec` corre en el hijo entre fork y exec: solo llamadas async-signal-safe.
     unsafe {
         cmd.pre_exec(|| {
+            // ray-webos #548: una shell en un terminal espera sus señales con la acción por
+            // defecto. Una señal IGNORADA se hereda a través de `exec`, y este proceso puede
+            // haber nacido con alguna ignorada (`sh -c 'ray run … &'` ignora SIGINT y SIGQUIT;
+            // `nohup`, SIGHUP): sin esto ⌃C en el terminal no interrumpiría nada. Es lo que
+            // hacen los emuladores de terminal. `signal` es async-signal-safe; sobre SIGKILL y
+            // SIGSTOP falla sin efecto.
+            for sig in 1..32 {
+                signal(sig, 0);
+            }
             if setsid() < 0 {
                 return Err(std::io::Error::last_os_error());
             }
@@ -336,6 +345,8 @@ const O_CLOEXEC_P: i32 = 0o2000000;
 #[cfg(all(unix, not(target_arch = "wasm32")))]
 unsafe extern "C" {
     fn setsid() -> i32;
+    /// `signal(sig, SIG_DFL)`: el manejador viaja como entero (`SIG_DFL` es 0).
+    fn signal(sig: i32, handler: usize) -> usize;
     // Variádica a propósito (mismo motivo que fcntl en arm64).
     fn ioctl(fd: i32, request: u64, ...) -> i32;
 }

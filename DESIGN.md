@@ -23725,3 +23725,52 @@ cerraba la ventana se va con ella.
   test que la contraste con sus brazos: así se rompieron `any`/`all`, y la lista aún lleva un
   `from_utf` sin brazo.
 - Una ventana sin página crea igualmente su webview; `Win::View` lleva un campo por backend.
+
+## 513. Pantalla completa observable y señales del hijo de un pty (ray-webos #542, #548, dic 2026)
+
+**Pantalla completa (#542).** `std/ui` podía ponerla y quitarla, pero no decía cuándo estaba
+puesta, y en macOS y Linux la pone también el usuario sin pasar por el programa. Una página con
+barra propia necesita saberlo: en macOS los botones de la ventana desaparecen y el hueco que
+les reserva sobra. La app lo adivinaba comparando `innerWidth` con `screen.width`.
+
+- Un evento `fullscreen` con `tag` `"true"`/`"false"`, y `ui.is_fullscreen(h)`. Las dos cosas,
+  porque responden a preguntas distintas: el evento dice cuándo cambia, la consulta sirve al
+  abrir o al volver a pintar.
+- Punto único `note_fullscreen(id, on)`: guarda el estado en un conjunto y emite solo si
+  cambia. Lo llaman los avisos del sistema donde el sistema manda (macOS,
+  `windowDidEnterFullScreen:`/`windowDidExitFullScreen:`; GTK, `window-state-event` con el bit
+  `GDK_WINDOW_STATE_FULLSCREEN`) y la propia orden donde la pantalla completa es nuestra
+  (Windows, que la emula con una ventana sin marco; headless).
+- En macOS el evento llega al ACABAR la transición, no al pedirla: es cuando el contenido ya
+  tiene su tamaño final y los botones ya no están.
+- Sin builtin nuevo: `is_fullscreen` es otra operación de `__ui_window`.
+- El inset de la barra en `ray-elements` (`--ray-titlebar-inset`) es de ese repo: con el evento
+  ya puede ponerlo a cero.
+
+**Señales del hijo (#548).** La 1.27.122 dejó de ignorar SIGINT/SIGQUIT en los hijos (#543),
+pero una señal que el propio programa HEREDÓ ignorada sigue ignorada en sus hijos: es la regla
+de Unix, y un `sh` no interactivo lanza sus trabajos de fondo así. Una terminal hecha con
+`.pty()` se quedaba sin Ctrl-C según cómo se hubiera lanzado la app.
+
+- El hijo de un pty nace con todas las señales en su acción por defecto: `signal(sig, SIG_DFL)`
+  para 1..31 en el `pre_exec` que ya existía para `setsid` y el terminal de control. Es lo que
+  hace un emulador de terminal, y `signal` es async-signal-safe.
+- Solo en el pty, no en todo hijo. Un hijo sin pty sigue heredando: `nohup ray run servidor.ray`
+  tiene que proteger también a lo que el servidor lance. Y el camino sin pty no usa `pre_exec` a
+  propósito (va por `posix_spawn`, ver la cabecera de `process.rs`); un `.default_signals()`
+  para él pediría `fork` + `pre_exec` y un argumento más en tres builtins. Sin un caso real, no
+  se añade.
+
+**Paquetes (#540, #533).** `ray registry mirror` escribe la dependencia hermana como
+`^versión-actual`, y en un paquete 0.x eso admite un solo minor. `mcp` 0.3.1 pedía `net ^0.11.2`,
+`llm` 0.2.1 `net ^0.10.1`, `agent` 0.2.1 `mcp ^0.2.1` y `oidc` 0.2.0 `net ^0.13.0`: funcionan con
+`net` 0.18 (el monorepo los prueba juntos), pero `ray add` avisaba. Se sube la versión de parche
+de los cuatro para publicarlos de nuevo; no cambia código. La causa queda: cada minor de `net`
+deja atrás a sus dependientes hasta que se republiquen (anotado en PUBLISH §8). `web` 0.6.0
+sigue con el formato anterior (un tag git de `net` v0.7.0) y no se toca aquí.
+
+**Verificación.** Test de `process_pty_cli` que lanza el programa con `sh -c '… & wait'` (con
+la 1.27.123 el hijo sobrevive a su SIGINT; ahora muere por la señal 2). Test headless de
+`fullscreen`. Con ventana real: Linux en el escritorio de la VM (Wayland y Xwayland) y Windows
+en la VM, evento y consulta correctos en la ida y en la vuelta. macOS quedó sin probar a la
+vista: la pantalla del equipo estaba bloqueada y el sistema no completa la transición.

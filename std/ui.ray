@@ -47,6 +47,11 @@ from std/json import Json;
 /// `set_position`/`center` changed it); `tag` is `"x,y,width,height"` as `frame(h)` reports it
 /// — `event_frame(e)` parses it. Consecutive unread `frame` events of one window collapse into
 /// the latest, so a drag costs one read.
+/// `"fullscreen"`: `window` entered or left full screen, by `set_fullscreen` or by the user
+/// (the green button or ⌃⌘F on macOS, the window manager on Linux); `tag` is "true" or
+/// "false". `is_fullscreen(h)` gives the same state at any time. On macOS it arrives when the
+/// transition ends; there the traffic lights are gone while in full screen, so a page that
+/// reserves room for them can take it back.
 /// In headless mode opening a window produces no event; `focus(h)` emits "focused", the
 /// env var RAY_UI_MSG injects one "message" per opened window, and RAY_UI_OPEN (paths
 /// separated by `:`) injects the "open" events once per process (tests).
@@ -1519,10 +1524,22 @@ pub fn intercept_quit(on: bool) -> Result<int, string> {
 
 /// Puts an OPEN window in or out of full screen (M260): macOS `toggleFullScreen:` (a Space of
 /// its own), GTK `gtk_window_fullscreen`, Windows a frameless window covering its monitor (the
-/// previous frame is restored on `false`). `Err` for a closed or unknown window.
+/// previous frame is restored on `false`). The change is reported with a `"fullscreen"`
+/// event once it has happened, and `is_fullscreen(h)` tells the state. `Err` for a closed or
+/// unknown window.
 pub fn set_fullscreen(h: int, on: bool) -> Result<int, string> {
     let r = __ui_window(h, "fullscreen", if (on) { "1" } else { "0" });
     if (r[0] == "ok") { Result.Ok(0) } else { Result.Err(r[1]) }
+}
+
+/// Whether an OPEN window is in full screen right now, however it got there: `set_fullscreen`,
+/// the green button or ⌃⌘F on macOS, the window manager's shortcut on Linux. The same change
+/// arrives as a `"fullscreen"` event. On macOS the answer flips when the transition ends, with
+/// the event. On Windows only `set_fullscreen` counts (the system has no full screen of its
+/// own). `Err` for a closed or unknown window, and for a view.
+pub fn is_fullscreen(h: int) -> Result<bool, string> {
+    let r = __ui_window(h, "is_fullscreen", "");
+    if (r[0] == "ok") { Result.Ok(r[1] == "true") } else { Result.Err(r[1]) }
 }
 
 /// Keeps an OPEN window above every other window, or stops doing so (M260):

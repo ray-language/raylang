@@ -6,6 +6,19 @@ Todas las versiones notables de raylang. El formato sigue el espíritu de
 
 ## Sin publicar
 
+- **`ui.is_fullscreen(h)` y el evento `fullscreen`** (ray-webos #542). Una ventana avisa cuando
+  entra o sale de pantalla completa, la pida `ui.set_fullscreen` o el usuario (el botón verde o
+  ⌃⌘F en macOS, el gestor de ventanas en Linux), con `tag` `"true"` o `"false"`; y
+  `ui.is_fullscreen(h)` dice el estado en cualquier momento. La página ya no tiene que
+  adivinarlo comparando su tamaño con el de la pantalla.
+- **El hijo de un `.pty()` nace con las señales por defecto** (ray-webos #548). Un programa
+  lanzado con `&` desde un `sh` no interactivo, o con `nohup`, hereda señales ignoradas, y sus
+  hijos también: Ctrl-C en una terminal hecha con `.pty()` no interrumpía nada. Ahora el hijo de
+  un pty las recibe todas con su acción por defecto, como bajo un emulador de terminal.
+- **Paquetes `mcp` 0.3.2, `llm` 0.2.2, `agent` 0.2.2 y `oidc` 0.2.1** (ray-surf #540, #533): sin
+  cambios de código; se publican de nuevo para que pidan las versiones actuales de sus hermanos
+  (`net` 0.18, `mcp` 0.3) y `ray add` deje de avisar de rangos que ya no se cumplen.
+
 ## 1.27.124 — 2026-12-05
 
 - **Windows: `close(h)` de una ventana emite `closed` una sola vez.** Salía dos veces.

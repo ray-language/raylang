@@ -6,6 +6,12 @@ Todas las versiones notables de raylang. El formato sigue el espíritu de
 
 ## Sin publicar
 
+- **Las funciones de color de `std/ui` leen colores CSS** (ray-elements #546). El fondo, la
+  barra de título y el acento solo aceptaban `#rrggbb`; ahora leen también `#rgb`, `rgb()`,
+  `hsl()`, `color(srgb …)`, `color(display-p3 …)`, `oklch()`, `oklab()`, `lab()` y `lch()`: lo
+  que devuelve `getComputedStyle` de la página se puede pasar tal cual, sin convertirlo en
+  JavaScript. Las piezas nativas siguen pintando sRGB: un color fuera de él se recorta y el
+  alfa se descarta.
 - **`ui.is_fullscreen(h)` y el evento `fullscreen`** (ray-webos #542). Una ventana avisa cuando
   entra o sale de pantalla completa, la pida `ui.set_fullscreen` o el usuario (el botón verde o
   ⌃⌘F en macOS, el gestor de ventanas en Linux), con `tag` `"true"` o `"false"`; y

@@ -129,6 +129,14 @@ pub fn open(title: string, url: string, width: int, height: int) -> Result<int, 
 /// window background; Linux: WebKitGTK's background color; Windows: WebView2's default
 /// background and the window's erase color). "" = `titlebar_color` when set (the same theme
 /// color in both places), otherwise the system's. `ui.set_background(h, color)` changes it later.
+/// COLORS: wherever `std/ui` takes a color (`titlebar_color`, `background`, a view's
+/// `background`, `set_titlebar_color`, `set_background`, `set_accent`) it reads `#rrggbb` and
+/// the CSS forms a page's computed style gives: `#rgb`, `rgb(46 125 50)`, `hsl()`,
+/// `color(srgb …)`, `color(display-p3 …)`, `oklch()`, `oklab()`, `lab()` and `lch()` — pass
+/// `getComputedStyle(el).color` as it is. The native pieces paint sRGB: a color outside it
+/// (a saturated display-p3 or oklch) is clipped to the nearest sRGB one, and an alpha is read
+/// and dropped (they are opaque). Not read: names (`green`), `color-mix()`, `light-dark()` —
+/// the computed value has those already resolved.
 /// `minimizable` (M230): `false` disables the minimize button (macOS yellow light, Windows
 /// `WS_MINIMIZEBOX`) for secondary panels such as an About window; GTK ignores it.
 /// `kind` (M260): `"document"` (the default window), `"panel"` (a floating utility palette that
@@ -1043,7 +1051,7 @@ pub fn hide_tab_bar(h: int, hidden: bool) -> Result<int, string> {
 }
 
 /// Sets the app's accent color on the native pieces of a phone app, so the system's bars carry
-/// the brand color instead of the system's blue: `color` is `"#rrggbb"`, or `""` to go back to
+/// the brand color instead of the system's blue: `color` is `"#rrggbb"` or another CSS color (see COLORS in `WindowOptions`), or `""` to go back to
 /// the app's default (the one of `[app] accent` in `ray.toml`, or the system's without it). `h` is the window (`0` = the app's window on a phone), already open: on a
 /// phone, before `ui.open` it is an `Err`. Call it again when the page switches theme, with
 /// the color of that theme.

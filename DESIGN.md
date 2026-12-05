@@ -23774,3 +23774,42 @@ la 1.27.123 el hijo sobrevive a su SIGINT; ahora muere por la señal 2). Test he
 `fullscreen`. Con ventana real: Linux en el escritorio de la VM (Wayland y Xwayland) y Windows
 en la VM, evento y consulta correctos en la ida y en la vuelta. macOS quedó sin probar a la
 vista: la pantalla del equipo estaba bloqueada y el sistema no completa la transición.
+
+## 514. Colores CSS en las funciones de color de `std/ui` (ray-elements #546, dic 2026)
+
+**El problema.** El fondo de la ventana, la barra de título y el acento de las barras del
+teléfono solo aceptaban `#rrggbb`. Los colores de una app están en su CSS, y el webview los
+calcula en la forma que tengan: `rgb()`, `color(srgb …)` (lo que da un `color-mix()`),
+`oklch()`, `color(display-p3 …)`. Cada cliente tenía que convertirlos a `#rrggbb` en
+JavaScript; ray-elements tuvo un bug por eso (#541: un `color-mix()` calculado no se convertía y
+la barra quedaba en el azul del sistema).
+
+**Qué se hace.** Un lector de colores CSS en el runtime (`crates/ray-runtime/src/color.rs`,
+puro y con sus tests), y `parse_rgb` de `ui.rs` pasa por él. Todas las funciones de color lo
+ganan a la vez, en los tres escritorios, en headless y en los dos shells (al shell el acento le
+llega ya como `#rrggbb`: sus plantillas no cambian).
+
+- **Formas leídas**: `#rgb`, `#rgba`, `#rrggbb`, `#rrggbbaa`; `rgb()`/`rgba()` con comas o con
+  espacios; `hsl()`; `color()` con `srgb`, `srgb-linear`, `display-p3`, `xyz`/`xyz-d65` y
+  `xyz-d50`; `oklab()`, `oklch()`, `lab()`, `lch()`. Es lo que un `getComputedStyle` devuelve
+  (CSS Color 4 serializa los colores antiguos como `rgb()` y el resto en su propia función), más
+  las formas cortas que se escriben a mano.
+- **No leídas**: nombres (`green`), `color-mix()`, `light-dark()`, la sintaxis relativa,
+  `currentColor`. Dependen de un contexto que el runtime no tiene, y el valor calculado ya los
+  trae resueltos. El mensaje de error enumera las formas aceptadas.
+- **Gamut**: la salida es sRGB de 8 bits, recortada canal a canal. Las piezas nativas podrían
+  pintar P3 en macOS e iOS (`NSColor`/`UIColor` tienen `displayP3Red:…`), pero el color viaja
+  como tres octetos por los tres backends y por el protocolo de los shells: llevar P3 hasta
+  ahí es otro cambio, y no se hace sin un caso que lo pida a la vista. `Color` guarda los
+  canales sin recortar para cuando se haga.
+- **Alfa**: se lee y se descarta. Un fondo de ventana semitransparente no significa nada sin
+  `transparent`, y una barra de título o un acento no lo admiten. Se documenta en vez de dar
+  `Err`, porque el estilo calculado de un tema puede traer alfa y el cliente tendría que volver a
+  convertir.
+- `[app] accent` de `ray.toml` sigue siendo `#rrggbb`: se valida al empaquetar y va a recursos
+  de la plataforma (colores de Android, el asset de iOS), no al runtime.
+
+**Verificación.** Tests del lector con valores conocidos: los primarios de sRGB escritos en
+`oklch`, `oklab`, `lab`, `lch` y `xyz`; el blanco en cada espacio; un P3 saturado que se
+recorta; el `oklch(52% 0.13 145)` del hallazgo, que da su `#2e7d32`. Test headless de
+`set_background`, `set_titlebar_color` y `set_accent` con las formas nuevas, en VM e intérprete.

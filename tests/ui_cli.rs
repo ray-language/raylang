@@ -1136,7 +1136,7 @@ fn titlebar_color_changes_on_an_open_window_on_all_three_engines() {
         "import std/ui;\nfn main() {\n    let h = ui.open(\"T\", \"ray://app/index.html\", 320, 200).unwrap();\n    match (ui.set_titlebar_color(h, \"#1e1e2e\")) { Result.Ok(_) => print(\"tinted\"), Result.Err(e) => print(e) }\n    match (ui.set_titlebar_color(h, \"\")) { Result.Ok(_) => print(\"system\"), Result.Err(e) => print(e) }\n    match (ui.set_titlebar_color(h, \"red\")) { Result.Ok(_) => print(\"bad\"), Result.Err(e) => print(e) }\n    match (ui.set_titlebar_color(99, \"#000000\")) { Result.Ok(_) => print(\"bad\"), Result.Err(e) => print(e) }\n    close(h);\n}\n",
     )
     .unwrap();
-    const WANT: &str = "tinted\nsystem\nui: unsupported titlebar color 'red' (expected #rrggbb)\nui: not an open window\n";
+    const WANT: &str = "tinted\nsystem\nui: unsupported titlebar color 'red' (expected #rgb, #rrggbb, rgb(), hsl(), color(srgb | display-p3 …), oklch(), oklab(), lab() or lch())\nui: not an open window\n";
     for engine in [&["run", "prog.ray"][..], &["run", "--interp", "prog.ray"][..]] {
         let out = Command::new(env!("CARGO_BIN_EXE_ray"))
             .args(engine)
@@ -1733,7 +1733,7 @@ fn background_color_changes_on_an_open_window_on_all_three_engines() {
         "import std/ui;\nfn main() {\n    let h = ui.open(\"B\", \"ray://app/index.html\", 320, 200).unwrap();\n    match (ui.set_background(h, \"#21242f\")) { Result.Ok(_) => print(\"painted\"), Result.Err(e) => print(e) }\n    match (ui.set_background(h, \"\")) { Result.Ok(_) => print(\"system\"), Result.Err(e) => print(e) }\n    match (ui.set_background(h, \"dark\")) { Result.Ok(_) => print(\"bad\"), Result.Err(e) => print(e) }\n    match (ui.set_background(99, \"#000000\")) { Result.Ok(_) => print(\"bad\"), Result.Err(e) => print(e) }\n    close(h);\n}\n",
     )
     .unwrap();
-    const WANT: &str = "painted\nsystem\nui: unsupported background color 'dark' (expected #rrggbb)\nui: not an open window\n";
+    const WANT: &str = "painted\nsystem\nui: unsupported background color 'dark' (expected #rgb, #rrggbb, rgb(), hsl(), color(srgb | display-p3 …), oklch(), oklab(), lab() or lch())\nui: not an open window\n";
     for engine in [&["run", "prog.ray"][..], &["run", "--interp", "prog.ray"][..]] {
         let out = Command::new(env!("CARGO_BIN_EXE_ray"))
             .args(engine)
@@ -2192,7 +2192,7 @@ fn main() {
 "##,
     )
     .unwrap();
-    const WANT: &str = "ok\nok\nui: unsupported accent color 'green' (expected #rrggbb, or \"\" for the app's default)\nui: unsupported accent color '#2e7d3' (expected #rrggbb, or \"\" for the app's default)\nui: not an open window\nok\nui: unsupported accent color 'nope' (expected #rrggbb, or \"\" for the app's default)\n";
+    const WANT: &str = "ok\nok\nui: unsupported accent color 'green' (expected #rgb, #rrggbb, rgb(), hsl(), color(srgb | display-p3 …), oklch(), oklab(), lab() or lch(), or \"\" for the app's default)\nui: unsupported accent color '#2e7d3' (expected #rgb, #rrggbb, rgb(), hsl(), color(srgb | display-p3 …), oklch(), oklab(), lab() or lch(), or \"\" for the app's default)\nui: not an open window\nok\nui: unsupported accent color 'nope' (expected #rgb, #rrggbb, rgb(), hsl(), color(srgb | display-p3 …), oklch(), oklab(), lab() or lch(), or \"\" for the app's default)\n";
     for engine in [&["run", "prog.ray"][..], &["run", "--interp", "prog.ray"][..]] {
         let out = Command::new(env!("CARGO_BIN_EXE_ray")).args(engine).current_dir(&base).env("RAY_UI_BACKEND", "headless").env("RAY_UI_TRACE", "1").output().unwrap();
         let err = String::from_utf8_lossy(&out.stderr);
@@ -2678,5 +2678,59 @@ fn main() {
             "full false\nfull true\nfull false\nui: 'is_fullscreen' works on a window, not on a view\nui: not an open window\nevent true true\nevent true false\n",
             "{engine:?}\n{err}"
         );
+    }
+}
+
+/// ray-elements #546: las funciones de color leen los colores CSS que calcula una página, no
+/// solo `#rrggbb`; lo que no es un color sigue siendo un `Err` que dice qué se acepta. En VM e
+/// intérprete.
+#[test]
+fn color_functions_read_css_colors() {
+    let base = tmp("css_colors");
+    std::fs::write(
+        base.join("prog.ray"),
+        r##"import std/ui;
+fn show(r: Result<int, string>) { match (r) { Result.Ok(_) => print("ok"), Result.Err(e) => print(e) } }
+fn main() {
+    var o = ui.options(300, 200);
+    o.background = "oklch(52% 0.13 145)";
+    o.titlebar_color = "rgb(46, 125, 50)";
+    let w = ui.open_with("t", "about:blank", o).unwrap();
+    show(ui.set_background(w, "#fff"));
+    show(ui.set_background(w, "#2e7d3280"));
+    show(ui.set_background(w, "color(display-p3 0.2 0.5 0.2)"));
+    show(ui.set_titlebar_color(w, "color(srgb 0.18 0.49 0.2 / 0.5)"));
+    show(ui.set_accent(w, "oklch(52% 0.13 145)"));
+    show(ui.set_accent(w, "lab(54.29 80.8 69.89)"));
+    var v = ui.view_options(0, 0, 10, 10);
+    v.background = "hsl(120deg 100% 25%)";
+    print(ui.add_view(w, v).is_ok());
+    show(ui.set_background(w, "green"));
+    show(ui.set_background(w, "color-mix(in srgb, red, blue)"));
+    show(ui.set_background(w, "rgb(1 2)"));
+    // Los mismos mensajes al abrir: el color rechazado y, después, lo que se acepta.
+    var bad = ui.options(300, 200);
+    bad.background = "nope";
+    show(ui.open_with("t", "about:blank", bad));
+    var bar = ui.options(300, 200);
+    bar.titlebar_color = "#12";
+    show(ui.open_with("t", "about:blank", bar));
+    var card = ui.view_options(0, 0, 10, 10);
+    card.background = "blue";
+    show(ui.add_view(w, card));
+}
+"##,
+    )
+    .unwrap();
+    const LIST: &str = "(expected #rgb, #rrggbb, rgb(), hsl(), color(srgb | display-p3 …), oklch(), oklab(), lab() or lch())";
+    let want = format!(
+        "ok\nok\nok\nok\nok\nok\ntrue\nui: unsupported background color 'green' {LIST}\nui: unsupported background color 'color-mix(in srgb, red, blue)' {LIST}\nui: unsupported background color 'rgb(1 2)' {LIST}\nui: unsupported background color 'nope' {LIST}\nui: unsupported titlebar color '#12' {LIST}\nui: unsupported background color 'blue' {LIST}\n"
+    );
+    for engine in [&["run", "prog.ray"][..], &["run", "--interp", "prog.ray"][..]] {
+        let out = Command::new(env!("CARGO_BIN_EXE_ray")).args(engine).current_dir(&base).env("RAY_UI_BACKEND", "headless").env("RAY_UI_TRACE", "1").output().unwrap();
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(String::from_utf8_lossy(&out.stdout), want, "{engine:?}\n{err}");
+        // El acento sale ya como `#rrggbb`: es lo que entienden los shells.
+        assert!(err.contains("[ui] accent ") && err.contains(" #ff0000"), "{engine:?}\n{err}");
     }
 }

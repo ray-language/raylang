@@ -803,7 +803,7 @@ fn parse_view_options(spec: &str) -> Result<ViewOptions, String> {
         return Err(format!("ui: unsupported anchor '{}' (a list of left, top, right, bottom)", o.anchor));
     }
     if !o.background.is_empty() && parse_rgb(&o.background).is_none() {
-        return Err(format!("ui: unsupported background color '{}' (expected #rrggbb)", o.background));
+        return Err(format!("ui: unsupported background color '{}' (expected {})", crate::color::ACCEPTED, o.background));
     }
     if !(0..=256).contains(&o.corner_radius) {
         return Err(format!("ui: unsupported corner radius {} (0 to 256)", o.corner_radius));
@@ -1774,7 +1774,7 @@ pub fn set_titlebar_color(id: i64, color: &str) -> Result<(), String> {
     let rgb = if color.is_empty() {
         None
     } else {
-        Some(parse_rgb(color).ok_or_else(|| format!("ui: unsupported titlebar color '{color}' (expected #rrggbb)"))?)
+        Some(parse_rgb(color).ok_or_else(|| format!("ui: unsupported titlebar color '{color}' (expected {})", crate::color::ACCEPTED))?)
     };
     let map = windows().lock().unwrap();
     match map.get(&id) {
@@ -1826,7 +1826,7 @@ pub fn set_background(id: i64, color: &str) -> Result<(), String> {
     let rgb = if color.is_empty() {
         None
     } else {
-        Some(parse_rgb(color).ok_or_else(|| format!("ui: unsupported background color '{color}' (expected #rrggbb)"))?)
+        Some(parse_rgb(color).ok_or_else(|| format!("ui: unsupported background color '{color}' (expected {})", crate::color::ACCEPTED))?)
     };
     let map = windows().lock().unwrap();
     match map.get(&id) {
@@ -2293,15 +2293,12 @@ pub fn screens() -> Result<Vec<(i64, i64, i64, i64)>, String> {
     Err("ui: screens is not available on this platform".to_string())
 }
 
-/// M224: `#rrggbb` → (r, g, b) en 0..=255. `None` si no tiene esa forma exacta (el runtime lo
-/// convierte en un `Err` honesto antes de tocar el backend: vale igual en headless).
+/// M224: un color → (r, g, b) en 0..=255. `None` si no se entiende (el runtime lo convierte en
+/// un `Err` honesto antes de tocar el backend: vale igual en headless). Desde ray-elements #546
+/// lee los colores CSS que calcula una página (`crate::color`), no solo `#rrggbb`: recortados a
+/// sRGB y sin su alfa, que es lo que pintan las piezas nativas.
 fn parse_rgb(color: &str) -> Option<(u8, u8, u8)> {
-    let hex = color.strip_prefix('#')?;
-    if hex.len() != 6 || !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
-        return None;
-    }
-    let ch = |i: usize| u8::from_str_radix(&hex[i..i + 2], 16).ok();
-    Some((ch(0)?, ch(2)?, ch(4)?))
+    crate::color::parse(color).map(|c| c.rgb8())
 }
 
 /// M224: luminancia relativa (sRGB, WCAG) — decide si el título va claro (fondo oscuro) u oscuro.
@@ -2866,10 +2863,10 @@ pub fn open_window_with(id: i64, title: &str, url: &str, opts: &WindowOptions) -
         return Err(format!("ui: unsupported minimum size {}x{} for a {width}x{height} window", opts.min_width, opts.min_height));
     }
     if !opts.titlebar_color.is_empty() && parse_rgb(&opts.titlebar_color).is_none() {
-        return Err(format!("ui: unsupported titlebar color '{}' (expected #rrggbb)", opts.titlebar_color));
+        return Err(format!("ui: unsupported titlebar color '{}' (expected {})", crate::color::ACCEPTED, opts.titlebar_color));
     }
     if !opts.background.is_empty() && parse_rgb(&opts.background).is_none() {
-        return Err(format!("ui: unsupported background color '{}' (expected #rrggbb)", opts.background));
+        return Err(format!("ui: unsupported background color '{}' (expected {})", crate::color::ACCEPTED, opts.background));
     }
     // M260: tipo de ventana y ventana dueña.
     // M328: `full_content` = el contenido bajo la barra de título (macOS; en Linux/Windows, como
@@ -3808,9 +3805,14 @@ fn tab_bar_op(id: i64, op: &str, arg: &str) -> Result<(), String> {
 /// también con la ventana `0`, que ahí no es ninguna.
 fn accent_op(id: i64, arg: &str) -> Result<(), String> {
     let id = shell_window_alias(id);
-    if !arg.is_empty() && parse_rgb(arg).is_none() {
-        return Err(format!("ui: unsupported accent color '{arg}' (expected #rrggbb, or \"\" for the app's default)"));
-    }
+    // ray-elements #546: cualquier color CSS; al shell le llega ya como `#rrggbb`.
+    let hex = match arg {
+        "" => String::new(),
+        _ => crate::color::parse(arg)
+            .ok_or_else(|| format!("ui: unsupported accent color '{arg}' (expected {}, or \"\" for the app's default)", crate::color::ACCEPTED))?
+            .hex(),
+    };
+    let arg = hex.as_str();
     // La ventana `0` solo se perdona donde no hay shell: en el teléfono, sin ventana abierta
     // es el mismo `Err` que dan `tab_bar` y `nav_bar`.
     #[cfg(any(target_os = "ios", target_os = "android", feature = "ui-shell"))]

@@ -12,6 +12,7 @@ pub mod audio;
 pub mod b64;
 pub mod bigint;
 pub mod charset;
+pub mod color;
 pub mod keychain;
 pub mod md5;
 pub mod midi;

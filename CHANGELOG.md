@@ -6,6 +6,16 @@ Todas las versiones notables de raylang. El formato sigue el espíritu de
 
 ## Sin publicar
 
+- **`bridge = "script"`: un canal solo para el `user_script` del programa** (ray-surf #551). En
+  una ventana o vista con web ajena, la página no recibe `window.ray` y el `user_script` recibe
+  un `ray` privado: solo lo que ese `ray` envía llega al programa. Antes un script podía borrar
+  `window.ray`, pero la página seguía alcanzando el canal nativo de debajo y sus mensajes
+  llegaban igual; la app tenía que firmarlos a mano. En macOS, Linux y Windows.
+- **`ui.focus(ventana)` devuelve el teclado a la página de la ventana** (ray-surf #550). Tras
+  `ui.focus(vista)` o un clic en una vista, enfocar la ventana la traía al frente pero el
+  teclado seguía en la vista.
+- **`ViewOptions.transparent`** (ray-surf #550, solo macOS): una vista que no pinta fondo, para
+  que una tarjeta dibujada por la página flote con su sombra sobre lo que hay debajo.
 - **Las funciones de color de `std/ui` leen colores CSS** (ray-elements #546). El fondo, la
   barra de título y el acento solo aceptaban `#rrggbb`; ahora leen también `#rgb`, `rgb()`,
   `hsl()`, `color(srgb …)`, `color(display-p3 …)`, `oklch()`, `oklab()`, `lab()` y `lch()`: lo

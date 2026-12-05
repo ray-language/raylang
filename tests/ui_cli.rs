@@ -2492,7 +2492,7 @@ fn main() {
     for engine in [&["run", "prog.ray"][..], &["run", "--interp", "prog.ray"][..]] {
         let out = Command::new(env!("CARGO_BIN_EXE_ray")).args(engine).current_dir(&base).env("RAY_UI_BACKEND", "headless").env("RAY_UI_TRACE", "1").env("RAY_UI_MSG", "hello").output().unwrap();
         let err = String::from_utf8_lossy(&out.stderr);
-        assert_eq!(String::from_utf8_lossy(&out.stdout), "message true false hello\nui: unsupported bridge 'nope' (\"\", off)\n", "{engine:?}\n{err}");
+        assert_eq!(String::from_utf8_lossy(&out.stdout), "message true false hello\nui: unsupported bridge 'nope' (\"\", off, script)\n", "{engine:?}\n{err}");
         assert!(err.contains("[ui] bridge ") && err.contains(" off"), "{engine:?}\n{err}");
     }
 }
@@ -2733,4 +2733,59 @@ fn main() {
         // El acento sale ya como `#rrggbb`: es lo que entienden los shells.
         assert!(err.contains("[ui] accent ") && err.contains(" #ff0000"), "{engine:?}\n{err}");
     }
+}
+
+/// ray-surf #551: `bridge = "script"` — lo que llega por el canal nativo sin la firma del user
+/// script se descarta (headless inyecta un mensaje sin firmar con RAY_UI_MSG, uno por ventana);
+/// vale para ventanas y para vistas; con `RAY_UI_BACKEND=http` es `Err`. En VM e intérprete.
+#[test]
+fn a_window_in_script_mode_drops_what_its_page_sends_unsigned() {
+    let base = tmp("bridge_script");
+    std::fs::write(
+        base.join("prog.ray"),
+        r##"import std/ui;
+fn main() {
+    var o = ui.options(300, 200);
+    o.bridge = "script";
+    o.user_script = "ray.send('hello')";
+    let guarded = ui.open_with("foreign", "about:blank", o).unwrap();
+    let own = ui.open("own", "about:blank", 300, 200).unwrap();
+    var v = ui.view_options(0, 0, 10, 10);
+    v.url = "about:blank";
+    v.bridge = "script";
+    v.transparent = true;
+    print(ui.add_view(own, v).is_ok());
+    var go = true;
+    while (go) {
+        match (ui.next_event_timeout(200)) {
+            Result.Ok(Option.Some(e)) => print("${e.kind} ${e.window == own} ${e.window == guarded} ${e.tag}"),
+            _ => { go = false; }
+        }
+    }
+    print(ui.reply(guarded, 1, "answer"));
+}
+"##,
+    )
+    .unwrap();
+    for engine in [&["run", "prog.ray"][..], &["run", "--interp", "prog.ray"][..]] {
+        let out = Command::new(env!("CARGO_BIN_EXE_ray")).args(engine).current_dir(&base).env("RAY_UI_BACKEND", "headless").env("RAY_UI_TRACE", "1").env("RAY_UI_MSG", "hello").output().unwrap();
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(String::from_utf8_lossy(&out.stdout), "true\nmessage true false hello\nResult.Ok(0)\n", "{engine:?}\n{err}");
+        assert!(err.contains("[ui] bridge ") && err.contains(" script"), "{engine:?}\n{err}");
+        // La respuesta va por la función privada, con la clave: nunca por `window.ray`.
+        assert!(err.contains("window.__ray_deliver(\"") && !err.contains("window.ray._deliver(1"), "{engine:?}\n{err}");
+    }
+    std::fs::write(
+        base.join("http.ray"),
+        r##"import std/ui;
+fn main() {
+    var o = ui.options(300, 200);
+    o.bridge = "script";
+    match (ui.open_with("foreign", "ray://app/index.html", o)) { Result.Ok(_) => print("opened"), Result.Err(e) => print(e) }
+}
+"##,
+    )
+    .unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_ray")).args(["run", "http.ray"]).current_dir(&base).env("RAY_UI_BACKEND", "http").env("RAY_UI_HTTP_PORT", "0").output().unwrap();
+    assert_eq!(String::from_utf8_lossy(&out.stdout), "ui: RAY_UI_BACKEND=http has no bridge = \"script\" (its pages talk over HTTP)\n", "{}", String::from_utf8_lossy(&out.stderr));
 }

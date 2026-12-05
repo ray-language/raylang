@@ -184,8 +184,21 @@ pub fn open(title: string, url: string, width: int, height: int) -> Result<int, 
 /// (`history.pushState`, a `#fragment`); and `title` with the page's title every time it changes
 /// (it usually arrives right after `load` `"finish"`). `user_script` is JavaScript the window runs at the START of every
 /// document it loads, in the main frame, before the page's own scripts and with `window.ray`
-/// already there (unless `bridge` is `"off"`): the way to prepare a page you did not write
-/// without polling `eval_js`. The script runs inside a block: put what the page should see on
+/// already there (unless `bridge` is `"off"` or `"script"`): the way to prepare a page you did not write
+/// without polling `eval_js`. `bridge = "script"` (ray-surf #551) is for a window that shows web you did not
+/// write AND runs a `user_script` of yours that must talk to the program — a browser's shim:
+/// the page gets no `window.ray`, the script gets a private `ray` (a variable of the script,
+/// with `send` and `request` like `window.ray`'s) and only what that `ray` sends reaches the
+/// program as `message` events; `reply` answers its requests. Deleting `window.ray` from a
+/// script under the default bridge does NOT do this: the native channel under it stays within
+/// the page's reach (`window.webkit.messageHandlers.ray` on macOS and Linux,
+/// `window.chrome.webview` on Windows), and whatever the page posts there arrives as a
+/// `message` of that window. In script mode each window signs its script's messages with a key
+/// the page cannot read, and unsigned ones are dropped (also the drag and zoom requests of
+/// `data-ray-drag`, and on Windows the file drops of `accept_drops`). The script runs inside a
+/// function there, so nothing of it lands on `window` unless it puts it; it still shares the
+/// page's JavaScript world, so what it reads from the page (the DOM, built-ins the page may
+/// have replaced) is the page's word. `eval_js` keeps running in the page. The script runs inside a block: put what the page should see on
 /// `window` (or declare it with `var`); a top-level `let`, `const` or `class` stays inside the
 /// script, and a `"use strict"` directive has no effect. Both are desktop only. `transparent = true` and `corner_radius`
 /// (ray-surf #537, macOS only for now; ignored elsewhere) shape a window, usually a
@@ -315,7 +328,10 @@ fn escape_option(s: string) -> string {
 /// proportion between the two margins (a centred view stays centred); the default is
 /// `"left,top"`. `background` is `"#rrggbb"`, or `""`
 /// for the theme's default background (it follows light and dark mode on macOS and Linux; on
-/// Windows it is the system's window color, which does not change with dark mode). `corner_radius` and
+/// Windows it is the system's window color, which does not change with dark mode). `transparent = true`
+/// (macOS only for now; ignored elsewhere) makes the view paint no background: wherever its
+/// page is transparent, what lies under the view shows through — a popover drawn by the page
+/// as a rounded card with its shadow, floating over the window's page. `corner_radius` and
 /// `corners` round the view as in `WindowOptions`. `bridge`, `page_events` and `user_script`
 /// are those of `WindowOptions`, for the view's page.
 ///
@@ -334,6 +350,7 @@ pub struct ViewOptions {
     anchor: string,
     url: string,
     background: string,
+    transparent: bool,
     corner_radius: int,
     corners: string,
     bridge: string,
@@ -352,6 +369,7 @@ pub fn view_options(x: int, y: int, width: int, height: int) -> ViewOptions {
         anchor: "left,top",
         url: "",
         background: "",
+        transparent: false,
         corner_radius: 0,
         corners: "",
         bridge: "",
@@ -380,6 +398,8 @@ pub fn add_view(window: int, o: ViewOptions) -> Result<int, string> {
         + escape_option(o.anchor)
         + ";background="
         + escape_option(o.background)
+        + ";transparent="
+        + if (o.transparent) { "1" } else { "0" }
         + ";corner_radius="
         + to_string(o.corner_radius)
         + ";corners="

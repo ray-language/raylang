@@ -139,7 +139,21 @@ pub fn js_string_literal(s: &str, out: &mut String) {
 /// (`as_json` = la página recibe `JSON.parse(value)`, un objeto, vía `_deliver_json`). Construye
 /// el `eval_js` aquí, en una pasada nativa, sin pasar por strings de raylang.
 pub fn reply(window: i64, id: i64, value: &str, as_json: bool) -> Result<(), String> {
-    let mut js = String::with_capacity(value.len() + 40);
+    let mut js = String::with_capacity(value.len() + 80);
+    // ray-surf #551: en modo script no hay `window.ray`: la respuesta va a la función privada,
+    // con la clave (la página no puede leer lo que se evalúa ni sustituir esa función).
+    if let Some(key) = bridge_key(window) {
+        js.push_str("window.");
+        js.push_str(PRIVATE_DELIVER);
+        js.push_str("(\"");
+        js.push_str(&key);
+        js.push_str("\",");
+        js.push_str(&id.to_string());
+        js.push(',');
+        js_string_literal(value, &mut js);
+        js.push_str(if as_json { ",true)" } else { ",false)" });
+        return eval_js(window, &js);
+    }
     js.push_str(if as_json { "window.ray._deliver_json(" } else { "window.ray._deliver(" });
     js.push_str(&id.to_string());
     js.push(',');
@@ -627,6 +641,95 @@ fn bridge_off() -> &'static Mutex<std::collections::HashSet<i64>> {
     SET.get_or_init(Default::default)
 }
 
+/// ray-surf #551: las ventanas (y vistas) abiertas con `bridge = "script"`, con su clave. Su
+/// página puede ser de cualquiera y no recibe `window.ray`; el `user_script` del programa
+/// recibe un `ray` privado que firma cada mensaje con esta clave, y lo que llegue sin ella por
+/// el canal nativo se descarta.
+fn bridge_keys() -> &'static Mutex<HashMap<i64, String>> {
+    static MAP: OnceLock<Mutex<HashMap<i64, String>>> = OnceLock::new();
+    MAP.get_or_init(Default::default)
+}
+
+fn bridge_key(id: i64) -> Option<String> {
+    bridge_keys().lock().unwrap().get(&id).cloned()
+}
+
+/// Una clave nueva: 128 bits de la std (SipHash con semilla del sistema), como el token del
+/// servidor de páginas.
+fn new_bridge_key() -> String {
+    use std::hash::{BuildHasher, Hasher};
+    let mut out = String::new();
+    for _ in 0..2 {
+        out.push_str(&format!("{:016x}", std::collections::hash_map::RandomState::new().build_hasher().finish()));
+    }
+    out
+}
+
+/// El prefijo con que el `ray` privado firma cada mensaje: `\u{1}k<clave>\u{1}`.
+fn bridge_key_prefix(key: &str) -> String {
+    format!("\u{1}k{key}\u{1}")
+}
+
+/// ray-surf #551: el `user_script` de una ventana en modo script, tal como se inyecta. Va en el
+/// mundo de la página (WebView2 no tiene otro), así que su canal se protege con lo único que la
+/// página no puede tocar:
+/// - la clave vive en una variable de una función: la página no la alcanza;
+/// - el `postMessage` nativo se guarda ligado ANTES de que corra ningún script de la página;
+/// - firmar es concatenar primitivos (`"…" + K + "…" + s`): no llama a nada que la página
+///   pueda sustituir (ni `replace`, ni métodos de `String.prototype`);
+/// - las respuestas llegan por una función no configurable ni escribible de `window`, que
+///   compara la clave: la página no puede cambiarla por otra que la lea, ni falsificar una
+///   respuesta.
+/// El script del programa corre dentro de una función y recibe `ray` como parámetro: nada
+/// suyo queda en `window` salvo que él lo ponga.
+fn private_script_source(key: &str, script: &str) -> String {
+    format!(
+        "(function(){{var K=\"{key}\",w=window,h=(w.webkit&&w.webkit.messageHandlers&&w.webkit.messageHandlers.ray)||(w.chrome&&w.chrome.webview);if(!h)return;\
+var post=h.postMessage.bind(h),S=JSON.stringify,P=JSON.parse,Pr=Promise,p=Object.create(null),n=0;\
+function e(t){{return typeof t===\"string\"?t:S(t)}}function q(s){{post(\"\\u0001k\"+K+\"\\u0001\"+s)}}\
+var ray={{send:function(t){{q(e(t))}},request:function(t){{n=n+1;var i=n;return new Pr(function(r){{p[i]=r;q(\"\\u0001q\\u0001\"+i+\"\\u0001\"+e(t))}})}}}};\
+try{{Object.defineProperty(w,\"{hook}\",{{value:function(k,i,v,j){{if(k!==K)return;var r=p[i];if(r){{delete p[i];r(j?P(v):v)}}}}}})}}catch(x){{}}\
+(function(ray){{\n{script}\n}})(ray)}})();",
+        hook = PRIVATE_DELIVER,
+    )
+}
+
+/// El nombre de la función de `window` por la que llegan las respuestas en modo script.
+const PRIVATE_DELIVER: &str = "__ray_deliver";
+
+/// ¿Recibe la página de esta ventana el shim (`window.ray`)? No con el puente apagado ni en
+/// modo script.
+#[allow(dead_code)] // lo usan los backends que deciden por id (Windows, el servidor de páginas)
+fn injects_shim(id: i64) -> bool {
+    !bridge_is_off(id) && bridge_key(id).is_none()
+}
+
+/// ¿Se descarta sin mirar lo que la página de `id` mandó por el canal nativo? Sí con el puente
+/// apagado, y en modo script todo lo que no venga firmado: ni mensajes, ni órdenes de arrastre
+/// o zoom, ni sueltas.
+#[allow(dead_code)] // en headless nadie recibe del canal nativo
+fn drops_page_message(id: i64, body: &str) -> bool {
+    if bridge_is_off(id) {
+        return true;
+    }
+    match bridge_key(id) {
+        Some(key) => !body.starts_with(&bridge_key_prefix(&key)),
+        None => false,
+    }
+}
+
+/// Arma el modo script de una ventana o vista: guarda su clave y devuelve el `user_script` que
+/// hay que inyectar en lugar del que dio el programa.
+fn arm_private_bridge(id: i64, user_script: &str) -> String {
+    let key = new_bridge_key();
+    let source = private_script_source(&key, user_script);
+    bridge_keys().lock().unwrap().insert(id, key);
+    if ui_trace() {
+        eprintln!("[ui] bridge {id} script");
+    }
+    source
+}
+
 /// ray-surf #528: `page_events` y `user_script` de las ventanas que los pidieron, por id.
 fn page_setups() -> &'static Mutex<HashMap<i64, (bool, String)>> {
     static MAP: OnceLock<Mutex<HashMap<i64, (bool, String)>>> = OnceLock::new();
@@ -653,8 +756,17 @@ fn bridge_is_off(id: i64) -> bool {
 /// tenga el puente apagado.
 fn push_page_message(id: i64, body: &str) {
     // Una ventana ya cerrada tampoco habla: su página sigue viva hasta que muere la ventana nativa.
-    if !window_gone(id) && !bridge_is_off(id) {
-        push_event("message", id, body);
+    if window_gone(id) || bridge_is_off(id) {
+        return;
+    }
+    // ray-surf #551: en modo script solo cuenta lo que firma el `ray` privado del user script.
+    match bridge_key(id) {
+        Some(key) => {
+            if let Some(signed) = body.strip_prefix(&bridge_key_prefix(&key)) {
+                push_event("message", id, signed);
+            }
+        }
+        None => push_event("message", id, body),
     }
 }
 
@@ -697,6 +809,7 @@ fn forget_window(id: i64) {
     closed_ids().lock().unwrap().insert(id);
     page_server::close(id);
     bridge_off().lock().unwrap().remove(&id);
+    bridge_keys().lock().unwrap().remove(&id);
     page_setups().lock().unwrap().remove(&id);
 }
 
@@ -757,6 +870,9 @@ pub struct ViewOptions {
     pub url: String,
     /// `#rrggbb`, o `""` = el fondo por defecto del tema (sigue al modo claro/oscuro).
     pub background: String,
+    /// La vista no pinta fondo: donde su página es transparente se ve lo que tiene debajo (la
+    /// página de la ventana u otra vista). Solo macOS, como `WindowOptions.transparent`.
+    pub transparent: bool,
     pub corner_radius: i64,
     pub corners: String,
     pub bridge: String,
@@ -790,6 +906,7 @@ fn parse_view_options(spec: &str) -> Result<ViewOptions, String> {
             "anchor" => o.anchor = unescape_option(v),
             "url" => o.url = unescape_option(v),
             "background" => o.background = unescape_option(v),
+            "transparent" => o.transparent = v == "1",
             "corner_radius" => o.corner_radius = int()?,
             "corners" => o.corners = unescape_option(v),
             "bridge" => o.bridge = unescape_option(v),
@@ -811,8 +928,8 @@ fn parse_view_options(spec: &str) -> Result<ViewOptions, String> {
     if !o.corners.is_empty() && !o.corners.split(',').all(|c| matches!(c.trim(), "tl" | "tr" | "bl" | "br")) {
         return Err(format!("ui: unsupported corners '{}' (a list of tl, tr, bl, br)", o.corners));
     }
-    if !matches!(o.bridge.as_str(), "" | "off") {
-        return Err(format!("ui: unsupported bridge '{}' (\"\", off)", o.bridge));
+    if !matches!(o.bridge.as_str(), "" | "off" | "script") {
+        return Err(format!("ui: unsupported bridge '{}' (\"\", off, script)", o.bridge));
     }
     Ok(o)
 }
@@ -830,7 +947,11 @@ fn check_view_frame(x: i64, y: i64, width: i64, height: i64) -> Result<(), Strin
 /// ray-surf #550: crea una vista dentro de la ventana `window`, con el handle `id` que el host
 /// ya reservó. La vista nace encima de las que hubiera.
 pub fn add_view(id: i64, window: i64, spec: &str) -> Result<(), String> {
-    let opts = parse_view_options(spec)?;
+    let mut opts = parse_view_options(spec)?;
+    // ray-surf #551: en modo script el user script que se inyecta es el privado.
+    if opts.bridge == "script" {
+        opts.user_script = arm_private_bridge(id, &opts.user_script);
+    }
     let added = add_view_registered(id, window, &opts);
     if added.is_err() {
         forget_window(id);
@@ -2094,8 +2215,8 @@ pub fn apply_extra(opts: &mut WindowOptions, text: &str) -> Result<(), String> {
     if !opts.corners.is_empty() && !opts.corners.split(',').all(|c| matches!(c.trim(), "tl" | "tr" | "bl" | "br")) {
         return Err(format!("ui: unsupported corners '{}' (a list of tl, tr, bl, br)", opts.corners));
     }
-    if !matches!(opts.bridge.as_str(), "" | "off") {
-        return Err(format!("ui: unsupported bridge '{}' (\"\", off)", opts.bridge));
+    if !matches!(opts.bridge.as_str(), "" | "off" | "script") {
+        return Err(format!("ui: unsupported bridge '{}' (\"\", off, script)", opts.bridge));
     }
     if !matches!(opts.menu_bar.as_str(), "" | "show" | "hide") {
         return Err(format!("ui: unsupported menu_bar '{}' (\"\", show, hide)", opts.menu_bar));
@@ -2908,6 +3029,21 @@ pub fn open_window_with(id: i64, title: &str, url: &str, opts: &WindowOptions) -
 }
 
 fn open_placed(id: i64, title: &str, url: &str, opts: &WindowOptions) -> Result<(), String> {
+    // ray-surf #551: en modo script el user script que se inyecta es el privado.
+    #[cfg(any(target_os = "ios", target_os = "android", feature = "ui-shell"))]
+    let desktop = !shell::active() || headless();
+    #[cfg(not(any(target_os = "ios", target_os = "android", feature = "ui-shell")))]
+    let desktop = true;
+    let armed;
+    let opts = if opts.bridge == "script" && desktop {
+        if page_server::enabled() {
+            return Err("ui: RAY_UI_BACKEND=http has no bridge = \"script\" (its pages talk over HTTP)".to_string());
+        }
+        armed = WindowOptions { user_script: arm_private_bridge(id, &opts.user_script), ..opts.clone() };
+        &armed
+    } else {
+        opts
+    };
     let opened = open_registered(id, title, url, opts);
     if opened.is_err() {
         forget_window(id);
@@ -4427,25 +4563,28 @@ pub fn focus_window(id: i64) -> Result<(), String> {
             // vista con el ratón tampoco lo emite.
             Ok(())
         }
+        // ray-surf #550: enfocar la ventana devuelve el teclado a SU página (lo tenía una de
+        // sus vistas tras `focus(vista)` o un clic en ella). Una ventana sin página no tiene a
+        // quién dárselo: solo viene al frente.
         #[cfg(target_os = "macos")]
-        Some(WinState { win: Win::Mac { window, .. }, .. }) => {
-            let w = *window;
+        Some(WinState { win: Win::Mac { window, webview, .. }, .. }) => {
+            let (w, v) = (*window, *webview);
             drop(map);
-            mac::focus_window_async(w);
+            mac::focus_window_async(w, if pageless().lock().unwrap().contains(&id) { 0 } else { v });
             Ok(())
         }
         #[cfg(target_os = "linux")]
-        Some(WinState { win: Win::Gtk { window, alive, .. }, .. }) => {
-            let (w, alive) = (*window, alive.clone());
+        Some(WinState { win: Win::Gtk { window, webview, alive }, .. }) => {
+            let (w, v, alive) = (*window, *webview, alive.clone());
             drop(map);
-            gtk::focus_window_async(w, alive);
+            gtk::focus_window_async(w, if pageless().lock().unwrap().contains(&id) { 0 } else { v }, alive);
             Ok(())
         }
         #[cfg(windows)]
         Some(WinState { win: Win::Windows { hwnd, alive }, .. }) => {
             let (h, alive) = (*hwnd, alive.clone());
             drop(map);
-            win::focus_window_async(h, alive);
+            win::focus_window_async(h, alive, !pageless().lock().unwrap().contains(&id));
             Ok(())
         }
     }
@@ -6848,7 +6987,8 @@ mod mac {
                     })
                 };
                 // ray-surf #529: con el puente apagado la página no mueve la ventana ni nada.
-                if found.is_some_and(super::bridge_is_off) {
+                // ray-surf #551: y en modo script, lo que no venga firmado.
+                if found.is_some_and(|id| super::drops_page_message(id, &body)) {
                     return;
                 }
                 if body == super::SHIM_DRAG || body == super::SHIM_ZOOM {
@@ -8073,6 +8213,10 @@ mod mac {
                     None => get(cls(b"NSColor\0"), sel(b"windowBackgroundColor\0")),
                 };
                 set_id(view, sel(b"setFillColor:\0"), fill);
+                // Una vista transparente no pinta su relleno: se ve lo que tiene debajo.
+                if opts.transparent {
+                    set_bool(view, sel(b"setTransparent:\0"), 1);
+                }
                 // Los anclajes → la máscara de autoajuste (NSViewMinXMargin = 1, WidthSizable = 2,
                 // MaxXMargin = 4, MinYMargin = 8, HeightSizable = 16, MaxYMargin = 32; en AppKit
                 // MinY es el margen de ABAJO). Anclada a dos bordes opuestos, se estira; a uno, se
@@ -8139,7 +8283,18 @@ mod mac {
                     };
                     // El color pedido, también bajo la página hasta que pinte (como en una
                     // ventana); sin color, el webview pinta su blanco de siempre.
-                    if let Some(rgb) = super::parse_rgb(&opts.background) {
+                    if opts.transparent {
+                        // La página decide qué se ve, como en una ventana transparente (#537).
+                        let class_item: MsgId = std::mem::transmute(msg_send());
+                        let id_bool: MsgIdBool = std::mem::transmute(msg_send());
+                        let set_value: MsgVoidIdId = std::mem::transmute(msg_send());
+                        let responds: MsgBoolSel = std::mem::transmute(msg_send());
+                        let no = id_bool(cls(b"NSNumber\0"), sel(b"numberWithBool:\0"), 0);
+                        set_value(webview, sel(b"setValue:forKey:\0"), no, nsstring("drawsBackground"));
+                        if responds(webview, sel(b"respondsToSelector:\0"), sel(b"setUnderPageBackgroundColor:\0")) != 0 {
+                            set_id(webview, sel(b"setUnderPageBackgroundColor:\0"), class_item(cls(b"NSColor\0"), sel(b"clearColor\0")));
+                        }
+                    } else if let Some(rgb) = super::parse_rgb(&opts.background) {
                         apply_background(std::ptr::null_mut(), webview, Some(rgb), false);
                     }
                     // La caja ajusta su contenido a su tamaño.
@@ -8349,8 +8504,9 @@ mod mac {
                     0,
                     1,
                 );
-                // ray-surf #529: con el puente apagado la página no recibe `window.ray`.
-                if bridge != "off" {
+                // ray-surf #529: con el puente apagado la página no recibe `window.ray`; en
+                // modo script tampoco (#551: lo recibe el user script, privado).
+                if bridge.is_empty() {
                     set_id(ucc, sel(b"addUserScript:\0"), script);
                 }
                 plain(script, sel(b"release\0")); // el controller lo retiene
@@ -9071,7 +9227,9 @@ mod mac {
         });
     }
 
-    pub(super) fn focus_window_async(window: usize) {
+    /// `webview` = la página de la ventana, o 0 si no tiene: tras venir al frente, el teclado
+    /// es suyo (ray-surf #550: lo tenía una vista).
+    pub(super) fn focus_window_async(window: usize, webview: usize) {
         on_main(move || unsafe {
             let set_id: MsgVoidId = std::mem::transmute(msg_send());
             let set_bool: MsgVoidBool = std::mem::transmute(msg_send());
@@ -9079,6 +9237,10 @@ mod mac {
             let app = shared(cls(b"NSApplication\0"), sel(b"sharedApplication\0"));
             set_bool(app, sel(b"activateIgnoringOtherApps:\0"), 1);
             set_id(window as Id, sel(b"makeKeyAndOrderFront:\0"), std::ptr::null_mut());
+            if webview != 0 {
+                let first: MsgBoolId = std::mem::transmute(msg_send());
+                let _ = first(window as Id, sel(b"makeFirstResponder:\0"), webview as Id);
+            }
         });
     }
 
@@ -10869,8 +11031,7 @@ mod gtk {
     extern "C" fn on_script_message(_mgr: Widget, jsres: *mut c_void, data: *mut c_void) {
         // SAFETY: `data` es el MsgCtx de open_window; vive hasta el GClosureNotify.
         let ctx = unsafe { &*(data as *const MsgCtx) };
-        // ray-surf #529: con el puente apagado, tampoco los mensajes de control.
-        if !ctx.alive.load(Ordering::SeqCst) || super::bridge_is_off(ctx.id) {
+        if !ctx.alive.load(Ordering::SeqCst) {
             return;
         }
         let Ok(api) = api().as_ref() else { return };
@@ -10896,6 +11057,11 @@ mod gtk {
             (api.g_free)(c as *mut c_void);
             s
         };
+        // ray-surf #529: con el puente apagado, tampoco los mensajes de control; #551: en modo
+        // script, nada que no venga firmado.
+        if super::drops_page_message(ctx.id, &owned) {
+            return;
+        }
         // M328: los mensajes de control del shim (arrastre/zoom) no llegan al programa; GTK no
         // los implementa todavía (borderless sin arrastre, como antes).
         if owned == super::SHIM_DRAG || owned == super::SHIM_ZOOM {
@@ -11299,7 +11465,7 @@ mod gtk {
                     let shim = std::ffi::CString::new(super::RAY_JS_SHIM).unwrap();
                     let script = script_new(shim.as_ptr(), 1, 0, std::ptr::null(), std::ptr::null());
                     // ray-surf #529: con el puente apagado la página no recibe `window.ray`.
-                    if !script.is_null() && bridge != "off" {
+                    if !script.is_null() && bridge.is_empty() {
                         add_script(ucm, script);
                     }
                     // ray-surf #528: el script del programa, tras el shim y antes que los de
@@ -12214,7 +12380,9 @@ mod gtk {
         })
     }
 
-    pub(super) fn focus_window_async(window: usize, alive: Arc<AtomicBool>) {
+    /// `webview` = la página de la ventana, o 0 si no tiene: tras venir al frente, el teclado
+    /// es suyo (ray-surf #550: lo tenía una vista).
+    pub(super) fn focus_window_async(window: usize, webview: usize, alive: Arc<AtomicBool>) {
         on_main(move || {
             if !alive.load(Ordering::SeqCst) {
                 return;
@@ -12223,6 +12391,10 @@ mod gtk {
             if let Some(present) = api.window_present {
                 // SAFETY: ventana viva, hilo del loop.
                 unsafe { present(window as Widget) };
+            }
+            if webview != 0 && let Some(grab) = view_api().grab_focus {
+                // SAFETY: la bandera de vida de la ventana cubre a su webview.
+                unsafe { grab(webview as Widget) };
             }
         });
     }
@@ -12377,7 +12549,7 @@ mod page_server {
         let (_, user_script) = super::page_setup(window);
         let user = if user_script.is_empty() { String::new() } else { format!("<script>{}</script>", super::user_script_source(&user_script).replace("</script", "<\\/script")) };
         // ray-surf #529: una ventana con el puente apagado no recibe `window.ray`.
-        if super::bridge_is_off(window) {
+        if !super::injects_shim(window) {
             return user;
         }
         let bridge = format!(
@@ -14870,7 +15042,7 @@ mod win {
         }
         // El shim, antes de que cargue cualquier documento (fire-and-forget: no se espera el id).
         // ray-surf #529: con el puente apagado la página no recibe `window.ray`.
-        if !super::bridge_is_off(id) {
+        if super::injects_shim(id) {
             let js = wide(&shim());
             let wv = webview.clone();
             let _ = AddScriptToExecuteOnDocumentCreatedCompletedHandler::wait_for_async_operation(
@@ -15067,8 +15239,9 @@ mod win {
                             let message = CoTaskMemPWSTR::from(message);
                             let text = message.to_string();
                             // ray-surf #529: con el puente apagado la página no entrega nada: ni
-                            // mensajes, ni sueltas, ni órdenes de arrastre o zoom.
-                            if super::bridge_is_off(id) {
+                            // mensajes, ni sueltas, ni órdenes de arrastre o zoom. #551: en modo
+                            // script, solo lo que firma el user script.
+                            if super::drops_page_message(id, &text) {
                                 return Ok(());
                             }
                             // ray-sublime #436: una suelta de archivos que entrega nuestro script.
@@ -16020,7 +16193,9 @@ window.chrome.webview.postMessageWithAdditionalObjects('\u001fray-drop:'+Math.ro
         });
     }
 
-    pub(super) fn focus_window_async(hwnd: usize, alive: Arc<AtomicBool>) {
+    /// `to_page`: la ventana tiene página y, tras venir al frente, el teclado es suyo
+    /// (ray-surf #550: lo tenía una vista).
+    pub(super) fn focus_window_async(hwnd: usize, alive: Arc<AtomicBool>, to_page: bool) {
         on_main(move || {
             if !alive.load(Ordering::SeqCst) {
                 return;
@@ -16032,6 +16207,15 @@ window.chrome.webview.postMessageWithAdditionalObjects('\u001fray-drop:'+Math.ro
                     let _ = ShowWindow(h, SW_RESTORE);
                 }
                 let _ = SetForegroundWindow(h);
+                if to_page {
+                    let _ = windows::Win32::UI::Input::KeyboardAndMouse::SetFocus(Some(h));
+                    let ctx_ptr = GetWindowLongPtrW(h, GWLP_USERDATA) as *mut WinCtx;
+                    if !ctx_ptr.is_null()
+                        && let Some(c) = &(*ctx_ptr).controller
+                    {
+                        let _ = c.MoveFocus(COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC);
+                    }
+                }
             }
         });
     }
@@ -16191,5 +16375,35 @@ window.chrome.webview.postMessageWithAdditionalObjects('\u001fray-drop:'+Math.ro
                 Ok(map(r, last))
             }
         })
+    }
+}
+
+#[cfg(test)]
+mod private_bridge_tests {
+    use super::*;
+
+    /// ray-surf #551: en modo script solo pasa lo que lleva la clave de la ventana.
+    #[test]
+    fn only_signed_messages_pass_in_script_mode() {
+        let id = 9_000_551;
+        let source = arm_private_bridge(id, "ray.send('x')");
+        let key = bridge_key(id).expect("la clave quedó guardada");
+        assert_eq!(key.len(), 32);
+        assert!(source.contains(&format!("var K=\"{key}\"")) && source.contains("ray.send('x')") && source.contains("__ray_deliver"), "{source}");
+        assert!(drops_page_message(id, "forged"));
+        assert!(drops_page_message(id, SHIM_DRAG));
+        assert!(drops_page_message(id, "\u{1}k00000000000000000000000000000000\u{1}forged"));
+        assert!(!drops_page_message(id, &format!("\u{1}k{key}\u{1}real")));
+        assert!(!injects_shim(id));
+        // Otra ventana, sin modo script: todo pasa y recibe el shim.
+        assert!(!drops_page_message(id + 1, "anything") && injects_shim(id + 1));
+        // Cada ventana, su clave.
+        arm_private_bridge(id + 2, "");
+        assert_ne!(bridge_key(id + 2), Some(key));
+        forget_window(id);
+        forget_window(id + 2);
+        assert!(bridge_key(id).is_none());
+        closed_ids().lock().unwrap().remove(&id);
+        closed_ids().lock().unwrap().remove(&(id + 2));
     }
 }

@@ -203,6 +203,34 @@ No hay TLS ni autenticación: cualquier proceso local puede leer las páginas, i
 los archivos del proyecto. Un programa con secretos en sus páginas no debe correr en este modo
 en una máquina compartida.
 
+### El puente en modo script (`bridge = "script"`, ray-surf #551)
+
+Para una ventana con web ajena en la que un `user_script` del programa tiene que hablar con él.
+El script corre en el mismo mundo JavaScript que la página (WebView2 no tiene mundos aislados, y
+se eligió un solo mecanismo para los tres sistemas), así que la garantía es acotada y hay que
+decir cuál es.
+
+**Qué garantiza.** La página no puede hacer llegar un mensaje al programa ni falsificar la
+respuesta a una petición del script.
+
+- Cada ventana tiene una clave de 128 bits (la misma fuente que el token del servidor de
+  páginas). Vive en una variable de la función que envuelve al script: la página no la alcanza.
+- El script firma con concatenación de primitivos y llama a un `postMessage` nativo guardado
+  ligado antes de que corra ningún script de la página: ni la clave ni el mensaje pasan por una
+  función que la página pueda haber sustituido.
+- El runtime descarta, en el punto común de entrada, todo lo que no llegue firmado: mensajes,
+  peticiones, y también las órdenes de arrastre y zoom y las sueltas de archivos de Windows.
+- Las respuestas (`ui.reply`) entran por una función de `window` no configurable ni escribible,
+  definida antes que la página, que compara la clave. La página puede llamarla, pero sin la
+  clave no hace nada; y no puede cambiarla por otra que lea la clave al evaluarse la respuesta.
+
+**Qué no garantiza.** Lo que el script LEA de la página es palabra de la página: el DOM, y los
+objetos del lenguaje que la página haya sustituido (`JSON.stringify` al serializar un objeto que
+el script envía, `Promise.prototype.then` al esperar una respuesta). Un script que decide algo
+sensible debe mandar cadenas que él mismo construye y decidir en el programa, no en la página.
+`ui.eval_js` sigue corriendo en la página. Un mundo aislado (`WKContentWorld`, los mundos de
+script de WebKitGTK) cerraría también eso en macOS y Linux; queda anotado en DESIGN §515.
+
 ### Procesos que lanza `std/ui` (M235)
 
 `ui.open_path`/`ui.reveal` arrancan el lanzador del escritorio (`open`, `xdg-open`, `dbus-send`,

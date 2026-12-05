@@ -474,18 +474,27 @@ fn main() {
   de ventana (título, menús, pantalla completa) da `Err` sobre una vista.
 
 Cerrar una ventana cierra antes sus vistas, y cada una emite su `closed`. Las vistas existen en
-macOS, Linux y Windows; las esquinas redondeadas de una vista (`corner_radius`), solo en macOS.
+macOS, Linux y Windows; las esquinas redondeadas de una vista (`corner_radius`) y la vista
+transparente (`transparent = true`: no pinta fondo y deja ver lo que tiene debajo donde su página
+es transparente, para una tarjeta con su sombra), solo en macOS. `ui.focus(vista)` le da el
+teclado a la vista y `ui.focus(ventana)` se lo devuelve a la página de la ventana.
 
 ### Ventanas que muestran web ajena
 
 Una ventana puede cargar páginas que no escribiste: la pestaña de un navegador, un inicio de
-sesión OAuth, un lector. Cuatro opciones de `WindowOptions` están pensadas para eso:
+sesión OAuth, un lector. Estas opciones de `WindowOptions` están pensadas para eso:
 
 - **`bridge = "off"`.** Por defecto toda página que la ventana cargue recibe `window.ray`,
   también una de otro origen a la que navegue, y lo que mande llega a tu programa como evento
   `message`. Con `"off"` la página no recibe `window.ray` y lo que envíe se descarta. Ponlo en
   cualquier ventana con web ajena, y no pases los eventos de una ventana así a código que actúe
   sobre ellos, como el puente de `elements`.
+- **`bridge = "script"`.** Para web ajena con un `user_script` tuyo que tiene que hablar con el
+  programa, como el script de un navegador que lee la página. La página no recibe `window.ray`;
+  el script recibe un `ray` privado, una variable suya con `send` y `request`, y solo lo que
+  ese `ray` envía llega como evento `message`. Borrar `window.ray` a mano con el puente por
+  defecto no basta: el canal nativo que hay debajo sigue al alcance de la página. El script
+  comparte el mundo JavaScript de la página, así que lo que lea de ella es palabra de la página.
 - **`page_events = true`.** La ventana cuenta lo que hace su página: `load` con tag `start`,
   `finish` o `fail`; `navigation` con la URL, también cuando la página la cambia sin recargar
   (`history.pushState`); y `title` con el título cada vez que cambia.
@@ -497,7 +506,7 @@ sesión OAuth, un lector. Cuatro opciones de `WindowOptions` están pensadas par
   transparente no pinta fondo, y `corner_radius` con `corners = "bl,br"` redondea las esquinas
   de su contenido: una ventana hija puesta sobre la madre ya no tapa sus esquinas redondeadas.
 
-Las cuatro son solo de escritorio.
+Todas son solo de escritorio.
 
 Con `full_content`, en macOS, la página reserva la franja de la barra con
 `window.ray.titlebar_height` y marca con el atributo `data-ray-drag` el elemento que arrastra la

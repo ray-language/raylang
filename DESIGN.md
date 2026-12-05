@@ -23813,3 +23813,66 @@ llega ya como `#rrggbb`: sus plantillas no cambian).
 `oklch`, `oklab`, `lab`, `lch` y `xyz`; el blanco en cada espacio; un P3 saturado que se
 recorta; el `oklch(52% 0.13 145)` del hallazgo, que da su `#2e7d32`. Test headless de
 `set_background`, `set_titlebar_color` y `set_accent` con las formas nuevas, en VM e intérprete.
+
+## 515. Un canal solo para el script del programa: `bridge = "script"` (ray-surf #551, dic 2026)
+
+**El problema.** Un navegador inyecta su propio script en cada pestaña (`user_script`) para leer
+la página y avisar al programa. Con el puente por defecto la página ajena también tiene
+`window.ray`; con `bridge = "off"` no lo tiene nadie, y como `eval_js` no devuelve nada el
+script se queda mudo. Borrar `window.ray` desde el script no arregla nada: el canal nativo de
+debajo (`window.webkit.messageHandlers.ray`, `window.chrome.webview`) no se puede ocultar, y lo
+que la página mande por él llega como `message`. ray-surf lo resolvió firmando sus mensajes con
+una clave aleatoria, apoyado en el nombre interno del manejador.
+
+**Qué se hace.** Lo mismo que hizo la app, dentro del runtime y sin nombres internos a la
+vista: un tercer valor de `bridge`.
+
+- La página no recibe el shim. El `user_script` se inyecta envuelto en una función que le pasa
+  un `ray` privado (`send`, `request`).
+- Cada ventana o vista en este modo tiene una clave de 128 bits. El `ray` privado antepone
+  `\u{1}k<clave>\u{1}` a cada mensaje, y `push_page_message`, el punto común por el que pasan
+  los cuatro backends, solo deja pasar lo firmado y le quita la firma. Lo demás del programa
+  (`as_request`, `reply`) no cambia.
+- Los tres backends descartaban ya «todo» con el puente apagado antes de mirar los mensajes de
+  control; ahora preguntan a `drops_page_message(id, cuerpo)`, que añade «y en modo script, lo
+  que no venga firmado». Así la página tampoco mueve la ventana ni simula una suelta.
+- `ui.reply` no puede usar `window.ray._deliver`: evalúa una llamada a `window.__ray_deliver`
+  con la clave. Esa función es no configurable y no escribible, definida antes que la página.
+
+**Por qué no un mundo aislado.** `WKContentWorld` (macOS) y los mundos de script de WebKitGTK
+darían al script un mundo JavaScript propio, que es más fuerte: la página no podría ni
+sustituirle `JSON`. WebView2 no tiene nada parecido, así que en Windows haría falta la clave
+igualmente, y habría dos mecanismos con garantías distintas bajo el mismo nombre. Se elige
+uno, igual en los tres, cuya garantía cabe en una frase (la página no puede mandar ni falsificar
+respuestas) y cuyo límite se documenta (lo que el script lea de la página es de la página). El
+mundo aislado queda como mejora para macOS y Linux, sin cambiar la API.
+
+**Detalles que importan.**
+- Firmar es `"…" + K + "…" + s` con primitivos, y el envío es un `postMessage` ligado que se
+  guardó al inicio del documento. No se usa `String.prototype.replace` (el shim normal lo usa
+  para quitar NULs): la página podría sustituirlo. Un NUL en un mensaje del modo script corta el
+  mensaje en macOS en vez de desaparecer.
+- Las promesas pendientes van en un objeto sin prototipo: con `{}` la página podría definir
+  setters en `Object.prototype` y quedarse con las funciones que las resuelven.
+- La clave es por ventana y dura lo que ella. `forget_window` la borra.
+- En el teléfono el modo no se arma (allí `user_script` no existe): la ventana se comporta como
+  con el puente por defecto. Con `RAY_UI_BACKEND=http` es `Err`.
+- En Windows las sueltas de `accept_drops` las entrega un script nuestro por el mismo canal, sin
+  firma: en modo script no llegan (como con `"off"`).
+
+**Los dos flecos de las vistas (ray-surf, revisión de la 1.27.124).**
+- `ui.focus(ventana)` traía la ventana al frente pero dejaba el teclado en la vista que lo
+  tuviera. Ahora se lo da a la página de la ventana (`makeFirstResponder:`, `grab_focus`,
+  `SetFocus` + `MoveFocus`); una ventana sin página solo viene al frente.
+- `ViewOptions.transparent`, solo macOS: la caja de la vista no pinta relleno y su webview no
+  pinta su blanco. Para un popover dibujado por la página como tarjeta con sombra.
+
+**Verificación.** Una sonda con una página hostil (`data:`) que intenta: mandar por el canal
+nativo sin clave, con una clave inventada y con forma de petición; pedir un arrastre; llamar a
+`__ray_deliver` con una respuesta falsa; reasignarla y redefinirla. En macOS, en el escritorio
+de la VM de Linux y en la VM de Windows, en una ventana y en una vista: al programa solo le
+llegan los mensajes del script, la respuesta falsa no resuelve nada y la función no se deja
+sustituir. El foco: en macOS y Windows `document.hasFocus()` de cada página cambia como se
+espera tras `focus(vista)` y `focus(ventana)`. En Linux no se pudo comprobar (una ventana
+lanzada por ssh no recibe la activación del escritorio). La vista transparente no se ha visto:
+la pantalla del Mac estaba bloqueada.

@@ -24121,3 +24121,26 @@ comprobación por mensaje y los bloques de AppKit repetidos.
 
 Sin cambiar: el alfa parcial (documentado), el triple estado del parseo de color, las sueltas
 de Windows en modo script, la doble comprobación por mensaje y los bloques de AppKit repetidos.
+
+**Octava tanda: `bridge = "script"` se retira de la 1.27.125.** Sexta tanda seguida con una
+fuga en la pieza, y esta reproducida en un WKWebView real: tras `document.open()` y
+`document.write()` WebKit vuelve a inyectar el user script en el mismo global, donde la página
+ya ha sustituido `Function.prototype.bind`; el script guarda como «`postMessage` ligado» una
+función de la página y le entrega la clave con su primer mensaje. El supuesto de §515 («el
+script corre antes que cualquier código de la página») es falso en ese caso.
+
+Se cerró también (el script no hace nada si su función de entrega ya está en el global), pero
+la decisión es otra: una clave guardada dentro del mundo de la página se defiende ruta a ruta, y
+llevamos seis. La regla de las revisiones dice que una pieza que vuelve con graves se ofrece
+retirar; se ofreció en las tandas 4 y 5 y no hubo respuesta, y publicar una opción de seguridad
+con un fallo reproducido no es una opción. `bridge = "script"` es `Err` («not available yet»)
+y la documentación de usuario lo dice. El código y sus pruebas siguen, detrás de
+`RAY_UI_EXPERIMENTAL_SCRIPT_BRIDGE=1`, porque el trabajo de estas tandas (modo estricto,
+peticiones pendientes, aviso de documento) sirve tal cual para la versión de WebView2, y
+borrarlo sería rehacerlo. Lo que ray-surf #551 pedía queda abierto, con su camino en IDEAS:
+mundo aislado en macOS y Linux, clave solo en Windows. La retirada es un commit aparte, para
+poder revertirlo si se decide lo contrario.
+
+Lo demás de la tanda: «sin color» en una ventana transparente SIN página limpia también el
+fondo de la ventana (macOS), y el tope de peticiones pendientes purga la ventana que más
+tiene, no la que pide.

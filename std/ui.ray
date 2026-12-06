@@ -53,8 +53,7 @@ from std/json import Json;
 /// transition ends; there the traffic lights are gone while in full screen, so a page that
 /// reserves room for them can take it back.
 /// In headless mode opening a window produces no event; `focus(h)` emits "focused", the
-/// env var RAY_UI_MSG injects one "message" per opened window (from its PAGE: a window with
-/// `bridge = "script"` drops it; RAY_UI_SCRIPT_MSG injects one from its user script), and RAY_UI_OPEN (paths
+/// env var RAY_UI_MSG injects one "message" per opened window , and RAY_UI_OPEN (paths
 /// separated by `:`) injects the "open" events once per process (tests).
 pub struct UiEvent {
     kind: string,
@@ -196,28 +195,13 @@ pub fn open(title: string, url: string, width: int, height: int) -> Result<int, 
 /// (`history.pushState`, a `#fragment`); and `title` with the page's title every time it changes
 /// (it usually arrives right after `load` `"finish"`). `user_script` is JavaScript the window runs at the START of every
 /// document it loads, in the main frame, before the page's own scripts and with `window.ray`
-/// already there (unless `bridge` is `"off"` or `"script"`): the way to prepare a page you did not write
-/// without polling `eval_js`. `bridge = "script"` (ray-surf #551) is for a window that shows web you did not
-/// write AND runs a `user_script` of yours that must talk to the program — a browser's shim:
-/// the page gets no `window.ray`, the script gets a private `ray` (a variable of the script,
-/// with `send` and `request` like `window.ray`'s) and only what that `ray` sends reaches the
-/// program as `message` events; `reply` answers its requests. Deleting `window.ray` from a
-/// script under the default bridge does NOT do this: the native channel under it stays within
-/// the page's reach (`window.webkit.messageHandlers.ray` on macOS and Linux,
-/// `window.chrome.webview` on Windows), and whatever the page posts there arrives as a
-/// `message` of that window. In script mode each window signs its script's messages with a key
-/// the page cannot read, and unsigned ones are dropped (also the drag and zoom requests of
-/// `data-ray-drag`; on Windows the file drops travel that way too, so `accept_drops` is an
-/// `Err` there in script mode). The script runs inside a
-/// function there, in strict mode (an undeclared assignment is an error; it is also what keeps
-/// the page from reaching the script's functions through `caller`), so nothing of it lands on
-/// `window` unless it puts it. A function the script hands to the page (an event listener, a
-/// callback) can be called by the page with anything: treat what arrives as data from the web,
-/// not as a command. `reply` answers only a request that this script made and that is still
-/// pending; anything else is an `Err`. It still shares the
-/// page's JavaScript world, so what it reads from the page (the DOM, built-ins the page may
-/// have replaced) is the page's word. `eval_js` keeps running in the page. The phone shells
-/// (iOS, Android) and `RAY_UI_BACKEND=http` have no script mode: opening with it is an `Err`. The script runs inside a block: put what the page should see on
+/// already there (unless `bridge` is `"off"`): the way to prepare a page you did not write
+/// without polling `eval_js`. `bridge = "script"` (a channel only for a `user_script` of yours inside a
+/// window with foreign web, ray-surf #551) is NOT available yet: opening with it is an `Err`.
+/// Deleting `window.ray` from a script under the default bridge does not isolate it: the native
+/// channel under it stays within the page's reach (`window.webkit.messageHandlers.ray` on macOS
+/// and Linux, `window.chrome.webview` on Windows), and whatever the page posts there arrives as
+/// a `message` of that window. The script runs inside a block: put what the page should see on
 /// `window` (or declare it with `var`); a top-level `let`, `const` or `class` stays inside the
 /// script, and a `"use strict"` directive has no effect. Both are desktop only. `transparent = true` and `corner_radius`
 /// (ray-surf #537, macOS only for now; ignored elsewhere) shape a window, usually a

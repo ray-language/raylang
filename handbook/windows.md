@@ -489,16 +489,9 @@ sesión OAuth, un lector. Estas opciones de `WindowOptions` están pensadas para
   `message`. Con `"off"` la página no recibe `window.ray` y lo que envíe se descarta. Ponlo en
   cualquier ventana con web ajena, y no pases los eventos de una ventana así a código que actúe
   sobre ellos, como el puente de `elements`.
-- **`bridge = "script"`.** Para web ajena con un `user_script` tuyo que tiene que hablar con el
-  programa, como el script de un navegador que lee la página. La página no recibe `window.ray`;
-  el script recibe un `ray` privado, una variable suya con `send` y `request`, y solo lo que
-  ese `ray` envía llega como evento `message`. Borrar `window.ray` a mano con el puente por
-  defecto no basta: el canal nativo que hay debajo sigue al alcance de la página. El script
-  comparte el mundo JavaScript de la página, así que lo que lea de ella es palabra de la página.
-  El script corre en modo estricto. Una función que le entregue a la página (un listener de
-  eventos) la puede llamar la página con lo que quiera, así que trata lo que llega como dato
-  de la web, no como orden. Solo en el escritorio: en iOS y Android, y con
-  `RAY_UI_BACKEND=http`, abrir con él es un `Err`.
+- **`bridge = "script"`.** Un canal solo para un `user_script` tuyo dentro de web ajena.
+  Todavía no está disponible: abrir con él es un `Err`. Borrar `window.ray` a mano con el puente
+  por defecto no lo sustituye: el canal nativo que hay debajo sigue al alcance de la página.
 - **`page_events = true`.** La ventana cuenta lo que hace su página: `load` con tag `start`,
   `finish` o `fail`; `navigation` con la URL, también cuando la página la cambia sin recargar
   (`history.pushState`); y `title` con el título cada vez que cambia.
@@ -545,8 +538,7 @@ Nada de eso pasa por una shell, salvo `notify-send` en Linux.
 - **Tests sin pantalla.** `ray test` usa un backend sin interfaz: abrir ventanas, instalar menús
   y llamar a diálogos funciona en CI. Un diálogo responde su primer botón, o el índice de
   `RAY_UI_ANSWER`; `RAY_UI_PICK` da la ruta de los diálogos de archivo, y `RAY_UI_MSG` inyecta un
-  mensaje de la página (`RAY_UI_SCRIPT_MSG`, uno del user script de una ventana con
-  `bridge = "script"`). `RAY_UI_BACKEND=headless` activa ese backend en cualquier ejecución.
+  mensaje de la página. `RAY_UI_BACKEND=headless` activa ese backend en cualquier ejecución.
 - **La página en un navegador.** Con `RAY_UI_BACKEND=http` el programa corre sin ventanas y sirve
   sus páginas de `ray://app` en `http://127.0.0.1:<puerto>/`, con `window.ray` funcionando. Abre
   esa dirección en un navegador, o condúcela con uno headless (Playwright), y pruebas la página

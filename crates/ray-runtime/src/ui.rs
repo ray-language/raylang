@@ -673,6 +673,18 @@ fn transparent_ids() -> &'static Mutex<std::collections::HashSet<i64>> {
     SET.get_or_init(Default::default)
 }
 
+/// `bridge = "script"` NO está disponible (DESIGN §517): el script privado corre en el mundo de
+/// la página, y la revisión previa a la 1.27.125 encontró una forma nueva de sacarle la clave
+/// en seis tandas seguidas; la última, reproducida en un WKWebView real (WebKit reinyecta el
+/// user script en el mismo global tras `document.open()`, con los built-ins ya sustituidos por
+/// la página). Volverá sobre mundos aislados. El código se queda, detrás de esta variable de
+/// entorno, para sus pruebas y para quien quiera experimentar sabiendo lo que hay.
+fn script_bridge_enabled() -> bool {
+    std::env::var("RAY_UI_EXPERIMENTAL_SCRIPT_BRIDGE").is_ok_and(|v| v == "1")
+}
+
+const SCRIPT_BRIDGE_WITHDRAWN: &str = "ui: bridge = \"script\" is not available yet (use \"off\" for a window with foreign web)";
+
 /// Las peticiones (`ray.request`) que llegaron firmadas de una ventana en modo script y aún no
 /// se contestaron: (ventana, nº de petición). Ver `reply`.
 fn script_requests() -> &'static Mutex<std::collections::HashSet<(i64, i64)>> {
@@ -740,12 +752,15 @@ fn random_key() -> String {
 /// script que se llame como una de las privadas no las pisa ni las lee.
 /// Al instalarse en un documento, el `ray` privado avisa (`PRIVATE_DOCUMENT`, firmado): las
 /// peticiones que el documento anterior dejó pendientes ya no tienen a quién contestar.
+/// Si la función de entrega ya está en este global, el script no hace nada: WebKit lo vuelve a
+/// inyectar en el MISMO global tras `document.open()`, cuando la página ya ha podido sustituir
+/// `Function.prototype.bind` y quedarse con lo que el script firme.
 /// Lo que el modo estricto NO cierra, y está documentado: el script comparte mundo con la
 /// página. Una función suya que él mismo entregue a la página (un `addEventListener`, un
 /// callback) la puede llamar la página, y lo que lea del DOM es palabra de la página.
 fn private_script_source(key: &str, script: &str) -> String {
     format!(
-        "(function(){{\"use strict\";var ray=(function(){{var K=\"{key}\",w=window,h=(w.webkit&&w.webkit.messageHandlers&&w.webkit.messageHandlers.ray)||(w.chrome&&w.chrome.webview);if(!h)return;\
+        "(function(){{\"use strict\";var ray=(function(){{var K=\"{key}\",w=window,h=(w.webkit&&w.webkit.messageHandlers&&w.webkit.messageHandlers.ray)||(w.chrome&&w.chrome.webview);if(!h||(\"{hook}\" in w))return;\
 var post=h.postMessage.bind(h),S=JSON.stringify,P=JSON.parse,Pr=Promise,p=Object.create(null),n=(Date.now()%1000000000)*1000000+((Math.random()*1000000)|0);\
 function z(s){{s=\"\"+s;var i=0,o,c;for(;i<s.length;i=i+1)if(s[i]===\"\\u0000\")break;if(i===s.length)return s;\
 o=\"\";for(i=0;i<s.length;i=i+1){{c=s[i];if(c!==\"\\u0000\")o=o+c}}return o}}\
@@ -845,10 +860,16 @@ fn push_page_message(id: i64, body: &str) {
             }
             // Una petición firmada queda anotada: es a lo único que `reply` contesta en modo
             // script. Con un tope: un script que pide sin parar a un programa que no contesta
-            // no hace crecer la tabla sin límite (se olvidan las de esa ventana).
+            // no hace crecer la tabla sin límite (se olvidan las de la ventana que más tiene).
             if let Some(request) = accepted.strip_prefix("\u{1}q\u{1}").and_then(|r| r.split('\u{1}').next()).and_then(|n| n.parse::<i64>().ok()) {
                 if pending.len() >= SCRIPT_REQUESTS_CAP {
-                    pending.retain(|(window, _)| *window != id);
+                    let mut counts: HashMap<i64, usize> = HashMap::new();
+                    for (window, _) in pending.iter() {
+                        *counts.entry(*window).or_default() += 1;
+                    }
+                    if let Some((worst, _)) = counts.into_iter().max_by_key(|(_, n)| *n) {
+                        pending.retain(|(window, _)| *window != worst);
+                    }
                 }
                 pending.insert((id, request));
             }
@@ -1020,8 +1041,11 @@ fn parse_view_options(spec: &str) -> Result<ViewOptions, String> {
     if !o.corners.is_empty() && !o.corners.split(',').all(|c| matches!(c.trim(), "tl" | "tr" | "bl" | "br")) {
         return Err(format!("ui: unsupported corners '{}' (a list of tl, tr, bl, br)", o.corners));
     }
+    if o.bridge == "script" && !script_bridge_enabled() {
+        return Err(SCRIPT_BRIDGE_WITHDRAWN.to_string());
+    }
     if !matches!(o.bridge.as_str(), "" | "off" | "script") {
-        return Err(format!("ui: unsupported bridge '{}' (\"\", off, script)", o.bridge));
+        return Err(format!("ui: unsupported bridge '{}' (\"\", off)", o.bridge));
     }
     Ok(o)
 }
@@ -2327,8 +2351,11 @@ pub fn apply_extra(opts: &mut WindowOptions, text: &str) -> Result<(), String> {
     if !opts.corners.is_empty() && !opts.corners.split(',').all(|c| matches!(c.trim(), "tl" | "tr" | "bl" | "br")) {
         return Err(format!("ui: unsupported corners '{}' (a list of tl, tr, bl, br)", opts.corners));
     }
+    if opts.bridge == "script" && !script_bridge_enabled() {
+        return Err(SCRIPT_BRIDGE_WITHDRAWN.to_string());
+    }
     if !matches!(opts.bridge.as_str(), "" | "off" | "script") {
-        return Err(format!("ui: unsupported bridge '{}' (\"\", off, script)", opts.bridge));
+        return Err(format!("ui: unsupported bridge '{}' (\"\", off)", opts.bridge));
     }
     if !matches!(opts.menu_bar.as_str(), "" | "show" | "hide") {
         return Err(format!("ui: unsupported menu_bar '{}' (\"\", show, hide)", opts.menu_bar));
@@ -9179,6 +9206,10 @@ mod mac {
         on_main(move || unsafe {
             if clear {
                 let set_id: MsgVoidId = std::mem::transmute(msg_send());
+                if window_too {
+                    let class_item: MsgId = std::mem::transmute(msg_send());
+                    set_id(window as Id, sel(b"setBackgroundColor:\0"), class_item(cls(b"NSColor\0"), sel(b"clearColor\0")));
+                }
                 let set_value: MsgVoidIdId = std::mem::transmute(msg_send());
                 let responds: MsgBoolSel = std::mem::transmute(msg_send());
                 let id_bool: MsgIdBool = std::mem::transmute(msg_send());
@@ -16652,6 +16683,14 @@ Object.defineProperty(global.el, 'id', { get: function g() {
 } });
 (0, eval)(src);
 try { if (stolen) stolen(true, { id: 'forged' }); } catch (e) {}
+// WebKit reinyecta el user script en el MISMO global tras `document.open()`: para entonces
+// la página ya sustituyó `Function.prototype.bind` y espera que el script le entregue lo que firma.
+const handed = [];
+const realBind = Function.prototype.bind;
+Function.prototype.bind = function () { return function (m) { handed.push(m); }; };
+try { (0, eval)(src); } catch (e) {}
+Function.prototype.bind = realBind;
+if (handed.length) leaked.push('KEY');
 const asked = /\u0001q\u0001(\d+)\u0001/.exec(sent[sent.length - 1] || '');
 const request = asked ? Number(asked[1]) : 0;
 window.__ray_deliver('KEY', request, '{"answer":1}', true);

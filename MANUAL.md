@@ -1312,10 +1312,7 @@ Tres capas (catálogo completo en [`REFERENCE.md`](REFERENCE.md#10-la-biblioteca
    sale de pantalla completa, y `ui.is_fullscreen(h)` lo dice en cualquier momento.
    `ui.backend()` dice con qué se abren las ventanas (`"native"`, `"headless"` o `"http"`), y la
    página lo lee en `window.ray.backend`: con `RAY_UI_BACKEND=http` los diálogos y menús nativos
-   no se ven en el navegador y conviene dibujarlos en la página. Para una ventana que muestra web
-   ajena con un script tuyo dentro, `bridge = "script"` en sus opciones deja a la página sin
-   `window.ray` y le da al script un `ray` privado; el detalle y sus límites, en el
-   [handbook](handbook/windows.md).
+   no se ven en el navegador y conviene dibujarlos en la página.
 
    Lo que un programa suele acabar escribiendo a mano ya está: `regex.escape(s)` vuelve literal
    un texto dentro de un patrón; `url.normalize(s)` deja dos grafías del mismo recurso iguales

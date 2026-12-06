@@ -487,16 +487,9 @@ A window can load pages you did not write: a browser tab, an OAuth login, a read
   event. With `"off"` the page gets no `window.ray` and what it sends is dropped. Set it on any
   window with foreign web, and never pass the events of such a window to code that acts on them,
   like the `elements` bridge.
-- **`bridge = "script"`.** For foreign web with a `user_script` of yours that has to talk to the
-  program, like a browser's script that reads the page. The page gets no `window.ray`; the
-  script gets a private `ray`, a variable of its own with `send` and `request`, and only what
-  that `ray` sends arrives as a `message` event. Deleting `window.ray` by hand under the default
-  bridge is not enough: the native channel under it stays within the page's reach. The script
-  shares the page's JavaScript world, so what it reads from the page is the page's word.
-  The script runs in strict mode. A function it hands to the page (an event listener) can be
-  called by the page with anything, so treat what arrives as data from the web, not as a
-  command. Desktop only: on iOS and Android, and with `RAY_UI_BACKEND=http`, opening with it is
-  an `Err`.
+- **`bridge = "script"`.** A channel only for a `user_script` of yours inside foreign web. It
+  is not available yet: opening with it is an `Err`. Deleting `window.ray` by hand under the
+  default bridge is not a substitute: the native channel under it stays within the page's reach.
 - **`page_events = true`.** The window reports what its page does: `load` with tag `start`,
   `finish` or `fail`; `navigation` with the URL, also when the page changes it without reloading
   (`history.pushState`); and `title` with the title every time it changes.
@@ -545,8 +538,7 @@ None of that goes through a shell, except `notify-send` on Linux.
 - **Tests without a display.** `ray test` uses a headless backend: opening windows, installing
   menus and calling dialogs work in CI. A dialog answers its first button, or the index in
   `RAY_UI_ANSWER`; `RAY_UI_PICK` gives the path for file dialogs, and `RAY_UI_MSG` injects a
-  message from the page (`RAY_UI_SCRIPT_MSG`, one from the user script of a window with
-  `bridge = "script"`). `RAY_UI_BACKEND=headless` turns that backend on for any run.
+  message from the page. `RAY_UI_BACKEND=headless` turns that backend on for any run.
 - **The page in a browser.** With `RAY_UI_BACKEND=http` the program runs without windows and
   serves its `ray://app` pages on `http://127.0.0.1:<port>/`, with `window.ray` working. Open
   that address in a browser, or drive it with a headless one (Playwright), and you test the page
@@ -576,4 +568,4 @@ subsystem out of a binary that opens no windows.
 
 The notes leave the device: a [**server-rendered site**](ssr.en.md).
 
-<!-- sync: sha256:6b39a5ef9300 -->
+<!-- sync: sha256:7fb2bef1ca5c -->

@@ -203,7 +203,18 @@ No hay TLS ni autenticación: cualquier proceso local puede leer las páginas, i
 los archivos del proyecto. Un programa con secretos en sus páginas no debe correr en este modo
 en una máquina compartida.
 
-### El puente en modo script (`bridge = "script"`, ray-surf #551)
+### El puente en modo script (`bridge = "script"`, ray-surf #551): retirado
+
+**Estado: no disponible.** Abrir con `bridge = "script"` es `Err`. La revisión previa a la
+1.27.125 encontró, en seis tandas seguidas, una forma nueva de que la página consiguiera la
+clave o un mensaje firmado; la última se reprodujo en un WKWebView real: WebKit reinyecta el
+user script en el MISMO global tras `document.open()` + `document.write()`, cuando la página ya
+ha sustituido `Function.prototype.bind`, y el script le entrega lo que firma. Cada una se
+cerró, pero un mecanismo que protege un secreto dentro del mundo de la página no converge. La
+pieza volverá sobre mundos aislados (`WKContentWorld`, los mundos de script de WebKitGTK), con
+la clave solo para WebView2; ver IDEAS. El código sigue en el árbol detrás de
+`RAY_UI_EXPERIMENTAL_SCRIPT_BRIDGE=1`, sin garantía: lo que sigue describe ese código, no una
+promesa del producto.
 
 Para una ventana con web ajena en la que un `user_script` del programa tiene que hablar con él.
 El script corre en el mismo mundo JavaScript que la página (WebView2 no tiene mundos aislados, y

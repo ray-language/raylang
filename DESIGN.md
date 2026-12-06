@@ -23942,3 +23942,51 @@ reales en macOS, en el escritorio de la VM de Linux (píxeles leídos) y en la V
 al crear, verde tras la llamada, el fondo del tema con `""`. Lo de iOS no se ha probado en un
 dispositivo: #555 y #559 se apoyan en la medición de ray-giftcard, que parchó su
 `SceneDelegate.m` con el mismo cambio para #559.
+
+## 517. Revisión previa a la 1.27.125: lo que el arreglo de #565 dejaba fuera y cuatro flecos de `std/ui` (dic 2026)
+
+La revisión de los cuatro lotes (§513–§516) antes de la release encontró ocho cosas. Se
+corrigieron siete y una se dejó como está, con su motivo.
+
+**La divergencia de un bloque (#565, completo).** §516 arregló solo la cola del cuerpo de una
+función. La causa estaba un nivel más abajo: `block_diverges` daba por divergente cualquier
+bloque con una sentencia que diverge, tuviera o no expresión final, y con ello la rama de un
+`if`, el brazo de un `match` y un bloque anidado cedían su tipo sin comprobar la cola. El
+nativo la emite, y rustc la rechaza. Ahora un bloque con expresión final diverge solo si lo hace
+ella; el caso especial del cuerpo de función sobra y se quitó. En tándem en
+`selfhost/checker.ray`, y la SPEC §7 dice la regla. Alternativa descartada: prohibir la cola
+tras una sentencia que diverge («código inalcanzable»). Sería un error nuevo para programas que
+hoy compilan y corren bien en los tres motores; comprobar el tipo solo rechaza los que el nativo
+ya no podía construir.
+
+**Un color del todo transparente.** `parse_rgb` tiraba el alfa siempre, y `rgba(0, 0, 0, 0)`
+(lo que `getComputedStyle` da para un elemento sin fondo, justo el valor que la doc invita a
+pasar tal cual) pintaba negro. Ahora es «sin color», como `""`. Un alfa parcial sigue
+descartándose: las piezas nativas son opacas y mezclarlo exigiría saber contra qué.
+
+**El fondo de apertura en el teléfono.** El runtime validaba el color CSS pero se lo pasaba al
+shell tal cual, y el shell solo lee `#rrggbb`. Viaja ya convertido.
+
+**`bridge = "script"` en el teléfono.** Los shells inyectan siempre `window.ray`; abrir ahí «en
+modo script» dejaba el puente normal sin decir nada, que es fallar abierto en una opción de
+seguridad. Es `Err`, como ya lo era con el backend http. Hacerlo de verdad en el teléfono es
+una pieza aparte (un mundo de contenido propio en WKWebView, un canal firmado en Android).
+
+**La clave del modo script.** Salía de dos `RandomState` del mismo hilo, que comparten semilla
+(la std la pide al sistema una vez por hilo y la incrementa): dos mitades relacionadas, no 128
+bits independientes. Ahora sale de `/dev/urandom` en Unix; en Windows cada mitad se pide en un
+hilo nuevo, que tiene su propia semilla del sistema. Sin dependencia ni `unsafe` nuevos. El
+token del servidor de páginas usa lo mismo.
+
+**Un bloqueo por mensaje.** `drops_page_message` y `push_page_message` consultaban cada uno el
+puente y la clave, copiándola. Una sola función devuelve el cuerpo ya sin firma.
+
+**El comentario tras una llamada de varias líneas en una cadena.** El formateador tomaba como
+fin de un eslabón la línea de su último argumento, no la de su `)`, que el AST no guarda. El
+comentario de fin de línea se busca ahora en el tramo que va hasta el eslabón siguiente.
+
+**Lo que no se cambió.** En headless, `RAY_UI_MSG` inyecta un mensaje **sin firmar**, y una
+ventana en modo script lo descarta: es exactamente lo que prueba el aislamiento, y cambiarlo
+para poder probar el manejador del programa quitaría esa prueba. Sí se cambió la traza de
+`ui.reply` en modo script, que llevaba la clave (distinta en cada ejecución): ahora lleva
+`<key>` y una prueba puede aseverar la línea entera.

@@ -575,10 +575,12 @@ for E2` (si no, error de tipos). Análogo para `Option<T>` en función que devue
   tiene impl propio ni satisface otros traits. **Orden** `< <= > >=`: `int`, `float`, `string` (lexicográfico),
   `char` (code point), `u*`.
 - **Divergencia**: `return`, `break`, `continue`, `panic(…)`, `exit(…)` y las ramas que
-  terminan en ellos tipan como "cede el tipo al resto". Un cuerpo de función que diverge no
-  necesita expresión final; si la escribe y esa expresión no diverge, su tipo debe ser el de
-  retorno declarado aunque sea inalcanzable (`exit(n); n` en una función `-> Result<…>` es un
-  error de tipos).
+  terminan en ellos tipan como "cede el tipo al resto". Un bloque **sin** expresión final
+  diverge si lo hace alguna de sus sentencias; un bloque **con** expresión final diverge solo si
+  lo hace ella. Así, un cuerpo de función que diverge no necesita expresión final, pero si la
+  escribe y esa expresión no diverge, su tipo cuenta aunque sea inalcanzable: `exit(n); n` en
+  una función `-> Result<…>` es un error de tipos, y lo mismo en la rama de un `if`, en el
+  brazo de un `match` o en un bloque anidado (`if (c) { exit(1); n } else { "a" }` no converge).
 
 ## 8. Semántica de evaluación
 

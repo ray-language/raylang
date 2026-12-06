@@ -509,6 +509,15 @@ impl Cur {
         }
     }
 
+    /// El comentario **trailing** pendiente si está en una línea de `from..to`: el de fin de línea
+    /// de algo que empieza en `from` y cuyo cierre (un `)` en una línea posterior) no consta.
+    fn trailing_within(&mut self, from: usize, to: usize) -> String {
+        match self.items.get(self.i) {
+            Some(c) if c.trailing && (from..to).contains(&c.line) => self.trailing_on(c.line),
+            _ => String::new(),
+        }
+    }
+
     /// La línea en que TERMINA la expresión `e` (por `expr_spans`; su propia línea si no consta).
     fn end_line(&self, e: &Expr) -> usize {
         match self.spans.get(&(e.line, e.col)) {
@@ -1849,11 +1858,16 @@ fn fmt_chain_wrapped(cur: &mut Cur, recv: &Expr, links: &[(&str, &[Expr])]) -> S
         .collect();
     // Dónde termina lo ya emitido: ahí está su comentario de fin de línea.
     let mut end = last_line_of(recv).max(recv.line);
+    for (_, args) in &all_links[..skipped] {
+        end = end.max(args.last().map(last_line_of).unwrap_or(end));
+    }
     for (k, (name, args)) in links.iter().enumerate() {
         // El comentario de fin de línea de lo anterior vuelve con ello, salvo que este eslabón
         // esté en esa misma línea (entonces es del último que haya en ella).
-        if lines[k].is_some_and(|l| l > end) {
-            s.push_str(&cur.trailing_on(end));
+        // Lo anterior acaba en `end` o, si su `)` va en una línea posterior, antes de este
+        // eslabón: el comentario está en ese tramo.
+        if let Some(l) = lines[k].filter(|l| *l > end) {
+            s.push_str(&cur.trailing_within(end, l));
         }
         s.push('\n');
         // Los comentarios en línea propia de encima del eslabón se quedan encima de él.
@@ -3544,6 +3558,16 @@ mod tests {
         let want = src.replace("    \"a\".to_upper().to_upper()\n", "    \"a\"\n        .to_upper()\n        .to_upper()\n");
         assert_eq!(fmt(src), want);
         assert_eq!(fmt(&want), want, "idempotente");
+    }
+
+    /// El comentario de fin de línea de un eslabón cuyo `)` cierra en una línea posterior a su
+    /// último argumento sigue siendo suyo, no del eslabón de debajo.
+    #[test]
+    fn a_trailing_comment_after_a_multi_line_link_stays_with_it() {
+        let src = "import std/json as json;\n\nfn f() -> string {\n    \"a\"\n        .replace(\n            \"x\",\n            \"y\"\n        )  // after replace\n        .to_lower()\n        .trim()\n}\n\nfn j() -> string {\n    json.arr(\n        1,\n        2\n    )  // the list\n        .push(3)\n        .to_string()\n}\n";
+        let want = "import std/json as json;\n\nfn f() -> string {\n    \"a\"\n        .replace(\"x\", \"y\")  // after replace\n        .to_lower()\n        .trim()\n}\n\nfn j() -> string {\n    json.arr(1, 2)  // the list\n        .push(3)\n        .to_string()\n}\n";
+        assert_eq!(fmt(src), want);
+        assert_eq!(fmt(want), want, "idempotente");
     }
 
     #[test]

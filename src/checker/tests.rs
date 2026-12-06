@@ -1043,8 +1043,14 @@ fn a_tail_after_a_diverging_statement_is_still_type_checked() {
     err_contains("fn f(n: int) -> Result<int, string> {\n    exit(n);\n    n\n}\nfn main() {}", "declares return type Result<int, string>, but its body produces int");
     err_contains("fn f(n: int) -> string {\n    return \"a\";\n    n\n}\nfn main() {}", "declares return type string, but its body produces int");
     err_contains("fn f(n: int) {\n    panic(\"x\");\n    n\n}\nfn main() {}", "declares no return (unit), but its body produces int");
+    // Lo mismo dentro de la rama de un `if`, del brazo de un `match` y de un bloque anidado.
+    err_contains("fn f(n: int) -> string {\n    if (n > 0) {\n        exit(1);\n        n\n    } else {\n        \"a\"\n    }\n}\nfn main() {}", "int");
+    err_contains("fn f(o: Option<string>) -> string {\n    match (o) {\n        Option.Some(s) => s,\n        Option.None => {\n            exit(2);\n            5\n        },\n    }\n}\nfn main() {}", "int");
+    err_contains("fn f(n: int) -> string {\n    let s: string = {\n        panic(\"x\");\n        n\n    };\n    s\n}\nfn main() {}", "int");
     // Sin cola, con una cola del tipo declarado o con una cola que también diverge, sigue valiendo.
     for src in [
+        "fn f(n: int) -> string {\n    if (n > 0) {\n        exit(1);\n    } else {\n        \"a\"\n    }\n}\nfn main() {}",
+        "fn f(o: Option<string>) -> string {\n    match (o) {\n        Option.Some(s) => s,\n        Option.None => {\n            exit(2);\n        },\n    }\n}\nfn main() {}",
         "fn f(n: int) -> Result<int, string> {\n    exit(n);\n}\nfn main() {}",
         "fn f(n: int) -> Result<int, string> {\n    exit(n);\n    Result.Ok(n)\n}\nfn main() {}",
         "fn f(n: int) -> int {\n    if (n > 0) { return 1; }\n    panic(\"x\")\n}\nfn main() {}",

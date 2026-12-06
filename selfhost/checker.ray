@@ -875,7 +875,15 @@ fn lookup(c: Checker, name: string) -> Option<VarInfo> {
 // =====================================================================
 // Análisis de divergencia (¿todos los caminos retornan/abortan?)
 // =====================================================================
+// Un bloque con expresión final vale lo que ella, también tras una sentencia que diverge: si
+// la cola no diverge, el bloque tiene su tipo y se comprueba como cualquier otro.
 fn block_diverges(b: Block) -> bool {
+    match (b.tail) {
+        Option.Some(t) => {
+            return expr_diverges(t);
+        },
+        Option.None => { },
+    }
     var i = 0;
     while (i < b.stmts.len()) {
         if (stmt_diverges(b.stmts[i])) {
@@ -883,10 +891,7 @@ fn block_diverges(b: Block) -> bool {
         }
         i = i + 1;
     }
-    match (b.tail) {
-        Option.Some(t) => expr_diverges(t),
-        Option.None => false,
-    }
+    false
 }
 
 // M301: ¿hay un `break` que salga de ESTE bucle en `body`? Solo la espina de sentencias
@@ -1586,18 +1591,15 @@ fn check_fn_body(
     }
     // El retorno declarado es el tipo esperado del valor del cuerpo (propaga a la expr final).
     let body_ty = check_block_expected(c, body, ret)?;
-    // Que el cuerpo diverja dispensa de producir un valor, no de que la cola que sí escribe
-    // (si no diverge ella misma) sea del tipo declarado.
-    var diverges = block_diverges(body);
+    // Una cola que no diverge tras una sentencia que sí se comprueba igual: `block_diverges`
+    // no da por divergente un bloque así.
+    let diverges = block_diverges(body);
     var eline = line;
     var ecol = col;
     match (body.tail) {
         Option.Some(t) => {
             eline = t.line;
             ecol = t.col;
-            if (!expr_diverges(t)) {
-                diverges = false;
-            }
         },
         Option.None => { },
     }

@@ -26,7 +26,19 @@ Todas las versiones notables de raylang. El formato sigue el espíritu de
 - **El checker rechaza una expresión final del tipo equivocado aunque vaya tras un `exit(…);`,
   un `return` o un `panic`** (ray-surf #565). La aceptaba por inalcanzable, `ray run` iba bien
   y `ray build --native` fallaba en rustc. Un programa con ese patrón deja de compilar: se
-  quita la expresión final o se le da el tipo de retorno.
+  quita la expresión final o se le da el tipo de retorno. Vale igual dentro de la rama de un
+  `if`, del brazo de un `match` y de un bloque anidado.
+- **Un color del todo transparente es «sin color» en `std/ui`, no negro.** `rgba(0, 0, 0, 0)`,
+  lo que `getComputedStyle` da para un elemento sin fondo, pintaba de negro la ventana o la
+  barra de título; ahora deja el color del sistema, como `""`.
+- **`WindowOptions.background` con un color CSS también pinta en iOS y Android.** Desde que las
+  funciones de color leen colores CSS, el shell del teléfono recibía `rgb(…)` u `oklch(…)` tal
+  cual, no lo entendía y abría con el fondo del sistema sin avisar.
+- **`bridge = "script"` es `Err` en iOS y Android.** Sus shells dan siempre `window.ray` a la
+  página, así que la ventana se abría con el puente normal y sin el aislamiento pedido.
+- **`ray fmt` deja con su eslabón el comentario de fin de línea de una llamada escrita en
+  varias líneas dentro de una cadena.** Lo bajaba a una línea propia encima del eslabón
+  siguiente, donde parecía hablar de él.
 - **Documentado: la cámara en el teléfono** (ray-giftcard #557). `getUserMedia` funciona en el
   shell de iOS con `NSCameraUsageDescription` en `[app.plist]`; en el de Android todavía no.
 - **`bridge = "script"`: un canal solo para el `user_script` del programa** (ray-surf #551). En

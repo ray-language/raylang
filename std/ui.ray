@@ -145,7 +145,8 @@ pub fn open(title: string, url: string, width: int, height: int) -> Result<int, 
 /// `color(srgb …)`, `color(display-p3 …)`, `oklch()`, `oklab()`, `lab()` and `lch()` — pass
 /// `getComputedStyle(el).color` as it is. The native pieces paint sRGB: a color outside it
 /// (a saturated display-p3 or oklch) is clipped to the nearest sRGB one, and an alpha is read
-/// and dropped (they are opaque). Not read: names (`green`), `color-mix()`, `light-dark()` —
+/// and dropped (they are opaque), except a fully transparent color (`rgba(0, 0, 0, 0)`, the
+/// computed background of an element that has none), which means "no color" like `""`. Not read: names (`green`), `color-mix()`, `light-dark()` —
 /// the computed value has those already resolved.
 /// `minimizable` (M230): `false` disables the minimize button (macOS yellow light, Windows
 /// `WS_MINIMIZEBOX`) for secondary panels such as an About window; GTK ignores it.
@@ -208,7 +209,8 @@ pub fn open(title: string, url: string, width: int, height: int) -> Result<int, 
 /// `data-ray-drag`, and on Windows the file drops of `accept_drops`). The script runs inside a
 /// function there, so nothing of it lands on `window` unless it puts it; it still shares the
 /// page's JavaScript world, so what it reads from the page (the DOM, built-ins the page may
-/// have replaced) is the page's word. `eval_js` keeps running in the page. The script runs inside a block: put what the page should see on
+/// have replaced) is the page's word. `eval_js` keeps running in the page. The phone shells
+/// (iOS, Android) and `RAY_UI_BACKEND=http` have no script mode: opening with it is an `Err`. The script runs inside a block: put what the page should see on
 /// `window` (or declare it with `var`); a top-level `let`, `const` or `class` stays inside the
 /// script, and a `"use strict"` directive has no effect. Both are desktop only. `transparent = true` and `corner_radius`
 /// (ray-surf #537, macOS only for now; ignored elsewhere) shape a window, usually a

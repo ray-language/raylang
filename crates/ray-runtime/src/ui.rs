@@ -146,7 +146,9 @@ pub fn reply(window: i64, id: i64, value: &str, as_json: bool) -> Result<(), Str
         js.push_str("window.");
         js.push_str(PRIVATE_DELIVER);
         js.push_str("(\"");
-        js.push_str(&key);
+        // Headless no evalúa nada: la traza lleva `<key>` y no la clave, que cambia en cada
+        // ejecución, para que una prueba pueda aseverar la línea entera.
+        js.push_str(if headless() { "<key>" } else { &key });
         js.push_str("\",");
         js.push_str(&id.to_string());
         js.push(',');
@@ -654,20 +656,29 @@ fn bridge_key(id: i64) -> Option<String> {
     bridge_keys().lock().unwrap().get(&id).cloned()
 }
 
-/// Una clave nueva: 128 bits de la std (SipHash con semilla del sistema), como el token del
-/// servidor de páginas.
-fn new_bridge_key() -> String {
-    use std::hash::{BuildHasher, Hasher};
-    let mut out = String::new();
-    for _ in 0..2 {
-        out.push_str(&format!("{:016x}", std::collections::hash_map::RandomState::new().build_hasher().finish()));
+/// Una clave nueva de 128 bits, en hex. En Unix sale del generador del sistema (`/dev/urandom`).
+/// Donde no lo hay (Windows) cada mitad es un SipHash con semilla propia: la std siembra sus
+/// claves desde el sistema una vez POR HILO, así que cada mitad se pide en un hilo nuevo y no
+/// comparte semilla ni con la otra ni con ninguna clave anterior.
+fn random_key() -> String {
+    #[cfg(unix)]
+    {
+        use std::io::Read;
+        let mut bytes = [0u8; 16];
+        if std::fs::File::open("/dev/urandom").and_then(|mut f| f.read_exact(&mut bytes)).is_ok() {
+            return bytes.iter().map(|b| format!("{b:02x}")).collect();
+        }
     }
-    out
+    let half = || {
+        use std::hash::{BuildHasher, Hasher};
+        let fresh = || std::collections::hash_map::RandomState::new().build_hasher().finish();
+        std::thread::spawn(fresh).join().unwrap_or_else(|_| fresh())
+    };
+    format!("{:016x}{:016x}", half(), half())
 }
 
-/// El prefijo con que el `ray` privado firma cada mensaje: `\u{1}k<clave>\u{1}`.
-fn bridge_key_prefix(key: &str) -> String {
-    format!("\u{1}k{key}\u{1}")
+fn new_bridge_key() -> String {
+    random_key()
 }
 
 /// ray-surf #551: el `user_script` de una ventana en modo script, tal como se inyecta. Va en el
@@ -709,12 +720,20 @@ fn injects_shim(id: i64) -> bool {
 /// o zoom, ni sueltas.
 #[allow(dead_code)] // en headless nadie recibe del canal nativo
 fn drops_page_message(id: i64, body: &str) -> bool {
+    accepted_page_message(id, body).is_none()
+}
+
+/// Lo que cuenta de un mensaje que la página de `id` mandó por el canal nativo: nada con el
+/// puente apagado; en modo script, solo lo firmado, ya sin su firma; si no, todo. Una sola
+/// consulta por mensaje, sin copiar la clave.
+fn accepted_page_message(id: i64, body: &str) -> Option<&str> {
     if bridge_is_off(id) {
-        return true;
+        return None;
     }
-    match bridge_key(id) {
-        Some(key) => !body.starts_with(&bridge_key_prefix(&key)),
-        None => false,
+    match bridge_keys().lock().unwrap().get(&id) {
+        // La firma es `\u{1}k<clave>\u{1}` que pone el `ray` privado, comparada por partes.
+        Some(key) => body.strip_prefix("\u{1}k")?.strip_prefix(key.as_str())?.strip_prefix('\u{1}'),
+        None => Some(body),
     }
 }
 
@@ -756,17 +775,12 @@ fn bridge_is_off(id: i64) -> bool {
 /// tenga el puente apagado.
 fn push_page_message(id: i64, body: &str) {
     // Una ventana ya cerrada tampoco habla: su página sigue viva hasta que muere la ventana nativa.
-    if window_gone(id) || bridge_is_off(id) {
+    if window_gone(id) {
         return;
     }
     // ray-surf #551: en modo script solo cuenta lo que firma el `ray` privado del user script.
-    match bridge_key(id) {
-        Some(key) => {
-            if let Some(signed) = body.strip_prefix(&bridge_key_prefix(&key)) {
-                push_event("message", id, signed);
-            }
-        }
-        None => push_event("message", id, body),
+    if let Some(accepted) = accepted_page_message(id, body) {
+        push_event("message", id, accepted);
     }
 }
 
@@ -919,7 +933,7 @@ fn parse_view_options(spec: &str) -> Result<ViewOptions, String> {
     if !o.anchor.is_empty() && !o.anchor.split(',').all(|a| matches!(a.trim(), "left" | "top" | "right" | "bottom")) {
         return Err(format!("ui: unsupported anchor '{}' (a list of left, top, right, bottom)", o.anchor));
     }
-    if !o.background.is_empty() && parse_rgb(&o.background).is_none() {
+    if !o.background.is_empty() && !valid_color(&o.background) {
         return Err(format!("ui: unsupported background color '{}' (expected {})", o.background, crate::color::ACCEPTED));
     }
     if !(0..=256).contains(&o.corner_radius) {
@@ -1181,7 +1195,7 @@ fn view_op(id: i64, op: &str, arg: &str) -> Option<Result<(), String>> {
             ViewCmd::Raise => eprintln!("[ui] view {id} raise"),
             ViewCmd::Lower => eprintln!("[ui] view {id} lower"),
             ViewCmd::Visible(on) => eprintln!("[ui] view {id} visible {on}"),
-            ViewCmd::Background(_) => eprintln!("[ui] view {id} background {}", if arg.is_empty() { "system" } else { arg }),
+            ViewCmd::Background(rgb) => eprintln!("[ui] view {id} background {}", if rgb.is_none() { "system" } else { arg }),
             ViewCmd::Focus => {}
         }
     }
@@ -1910,11 +1924,10 @@ fn headless_clipboard() -> &'static Mutex<String> {
 /// `open_with`, aplicado en caliente: sigue al tema del editor sin reabrir la ventana. Linux lo
 /// ignora (como al abrir); headless valida el formato y deja traza.
 pub fn set_titlebar_color(id: i64, color: &str) -> Result<(), String> {
-    let rgb = if color.is_empty() {
-        None
-    } else {
-        Some(parse_rgb(color).ok_or_else(|| format!("ui: unsupported titlebar color '{color}' (expected {})", crate::color::ACCEPTED))?)
-    };
+    if !color.is_empty() && !valid_color(color) {
+        return Err(format!("ui: unsupported titlebar color '{color}' (expected {})", crate::color::ACCEPTED));
+    }
+    let rgb = parse_rgb(color);
     let map = windows().lock().unwrap();
     match map.get(&id) {
         None => Err("ui: not an open window".to_string()),
@@ -1923,7 +1936,7 @@ pub fn set_titlebar_color(id: i64, color: &str) -> Result<(), String> {
         Some(WinState { win: Win::View { .. }, .. }) => Err("ui: this works on a window, not on a view".to_string()),
         Some(WinState { win: Win::Headless { .. }, .. }) => {
             if ui_trace() {
-                eprintln!("[ui] titlebar {id} {}", if color.is_empty() { "system" } else { color });
+                eprintln!("[ui] titlebar {id} {}", if rgb.is_none() { "system" } else { color });
             }
             Ok(())
         }
@@ -1962,11 +1975,10 @@ fn effective_background(opts: &WindowOptions) -> Option<(u8, u8, u8)> {
 /// `WindowOptions.background`; el fondo de la VENTANA (lo que ve la barra transparente de macOS) no
 /// se toca aquí: eso es `set_titlebar_color`. Headless valida y deja traza.
 pub fn set_background(id: i64, color: &str) -> Result<(), String> {
-    let rgb = if color.is_empty() {
-        None
-    } else {
-        Some(parse_rgb(color).ok_or_else(|| format!("ui: unsupported background color '{color}' (expected {})", crate::color::ACCEPTED))?)
-    };
+    if !color.is_empty() && !valid_color(color) {
+        return Err(format!("ui: unsupported background color '{color}' (expected {})", crate::color::ACCEPTED));
+    }
+    let rgb = parse_rgb(color);
     let map = windows().lock().unwrap();
     match map.get(&id) {
         None => Err("ui: not an open window".to_string()),
@@ -1978,7 +1990,7 @@ pub fn set_background(id: i64, color: &str) -> Result<(), String> {
         }
         Some(WinState { win: Win::Headless { .. }, .. }) => {
             if ui_trace() {
-                eprintln!("[ui] background {id} {}", if color.is_empty() { "system" } else { color });
+                eprintln!("[ui] background {id} {}", if rgb.is_none() { "system" } else { color });
             }
             Ok(())
         }
@@ -2439,8 +2451,17 @@ pub fn screens() -> Result<Vec<(i64, i64, i64, i64)>, String> {
 /// un `Err` honesto antes de tocar el backend: vale igual en headless). Desde ray-elements #546
 /// lee los colores CSS que calcula una página (`crate::color`), no solo `#rrggbb`: recortados a
 /// sRGB y sin su alfa, que es lo que pintan las piezas nativas.
+///
+/// Un color del todo transparente (`rgba(0, 0, 0, 0)`, lo que `getComputedStyle` da para un
+/// elemento sin fondo) es «sin color»: `None`, el del sistema, y no negro.
+/// Por eso la validez se pregunta aparte, con [`valid_color`].
 fn parse_rgb(color: &str) -> Option<(u8, u8, u8)> {
-    crate::color::parse(color).map(|c| c.rgb8())
+    crate::color::parse(color).filter(|c| c.alpha > 0.0).map(|c| c.rgb8())
+}
+
+/// ¿Se entiende este color? (`""` no es un color: quien lo acepta lo mira antes.)
+fn valid_color(color: &str) -> bool {
+    crate::color::parse(color).is_some()
 }
 
 /// M224: luminancia relativa (sRGB, WCAG) — decide si el título va claro (fondo oscuro) u oscuro.
@@ -3004,10 +3025,10 @@ pub fn open_window_with(id: i64, title: &str, url: &str, opts: &WindowOptions) -
     if opts.min_width < 0 || opts.min_height < 0 || opts.min_width > width || opts.min_height > height {
         return Err(format!("ui: unsupported minimum size {}x{} for a {width}x{height} window", opts.min_width, opts.min_height));
     }
-    if !opts.titlebar_color.is_empty() && parse_rgb(&opts.titlebar_color).is_none() {
+    if !opts.titlebar_color.is_empty() && !valid_color(&opts.titlebar_color) {
         return Err(format!("ui: unsupported titlebar color '{}' (expected {})", opts.titlebar_color, crate::color::ACCEPTED));
     }
-    if !opts.background.is_empty() && parse_rgb(&opts.background).is_none() {
+    if !opts.background.is_empty() && !valid_color(&opts.background) {
         return Err(format!("ui: unsupported background color '{}' (expected {})", opts.background, crate::color::ACCEPTED));
     }
     // M260: tipo de ventana y ventana dueña.
@@ -3055,8 +3076,13 @@ fn open_placed(id: i64, title: &str, url: &str, opts: &WindowOptions) -> Result<
     let desktop = !shell::active() || headless();
     #[cfg(not(any(target_os = "ios", target_os = "android", feature = "ui-shell")))]
     let desktop = true;
+    // Los shells de iOS y Android inyectan siempre `window.ray`: abrir ahí «en modo script»
+    // dejaría a la página hablar con el programa, justo lo que la opción promete impedir.
+    if opts.bridge == "script" && !desktop {
+        return Err("ui: bridge = \"script\" is not available in the mobile shells".to_string());
+    }
     let armed;
-    let opts = if opts.bridge == "script" && desktop {
+    let opts = if opts.bridge == "script" {
         if page_server::enabled() {
             return Err("ui: RAY_UI_BACKEND=http has no bridge = \"script\" (its pages talk over HTTP)".to_string());
         }
@@ -3164,7 +3190,8 @@ fn open_registered(id: i64, title: &str, url: &str, opts: &WindowOptions) -> Res
         if url.starts_with("ray://") && !shell::has_capability(shell::CAP_SCHEME) {
             return Err("ui: this app shell was generated with raylang < 1.27.17 and does not serve ray://app: regenerate it with `ray bundle --ios` / `--android`".to_string());
         }
-        shell::set_open_background(&opts.background);
+        // El shell solo lee `#rrggbb`: el color CSS viaja ya convertido.
+        shell::set_open_background(&parse_rgb(&opts.background).map(|(r, g, b)| format!("#{r:02x}{g:02x}{b:02x}")).unwrap_or_default());
         shell::open(title, url);
         shell::set_open_background("");
         windows().lock().unwrap().insert(id, WinState { win: Win::Shell, closed: false, intercept_close: false });
@@ -12502,15 +12529,7 @@ mod page_server {
     /// loopback, pero no leer nuestra página para aprenderlo.
     fn token() -> &'static str {
         static TOKEN: OnceLock<String> = OnceLock::new();
-        TOKEN.get_or_init(|| {
-            use std::hash::{BuildHasher, Hasher};
-            let mut out = String::new();
-            for _ in 0..2 {
-                // Dos claves aleatorias de la std (SipHash con semilla del sistema).
-                out.push_str(&format!("{:016x}", std::collections::hash_map::RandomState::new().build_hasher().finish()));
-            }
-            out
-        })
+        TOKEN.get_or_init(super::random_key)
     }
 
     /// Arranca el servidor la primera vez; el puerto sale de `RAY_UI_HTTP_PORT` (0 o sin

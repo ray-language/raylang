@@ -253,9 +253,16 @@ pub(super) fn bin_op_str(op: BinaryOp) -> &'static str {
 /// Es una aproximación *conservadora* (sólida): si dice `true`, es seguro que el
 /// bloque siempre retorna; si dice `false`, puede que sí o que no. Eso basta para
 /// permitir omitir la expresión final cuando el cuerpo ya retorna por todas partes.
+///
+/// ray-surf #565: un bloque con expresión final vale lo que ella, también tras una sentencia que
+/// diverge (`{ exit(1); n }`): si la cola no diverge, el bloque tiene su tipo y se comprueba
+/// como cualquier otro. Divergir dispensa de PRODUCIR un valor, no de que el valor que sí se
+/// escribe sea del tipo esperado: el backend nativo emite esa cola, y rustc la tipa.
 pub(super) fn block_diverges(block: &Block) -> bool {
-    block.statements.iter().any(stmt_diverges)
-        || block.tail.as_ref().is_some_and(|t| expr_diverges(t))
+    match &block.tail {
+        Some(t) => expr_diverges(t),
+        None => block.statements.iter().any(stmt_diverges),
+    }
 }
 
 /// M192: el texto de un literal entero para los mensajes (sin signo si lleva sufijo o es amplio).

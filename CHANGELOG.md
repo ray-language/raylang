@@ -4,6 +4,12 @@ Todas las versiones notables de raylang. El formato sigue el espíritu de
 [Keep a Changelog](https://keepachangelog.com/) y el versionado es
 [SemVer](https://semver.org/) (la versión del lenguaje y la de la stdlib van juntas; ver `SPEC.md` §12).
 
+## Sin publicar
+
+- **`ray fmt` deja `else if let …` encadenado.** Tras un `if`, lo metía en un bloque `else { … }`
+  con el cuerpo un nivel a la izquierda, y al formatear otra vez el resultado cambiaba: un
+  proyecto con `ray fmt` en CI no llegaba a quedarse quieto.
+
 ## 1.27.125 — 2026-12-06
 
 - **`ui.share` ya no devuelve `Err` en iOS cuando la hoja sí se muestra** (ray-giftcard #555).

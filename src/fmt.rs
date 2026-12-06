@@ -2316,6 +2316,14 @@ fn fmt_if_expr(cur: &mut Cur, cond: &Expr, then_branch: &Block, else_branch: Opt
                 s.push_str(" else ");
                 s.push_str(&fmt_expr_indented(cur, eb, base));
             }
+            // `else if let …`: el parser lo deja como el `match` desazucarado de un `if let`, y
+            // se encadena igual. Antes caía al caso general, que lo metía en un bloque con la
+            // sangría de fuera: el cuerpo quedaba un nivel a la izquierda y la segunda pasada
+            // (que ya veía un bloque) daba otra cosa.
+            ExprKind::Match { arms, .. } if cur.if_lets.contains(&(eb.line, eb.col)) && arms.len() == 2 => {
+                s.push_str(" else ");
+                s.push_str(&fmt_expr_indented(cur, eb, base));
+            }
             ExprKind::Block(b) => {
                 s.push_str(" else ");
                 cur.expand_block = expand;
@@ -2323,9 +2331,10 @@ fn fmt_if_expr(cur: &mut Cur, cond: &Expr, then_branch: &Block, else_branch: Opt
                 s.push_str(&fmt_block(cur, b, base));
             }
             _ => {
-                // Un else con una expresión no-bloque: envolver en bloque canónico.
-                s.push_str(&format!(" else {{\n{}{}\n{}}}",
-                    INDENT.repeat(base + 1), fmt_expr(cur, eb, 0), INDENT.repeat(base)));
+                // Un else con una expresión no-bloque: envolver en bloque canónico. Una forma
+                // con bloque (un `match`, un `while`) se sangra desde dentro de ese bloque.
+                let inner = if is_block_form(eb) { fmt_expr_indented(cur, eb, base + 1) } else { fmt_expr(cur, eb, 0) };
+                s.push_str(&format!(" else {{\n{}{}\n{}}}", INDENT.repeat(base + 1), inner, INDENT.repeat(base)));
             }
         }
     }
@@ -3716,6 +3725,13 @@ mod tests {
         assert!(!out.contains("// one\n        .to_upper()"), "{out}");
         assert!(out.contains("// one"), "{out}");
         assert_eq!(fmt(&out), out, "idempotente");
+    }
+
+    /// ray-daw: `else if let …` se encadena como `else if`, y formatear es punto fijo.
+    #[test]
+    fn else_if_let_chains_like_else_if() {
+        let src = "fn put(o: Option<int>, n: int) -> int {\n    if (n == 0) {\n        1\n    } else if let Option.Some(v) = o {\n        v\n    } else if (n == 2) {\n        2\n    } else if let Option.Some(w) = o {\n        w + 1\n    } else {\n        0\n    }\n}\n\nfn set(o: Option<int>, n: int) {\n    if (n == 0) {\n        print(1);\n    } else if let Option.Some(v) = o {\n        print(v);\n    }\n}\n";
+        assert_eq!(fmt(src), src);
     }
 
     #[test]

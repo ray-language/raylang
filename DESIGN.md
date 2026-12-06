@@ -24315,8 +24315,8 @@ implementa `webView:requestMediaCapturePermissionForOrigin:initiatedByFrame:type
 
 **Qué se hizo.** El shell tiene ahora un `RayUIDelegate` que solo implementa ese método, y
 concede (`WKPermissionDecisionGrant`) cuando la página de arriba y el marco que pide son
-«propios»: `ray://app` (los recursos montados) o `http` en loopback (el servidor local del
-programa; en `ray dev --device` el programa también corre en el dispositivo). Cualquier otro
+«propios»: `ray://app` (los recursos montados) o `http` en loopback en un puerto que el
+programa abrió con `ui.open` (su servidor local). Cualquier otro
 origen (una web remota, un iframe ajeno) sigue con la pregunta de WebKit. El permiso de verdad lo sigue
 dando iOS, una vez, con `NSCameraUsageDescription` o `NSMicrophoneUsageDescription`: conceder
 aquí no salta esa pregunta, solo quita la segunda.
@@ -24346,4 +24346,18 @@ componente vacío. Consecuencia aceptada: una app cuya página vive en un servid
 sigue viendo la pregunta de WebKit (como antes de este arreglo); si aparece el caso, la salida
 es una lista de orígenes declarada en `ray.toml`, no «lo que se abrió». En macOS el webview de
 escritorio tampoco tiene este delegado: anotado en IDEAS.
+
+**Segunda tanda.** Loopback a secas seguía siendo demasiado: iOS no aísla `localhost` entre
+apps (SECURITY.md), así que una web ajena abierta por el programa podía llevar el marco
+principal a `http://127.0.0.1:<puerto>` de otra app y heredar la cámara. Ahora loopback solo
+cuenta en un puerto que el programa abrió con `ui.open`; un programa que solo usa `ray://app`
+no concede nada en loopback. Consecuencias aceptadas, además de la del servidor remoto: el
+frontend de desarrollo servido desde el Mac (`RAY_DEV_FRONTEND_URL`) no es propio, así que
+durante el desarrollo WebKit pregunta y en el build final no; y un servidor local del programa
+que refleje HTML ajeno es responsabilidad del programa. El test fija la regla entera por
+igualdad. Verificación repetida en el simulador con la regla final: `ray://app` concede dos
+veces sin diálogo; un servidor local abierto con `ui.open` (`http://127.0.0.1:<puerto>`, que
+WebKit trata como contexto seguro) concede sin diálogo; y la misma página servida por OTRO
+puerto de loopback del mismo programa, al que la primera navega, se queda en «Allow
+"127.0.0.1" to use your camera?». Sigue sin probar en un iPhone.
 

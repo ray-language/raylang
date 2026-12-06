@@ -750,7 +750,7 @@ camera on the phone: there is no camera or code-scanner API in `std/ui`; inside 
 `navigator.mediaDevices.getUserMedia` works in the page (`ray://app` is a secure context) once `[app.plist]`
 carries `NSCameraUsageDescription = "…"`, and a `<video playsinline muted autoplay>` stays inside the page (a shell
 regenerated with a raylang newer than 1.27.124); iOS asks for the camera ONCE (its own permission): a shell newer
-than 1.27.126 grants the program's own page (`ray://app` or its local loopback server; never a remote site) without WebKit's extra
+than 1.27.126 grants the program's own page (`ray://app`, or its loopback server on a port it passed to `ui.open`; never a remote site) without WebKit's extra
 "Allow … to use your camera?" on every `getUserMedia`; the Android shell does not grant the camera to the page yet;
 `ui.reduce_transparency() -> bool` (the system's "reduce transparency" preference on macOS, iOS and Windows, `false`
 elsewhere; WebKit has no `prefers-reduced-transparency`, so tell the page yourself; a change arrives as the event

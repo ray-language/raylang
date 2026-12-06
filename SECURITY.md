@@ -474,6 +474,16 @@ documentada:
 - **`crates/ray-runtime/src/process.rs`** (M246) — `spawn_detached`: `pre_exec` con `setsid` (async-signal-safe,
   no toca memoria del padre); el hijo queda FUERA de la cancelación estructural a propósito (es la
   única vía por la que un hijo sobrevive al padre, y se llama así para que se vea).
+- **`crates/ray-runtime/src/process.rs`, hijo de un pty** (ray-webos #548) — el `pre_exec` del
+  hijo de `spawn_pty` llama a `signal(sig, SIG_DFL)` para las señales 1 a 31 antes de `setsid` y
+  `ioctl(TIOCSCTTY)`: las tres son async-signal-safe, no asignan ni toman locks, y corren en el
+  hijo entre `fork` y `exec` sin tocar memoria del padre. `signal` se declara con el manejador
+  como entero (`SIG_DFL` es 0); sobre `SIGKILL` y `SIGSTOP` falla sin efecto.
+- **`crates/ray-runtime/src/ui.rs`, pantalla completa en Linux** (ray-webos #542) — el manejador
+  de `window-state-event` lee el `GdkEventWindowState` que GTK entrega (una `repr(C)` con el
+  diseño de GDK 3: tipo, ventana, `send_event`, máscara cambiada y estado nuevo) tras comprobar
+  que el puntero no es nulo y que la ventana sigue viva; solo lee dos enteros, no guarda el
+  puntero.
 - **`crates/ray-runtime/src/process.rs`** — `fcntl` variádico, `poll(2)` y `kill` al **grupo** del
   hijo (siempre un grupo creado por nosotros con `process_group(0)`). En Windows (M175): Job Object
   por hijo (`CreateJobObjectW`/`SetInformationJobObject` con estructura `repr(C)` a cero salvo el flag,

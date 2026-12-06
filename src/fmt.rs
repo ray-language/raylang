@@ -518,6 +518,11 @@ impl Cur {
         }
     }
 
+    /// ¿Hay algún comentario pendiente en una línea de `from..to`?
+    fn pending_within(&self, from: usize, to: usize) -> bool {
+        self.items[self.i..].iter().take_while(|c| c.line < to).any(|c| c.line >= from)
+    }
+
     /// La línea en que TERMINA la expresión `e` (por `expr_spans`; su propia línea si no consta).
     fn end_line(&self, e: &Expr) -> usize {
         match self.spans.get(&(e.line, e.col)) {
@@ -1861,17 +1866,30 @@ fn fmt_chain_wrapped(cur: &mut Cur, recv: &Expr, links: &[(&str, &[Expr])]) -> S
     for (_, args) in &all_links[..skipped] {
         end = end.max(args.last().map(last_line_of).unwrap_or(end));
     }
+    // Los comentarios solo se recolocan en una cadena «limpia». No lo es la que lleva una forma
+    // de varias líneas (una closure con cuerpo, un bloque) en el receptor o en un argumento: el
+    // reparto por eslabones la sangra mal, y un comentario no debe forzarlo. Tampoco la que
+    // tiene un comentario DENTRO de los argumentos del receptor o de un eslabón: es de ese
+    // argumento, y volcarlo encima del eslabón siguiente lo cambiaría de dueño. Sin recolocar,
+    // el reparto no consume los comentarios y la sentencia se queda en su forma plana.
+    let multiline = std::iter::once(recv).chain(all_links.iter().flat_map(|(_, args)| args.iter())).any(|a| is_multiline_form(a) && !is_compact_fn(a));
+    let inside_arguments = cur.pending_within(0, end)
+        || links.iter().zip(&lines).any(|((_, args), l)| match l {
+            Some(l) => cur.pending_within(*l, args.last().map(last_line_of).unwrap_or(*l)),
+            None => true,
+        });
+    let tidy = !multiline && !inside_arguments;
     for (k, (name, args)) in links.iter().enumerate() {
         // El comentario de fin de línea de lo anterior vuelve con ello, salvo que este eslabón
         // esté en esa misma línea (entonces es del último que haya en ella).
         // Lo anterior acaba en `end` o, si su `)` va en una línea posterior, antes de este
         // eslabón: el comentario está en ese tramo.
-        if let Some(l) = lines[k].filter(|l| *l > end) {
+        if let Some(l) = lines[k].filter(|l| tidy && *l > end) {
             s.push_str(&cur.trailing_within(end, l));
         }
         s.push('\n');
         // Los comentarios en línea propia de encima del eslabón se quedan encima de él.
-        if let Some(l) = lines[k] {
+        if let Some(l) = lines[k].filter(|_| tidy) {
             s.push_str(&cur.flush_before(l, &pad));
             end = args.last().map(last_line_of).unwrap_or(l).max(l);
         }
@@ -3568,6 +3586,22 @@ mod tests {
         let want = "import std/json as json;\n\nfn f() -> string {\n    \"a\"\n        .replace(\"x\", \"y\")  // after replace\n        .to_lower()\n        .trim()\n}\n\nfn j() -> string {\n    json.arr(1, 2)  // the list\n        .push(3)\n        .to_string()\n}\n";
         assert_eq!(fmt(src), want);
         assert_eq!(fmt(want), want, "idempotente");
+    }
+
+    /// Un comentario no fuerza el reparto de una cadena con closures de varias líneas (las
+    /// sangraría mal), ni cambia de dueño el comentario de un argumento del receptor.
+    #[test]
+    fn a_comment_does_not_split_a_chain_it_cannot_lay_out() {
+        let closures = "fn f(xs: [int]) -> [int] {\n    xs.map(fn(x: int) -> int {\n        let y = x + 1;\n        y\n    })\n        // above filter\n        .filter(fn(x: int) -> bool { x > 1 })\n}\n";
+        let out = fmt(closures);
+        assert!(out.contains("    xs.map(fn(x: int) -> int {\n        let y = x + 1;\n        y\n    }).filter("), "{out}");
+        assert!(out.contains("// above filter"), "{out}");
+        assert_eq!(fmt(&out), out, "idempotente");
+        let argument = "fn g() -> string {\n    foo(\n        1,  // one\n        2\n    ).to_upper().to_lower()\n}\n\nfn foo(a: int, b: int) -> string { \"x\" }\n";
+        let out = fmt(argument);
+        assert!(!out.contains("// one\n        .to_upper()"), "{out}");
+        assert!(out.contains("// one"), "{out}");
+        assert_eq!(fmt(&out), out, "idempotente");
     }
 
     #[test]

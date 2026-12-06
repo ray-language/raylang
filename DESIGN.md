@@ -23990,3 +23990,20 @@ ventana en modo script lo descarta: es exactamente lo que prueba el aislamiento,
 para poder probar el manejador del programa quitaría esa prueba. Sí se cambió la traza de
 `ui.reply` en modo script, que llevaba la clave (distinta en cada ejecución): ahora lleva
 `<key>` y una prueba puede aseverar la línea entera.
+
+**Segunda tanda.** Sobre lo anterior salieron diez cosas, ninguna grave. Tres eran del
+formateador y de la misma raíz: desde §516 un comentario dentro de una cadena fuerza su reparto,
+y el reparto por eslabones no sabe colocar una closure de varias líneas (la sangra respecto a la
+sentencia, no al eslabón) ni distingue el comentario de un argumento del receptor del de un
+eslabón. Se acotó: los comentarios solo se recolocan en una cadena sin formas de varias líneas y
+sin comentarios dentro de los argumentos de sus llamadas; en las demás el reparto no los
+consume y la sentencia se queda en su forma plana, como en la 1.27.124. Arreglar la sangría de
+las closures en el reparto por ancho es anterior a este arco y queda fuera. Una cadena anidada
+(en un argumento, tras un `&&`, en el brazo de un `match`) tampoco se recoloca: el reparto
+forzado lo consume la primera forma repartible de la sentencia.
+
+El resto: `set_accent` y un `titlebar_color` de apertura tratan el color del todo transparente
+como los demás; `note_fullscreen` calla si la ventana ya se cerró; el `ray` privado quita los
+NUL (el lado nativo lee una cadena de C) carácter a carácter, sin `replace`, que la página
+podría sustituir; y SECURITY.md recoge los dos `unsafe` de §513 que faltaban en el inventario
+(`signal` en el `pre_exec` del hijo de un pty y la lectura del `GdkEventWindowState`).

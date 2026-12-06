@@ -38,7 +38,16 @@ Todas las versiones notables de raylang. El formato sigue el espíritu de
   página, así que la ventana se abría con el puente normal y sin el aislamiento pedido.
 - **`ray fmt` deja con su eslabón el comentario de fin de línea de una llamada escrita en
   varias líneas dentro de una cadena.** Lo bajaba a una línea propia encima del eslabón
-  siguiente, donde parecía hablar de él.
+  siguiente, donde parecía hablar de él. Los comentarios se recolocan en la cadena más externa
+  de la sentencia y solo si es sencilla: con una closure de varias líneas como argumento, o con
+  un comentario dentro de los argumentos de una llamada de la cadena, la sentencia se queda
+  como en la 1.27.124.
+- **`ui.set_accent` con un color del todo transparente vuelve al color de la app**, como
+  `""`, en vez de teñir de negro; y un `titlebar_color` así al abrir vale lo mismo que `""`.
+- **Una ventana cerrada ya no emite `fullscreen`** si el sistema avisa de que salió de pantalla
+  completa mientras se cierra.
+- **En modo script, un mensaje con un carácter NUL llega entero sin él**, como con el puente
+  normal; antes se cortaba ahí.
 - **Documentado: la cámara en el teléfono** (ray-giftcard #557). `getUserMedia` funciona en el
   shell de iOS con `NSCameraUsageDescription` en `[app.plist]`; en el de Android todavía no.
 - **`bridge = "script"`: un canal solo para el `user_script` del programa** (ray-surf #551). En

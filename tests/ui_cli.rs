@@ -2159,6 +2159,7 @@ fn main() {
     show(ui.set_background(v, "rgba(0, 0, 0, 0)"));
     show(ui.set_background(w, "rgba(0, 0, 0, 0)"));
     show(ui.set_titlebar_color(w, "rgb(0 0 0 / 0%)"));
+    show(ui.set_accent(w, "rgba(0, 0, 0, 0)"));
     let _ = close(v);
     show(ui.set_background(v, "#ff0000"));
 }
@@ -2170,12 +2171,12 @@ fn main() {
         let err = String::from_utf8_lossy(&out.stderr);
         let text = String::from_utf8_lossy(&out.stdout);
         let lines: Vec<&str> = text.lines().collect();
-        assert_eq!(lines.len(), 9, "{engine:?}\n{text}\n{err}");
+        assert_eq!(lines.len(), 10, "{engine:?}\n{text}\n{err}");
         assert_eq!(&lines[..3], ["ok", "ok", "ok"], "{engine:?}\n{err}");
         assert!(lines[3].starts_with("ui: unsupported background color 'red' (expected "), "{engine:?}\n{text}");
-        assert_eq!(&lines[4..8], ["ok", "ok", "ok", "ok"], "{engine:?}\n{err}");
-        assert_eq!(lines[8], "ui: not an open window", "{engine:?}");
-        assert!(err.contains("[ui] view 2 background #00ff00\n[ui] view 2 background system\n[ui] background 1 system\n[ui] titlebar 1 system\n"), "{engine:?}\n{err}");
+        assert_eq!(&lines[4..9], ["ok", "ok", "ok", "ok", "ok"], "{engine:?}\n{err}");
+        assert_eq!(lines[9], "ui: not an open window", "{engine:?}");
+        assert!(err.contains("[ui] view 2 background #00ff00\n[ui] view 2 background system\n[ui] background 1 system\n[ui] titlebar 1 system\n[ui] accent 1 system\n"), "{engine:?}\n{err}");
         assert!(err.contains("[ui] view 2 background #ff0000") && err.contains("[ui] view 2 background rgb(0 128 0)") && err.contains("[ui] view 2 background system"), "{engine:?}\n{err}");
     }
 }

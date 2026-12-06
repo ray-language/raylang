@@ -261,6 +261,9 @@ struct Cur {
     /// así que medirla sola la daría por cabida aunque la línea entera no quepa. Lo consume la primera
     /// que lo ve; de ahí para dentro se decide por anchura.
     force: bool,
+    /// Un `if let` que continúa una cadena `if … else if let …` que se está expandiendo entera
+    /// (M189): sus ramas se expanden también. Lo pone `fmt_if_expr` y lo consume el `if let`.
+    expand_chain: bool,
     /// Fuerza que el PRÓXIMO bloque se emita expandido, aunque en la fuente cupiera en una línea. Lo
     /// pone una firma cuyos parámetros se repartieron: `) -> string { rail }` tras seis líneas de
     /// parámetros se lee mal. Lo consume el propio `fmt_block`.
@@ -302,6 +305,7 @@ impl Cur {
             base: 0,
             wrap: false,
             force: false,
+            expand_chain: false,
             expand_block: false,
             compact_if: false,
             inline_block: false,
@@ -2322,6 +2326,7 @@ fn fmt_if_expr(cur: &mut Cur, cond: &Expr, then_branch: &Block, else_branch: Opt
             // (que ya veía un bloque) daba otra cosa.
             ExprKind::Match { arms, .. } if cur.if_lets.contains(&(eb.line, eb.col)) && arms.len() == 2 => {
                 s.push_str(" else ");
+                cur.expand_chain = expand;
                 s.push_str(&fmt_expr_indented(cur, eb, base));
             }
             ExprKind::Block(b) => {
@@ -2331,10 +2336,9 @@ fn fmt_if_expr(cur: &mut Cur, cond: &Expr, then_branch: &Block, else_branch: Opt
                 s.push_str(&fmt_block(cur, b, base));
             }
             _ => {
-                // Un else con una expresión no-bloque: envolver en bloque canónico. Una forma
-                // con bloque (un `match`, un `while`) se sangra desde dentro de ese bloque.
-                let inner = if is_block_form(eb) { fmt_expr_indented(cur, eb, base + 1) } else { fmt_expr(cur, eb, 0) };
-                s.push_str(&format!(" else {{\n{}{}\n{}}}", INDENT.repeat(base + 1), inner, INDENT.repeat(base)));
+                // Un else con una expresión no-bloque: envolver en bloque canónico.
+                s.push_str(&format!(" else {{\n{}{}\n{}}}",
+                    INDENT.repeat(base + 1), fmt_expr(cur, eb, 0), INDENT.repeat(base)));
             }
         }
     }
@@ -2400,10 +2404,16 @@ fn fmt_expr_indented_inner(cur: &mut Cur, e: &Expr, base: usize) -> String {
         ExprKind::Match { scrutinee, arms } if cur.if_lets.contains(&(e.line, e.col)) && arms.len() == 2 => {
             // M201: un `if let` del usuario (desazucarado por el parser a `match` de dos brazos) se
             // reemite como `if let`: `if let <patrón> = <expr> { … } [else { … } | else if …]`.
+            // Dentro de una cadena que se expande entera, este eslabón también (si no, medio
+            // `if` quedaba repartido y el resto en una línea que no cabe).
+            let expand = std::mem::take(&mut cur.expand_chain);
             let scrut = fmt_cond(cur, scrutinee, "if let  = ", cur.wrap);
             let mut s = format!("if let {} = {} ", fmt_pattern(cur, &arms[0].pattern), scrut);
             match &arms[0].body.kind {
-                ExprKind::Block(b) => s.push_str(&fmt_block(cur, b, base)),
+                ExprKind::Block(b) => {
+                    cur.expand_block = expand;
+                    s.push_str(&fmt_block(cur, b, base));
+                }
                 _ => s.push_str(&fmt_expr(cur, &arms[0].body, 0)),
             }
             match &arms[1].body.kind {
@@ -2411,12 +2421,15 @@ fn fmt_expr_indented_inner(cur: &mut Cur, e: &Expr, base: usize) -> String {
                 ExprKind::Block(b) if b.statements.is_empty() && b.tail.is_none() && b.line == e.line && b.col == e.col => {}
                 ExprKind::Block(b) => {
                     s.push_str(" else ");
+                    cur.expand_block = expand;
                     s.push_str(&fmt_block(cur, b, base));
                 }
                 // `else if …` / `else if let …`: la expresión `if` va tal cual, encadenada.
                 _ => {
                     s.push_str(" else ");
+                    cur.expand_chain = expand;
                     s.push_str(&fmt_expr_indented(cur, &arms[1].body, base));
+                    cur.expand_chain = false;
                 }
             }
             s
@@ -3732,6 +3745,11 @@ mod tests {
     fn else_if_let_chains_like_else_if() {
         let src = "fn put(o: Option<int>, n: int) -> int {\n    if (n == 0) {\n        1\n    } else if let Option.Some(v) = o {\n        v\n    } else if (n == 2) {\n        2\n    } else if let Option.Some(w) = o {\n        w + 1\n    } else {\n        0\n    }\n}\n\nfn set(o: Option<int>, n: int) {\n    if (n == 0) {\n        print(1);\n    } else if let Option.Some(v) = o {\n        print(v);\n    }\n}\n";
         assert_eq!(fmt(src), src);
+        // Una cadena que no cabe se expande ENTERA, también su eslabón `else if let`.
+        let wide = "fn pick(o: Option<int>, nnnnnnnnnnnnnnnn: int) -> int {\n    let yyyyyyyyyyyyyyyy = if (nnnnnnnnnnnnnnnn == 1111111111) { 1111111111111111 } else if let Option.Some(vvvvvvvvvvvvvvvv) = o { vvvvvvvvvvvvvvvv + 100000000000 } else { 0 };\n    yyyyyyyyyyyyyyyy\n}\n";
+        let want = "fn pick(o: Option<int>, nnnnnnnnnnnnnnnn: int) -> int {\n    let yyyyyyyyyyyyyyyy = if (nnnnnnnnnnnnnnnn == 1111111111) {\n        1111111111111111\n    } else if let Option.Some(vvvvvvvvvvvvvvvv) = o {\n        vvvvvvvvvvvvvvvv + 100000000000\n    } else {\n        0\n    };\n    yyyyyyyyyyyyyyyy\n}\n";
+        assert_eq!(fmt(wide), want);
+        assert_eq!(fmt(want), want, "idempotente");
     }
 
     #[test]

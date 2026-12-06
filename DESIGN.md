@@ -24222,8 +24222,12 @@ texto por defecto que `[app.plist]` sustituye. Detectar el uso desde el empaquet
 el caso que más duele (la llamada está en un paquete, o detrás de una función), y el fallo es
 una app que muere en la mano del usuario; una frase de más en el Info.plist no cuesta nada.
 
-**Headless.** `RAY_UI_AUTH` conduce la respuesta (`ok` por defecto, `cancel`, `none`) y
-`RAY_UI_AUTH_KIND` el tipo, como `RAY_UI_ANSWER` y `RAY_UI_PICK` con los diálogos.
+**Headless.** Sin pantalla no hay a quién preguntar, y esto es una puerta: `authenticate` es
+`Err` (y el tipo `"none"`) salvo que `RAY_UI_AUTH` diga `ok` o `cancel`; entonces
+`RAY_UI_AUTH_KIND` da el tipo. No sigue el patrón de `RAY_UI_ANSWER` («sin variable, el primer
+botón»): la primera versión contestaba `Ok(true)` por defecto, y con `RAY_UI_BACKEND=http`, que
+es un backend real que sirve la app en un navegador, abría la sección protegida sin preguntar
+a nadie. Lo encontró la revisión previa a la release.
 
 **Lo que queda fuera (IDEAS).** Windows Hello (`UserConsentVerifier`, WinRT) y un secreto del
 llavero que exija la biometría al leerse (`keychain.set_protected`), que es la protección de
@@ -24237,3 +24241,25 @@ dado de alta, la hoja de Face ID, y al reconocer la cara `Ok(true)`. Android, en
 del sistema, `Ok(true)` al escribirlo y `Ok(false)` al volver atrás. Sin probar: el diálogo de
 macOS (pide el dedo de alguien), un cancelar en iOS, una biometría dada de alta en Android, y
 el camino de Android 7 a 9.
+
+**Revisión previa a la 1.27.126, primera tanda.** Además del fallo abierto en headless (arriba):
+
+- Android: la pantalla del código pausa la Activity y el programa veía `lifecycle background`
+  y `foreground` alrededor de cada autenticación; una app que vuelve a cerrar su sección al
+  pasar a segundo plano se quedaba en bucle. Se suprime como ya hace el diálogo de permisos de
+  `std/notify`. Como el `BiometricPrompt` no siempre pausa la Activity, quien sube la marca la
+  baja si no hubo pausa (`rayPaused`).
+- Android: si la Activity se recrea con la pantalla del código abierta (un cambio de
+  configuración), la petición sigue pendiente y el resultado le llega a la nueva; solo se da por
+  perdida si la Activity se acaba de verdad.
+- `owner_auth` solo se compila con la feature `ui`: sin ella enlazaba Objective-C y Foundation
+  en todo binario nativo de macOS, también en uno que solo imprime.
+- El motivo se limpia de NUL antes de mirar si está vacío (un motivo vacío hace que iOS lance
+  una excepción).
+- El formateador: el eslabón `else if let` de una cadena que se expande entera se expande
+  también (quedaba medio `if` repartido y el resto en una línea que no cabe).
+
+Sin cambiar: el reparto de códigos de error y el texto de «no hay con qué» están escritos en
+Rust, Objective-C y Java (cada shell contesta en su idioma; unificarlo es hacer que los shells
+devuelvan códigos crudos, y es un cambio de protocolo), y las piezas de bloques de Objective-C
+copiadas en tres módulos del runtime.

@@ -5966,10 +5966,14 @@ pub fn dialog_with(kind: &str, opts: &FileDialogOptions) -> Result<Vec<String>, 
 /// MODAL: espera lo que el usuario tarde. `Ok(true)` = se autenticó; `Ok(false)` = canceló o
 /// falló sus intentos; `Err` = no se pudo preguntar (no hay nada configurado, o la plataforma
 /// no lo tiene). macOS: `LAContext`; iOS y Android: su shell. Headless: `RAY_UI_AUTH` conduce
-/// la respuesta (`ok` por defecto, `cancel`, `none`) + traza.
+/// la respuesta (`ok` o `cancel`; sin ella, `Err`: no hay a quién preguntar) + traza.
 ///
 /// Es una puerta de interfaz: dice quién tiene el dispositivo, no protege ningún dato.
 pub fn authenticate(reason: &str) -> Result<bool, String> {
+    // Sin NUL (el motivo cruza a C), y antes de mirar si está vacío: un motivo vacío hace que
+    // iOS lance una excepción.
+    let reason = reason.replace('\0', "");
+    let reason = reason.as_str();
     if reason.trim().is_empty() {
         return Err("ui: authenticate needs a reason (the system shows it to the user)".to_string());
     }
@@ -5977,10 +5981,12 @@ pub fn authenticate(reason: &str) -> Result<bool, String> {
         if ui_trace() {
             eprintln!("[ui] authenticate '{reason}'");
         }
-        return match std::env::var("RAY_UI_AUTH").as_deref().unwrap_or("ok").trim() {
-            "cancel" => Ok(false),
-            "none" => Err(crate::owner_auth::NO_WAY.to_string()),
-            _ => Ok(true),
+        // Sin pantalla no hay a quién preguntar, y esto es una puerta: solo se abre si quien
+        // lanza el programa lo dice con todas las letras. Sin la variable (o con cualquier
+        // otra cosa) es el `Err` de «no hay con qué», también con `RAY_UI_BACKEND=http`.
+        return match headless_auth() {
+            Some(answer) => Ok(answer),
+            None => Err(crate::owner_auth::NO_WAY.to_string()),
         };
     }
     #[cfg(target_os = "macos")]
@@ -6009,19 +6015,32 @@ pub fn authenticate(reason: &str) -> Result<bool, String> {
     }
 }
 
+/// La respuesta que `RAY_UI_AUTH` conduce en headless: `ok` = se autenticó, `cancel` = no.
+/// Cualquier otra cosa, o nada, es «no hay con qué autenticar».
+fn headless_auth() -> Option<bool> {
+    match std::env::var("RAY_UI_AUTH").ok()?.trim() {
+        "ok" => Some(true),
+        "cancel" => Some(false),
+        _ => None,
+    }
+}
+
 #[cfg(any(target_os = "ios", target_os = "android"))]
 const AUTH_OLD_SHELL: &str = "ui: this app shell cannot authenticate the owner (regenerate it with `ray bundle --ios` / `--android`, raylang 1.27.126 or newer)";
 
 /// ray-giftcard #566: con qué se autenticaría el dueño AHORA: `"face"`, `"touch"`, `"passcode"`
 /// (solo el código o la contraseña) o `"none"` (nada configurado, o la plataforma no lo tiene).
 /// Para rotular el botón; `authenticate` pregunta con lo que haya. Headless:
-/// `RAY_UI_AUTH_KIND` (por defecto `passcode`, o `none` si `RAY_UI_AUTH=none`).
+/// `"none"` salvo que `RAY_UI_AUTH` conduzca una respuesta; entonces `RAY_UI_AUTH_KIND`
+/// (`face`, `touch`; por defecto `passcode`).
 pub fn authentication_kind() -> String {
     if headless() {
-        let default = if std::env::var("RAY_UI_AUTH").as_deref() == Ok("none") { "none" } else { "passcode" };
+        if headless_auth().is_none() {
+            return "none".to_string();
+        }
         return match std::env::var("RAY_UI_AUTH_KIND") {
-            Ok(kind) if matches!(kind.trim(), "face" | "touch" | "passcode" | "none") => kind.trim().to_string(),
-            _ => default.to_string(),
+            Ok(kind) if matches!(kind.trim(), "face" | "touch") => kind.trim().to_string(),
+            _ => "passcode".to_string(),
         };
     }
     #[cfg(target_os = "macos")]

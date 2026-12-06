@@ -306,6 +306,10 @@ momento. La app no ve la huella, la cara ni el código: solo el sí o el no.
   depurador, lo puede cambiar. No sirve como prueba ante un servidor.
 - **En Linux y Windows no existe** (`Err`): la app necesita otra entrada, y esa entrada es tan
   fuerte como la haga la app.
+- **Sin pantalla falla cerrado.** En headless y con `RAY_UI_BACKEND=http` no hay a quién
+  preguntar: es `Err`. Solo contesta otra cosa si quien lanza el programa pone `RAY_UI_AUTH=ok`
+  (o `cancel`), que es para las pruebas: quien controla el entorno del proceso controla la
+  respuesta.
 
 ### Política de dependencias
 

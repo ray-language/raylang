@@ -548,6 +548,9 @@ public class MainActivity extends Activity {
     // mientras está delante la Activity se pausa y NO debe salir un `lifecycle background`
     // fantasma (findings #99).
     boolean raySuppressLifecycle = false;
+    // ¿Está pausada? Quien sube `raySuppressLifecycle` sin saber si el sistema llegará a pausar
+    // la Activity (RayAuth) lo mira para bajarla él si no hubo pausa.
+    boolean rayPaused = false;
 
     @Override
     public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] grantResults) {
@@ -562,7 +565,7 @@ public class MainActivity extends Activity {
     public void onDestroy() {
         RayNotify.activityGone();
         RayDialog.activityGone(this);
-        RayAuth.activityGone();
+        RayAuth.activityGone(this);
         super.onDestroy();
     }
     /*RAY_DEV_LINK_METHOD*/
@@ -592,6 +595,7 @@ public class MainActivity extends Activity {
     @Override
     protected void onPause() {
         super.onPause();
+        rayPaused = true;
         if (raySuppressLifecycle) { return; } // el diálogo de permisos, no el usuario
         if (RAY_BACKGROUND_AUDIO) { RayPlaybackService.start(this); }
         RayBridge.pushEvent("lifecycle", 0, "background");
@@ -600,6 +604,7 @@ public class MainActivity extends Activity {
     @Override
     protected void onResume() {
         super.onResume();
+        rayPaused = false;
         if (raySuppressLifecycle) { raySuppressLifecycle = false; return; }
         if (RAY_BACKGROUND_AUDIO) { RayPlaybackService.stop(this); }
         RayBridge.pushEvent("lifecycle", 0, "foreground");
@@ -1395,8 +1400,10 @@ import android.os.Build;
 final class RayAuth {
     static final int REQUEST = 7003;
     private static final String NO_WAY = "ui: this device has no way to authenticate its owner (no passcode, password or biometrics set up)";
-    // La petición que espera a la pantalla del código (Android 7 a 9): una a la vez.
+    // La petición que espera a la pantalla del código (Android 7 a 9): una a la vez, y la
+    // Activity que la abrió.
     private static long pending = 0;
+    private static MainActivity owner = null;
 
     // "face" | "touch" | "passcode" | "none": con qué se autenticaría el dueño ahora. Android no
     // dice qué biometría está dada de alta: con lector de huellas es "touch"; sin él, "face".
@@ -1445,9 +1452,17 @@ final class RayAuth {
                 return;
             }
             pending = id;
+            owner = a;
+            // La pantalla del código pausa la Activity: no es el usuario yéndose de la app
+            // (el programa vería `background` y `foreground` alrededor de cada autenticación).
+            a.raySuppressLifecycle = true;
             a.startActivityForResult(in, REQUEST);
         } catch (RuntimeException e) {
-            if (pending == id) pending = 0;
+            if (pending == id) {
+                pending = 0;
+                owner = null;
+                a.raySuppressLifecycle = false;
+            }
             RayBridge.requestResult(id, null, "ui: authenticate: " + e);
         }
     }
@@ -1456,12 +1471,15 @@ final class RayAuth {
     static void finished(boolean ok) {
         long id = pending;
         pending = 0;
+        owner = null;
         if (id != 0) RayBridge.requestResult(id, ok ? "1" : "0", null);
     }
 
-    // La Activity murió con la pantalla del código abierta: nadie traerá su resultado.
-    static void activityGone() {
-        finished(false);
+    // La Activity que abrió la pantalla del código se acaba de verdad: nadie traerá su
+    // resultado. Si solo se recrea (un cambio de configuración), el resultado le llega a la
+    // nueva y la petición sigue pendiente.
+    static void activityGone(MainActivity a) {
+        if (a == owner && a.isFinishing()) finished(false);
     }
 
     @android.annotation.TargetApi(29)
@@ -1475,6 +1493,10 @@ final class RayAuth {
         } else {
             b.setDeviceCredentialAllowed(true);
         }
+        final MainActivity activity = a;
+        // El diálogo del sistema puede pausar la Activity (en Android 10, la alternativa del
+        // código es otra pantalla): no es el usuario yéndose de la app.
+        a.raySuppressLifecycle = true;
         b.build().authenticate(new android.os.CancellationSignal(), a.getMainExecutor(),
             new android.hardware.biometrics.BiometricPrompt.AuthenticationCallback() {
                 private boolean done = false;
@@ -1482,6 +1504,9 @@ final class RayAuth {
                 private void finish(String value, String err) {
                     if (done) return;
                     done = true;
+                    // Si la Activity no llegó a pausarse, nadie bajó la marca: se baja aquí, para
+                    // que la siguiente pausa de verdad sí cuente.
+                    if (!activity.rayPaused) activity.raySuppressLifecycle = false;
                     RayBridge.requestResult(id, value, err);
                 }
 

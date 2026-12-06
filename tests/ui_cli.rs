@@ -2138,23 +2138,26 @@ fn the_backend_can_be_asked() {
 }
 
 /// ray-giftcard #566: `ui.authenticate` y `ui.authentication_kind`. Headless los conduce con
-/// `RAY_UI_AUTH` (`ok` por defecto, `cancel`, `none`) y `RAY_UI_AUTH_KIND`; el motivo no puede
-/// ir vacío. En VM e intérprete.
+/// `RAY_UI_AUTH` (`ok`, `cancel`) y `RAY_UI_AUTH_KIND`; sin la variable, o con otra cosa, es
+/// `Err`: sin pantalla no hay a quién preguntar (también con el backend http). El motivo no
+/// puede ir vacío. En VM e intérprete.
 #[test]
 fn the_owner_can_be_asked_to_authenticate() {
     let base = tmp("authenticate");
     std::fs::write(
         base.join("prog.ray"),
-        "import std/ui;\nfn main() {\n    print(ui.authentication_kind());\n    print(ui.authenticate(\"Unlock the settings\"));\n    print(ui.authenticate(\"  \"));\n}\n",
+        "import std/ui;\nfn main() {\n    print(ui.authentication_kind());\n    print(ui.authenticate(\"Unlock the settings\"));\n    print(ui.authenticate(\" \\u{0} \"));\n}\n",
     )
     .unwrap();
     let empty = "Result.Err(ui: authenticate needs a reason (the system shows it to the user))";
     let none = "Result.Err(ui: this device has no way to authenticate its owner (no passcode, password or biometrics set up))";
-    let cases: [(&[(&str, &str)], String); 4] = [
-        (&[], format!("passcode\nResult.Ok(true)\n{empty}\n")),
+    let cases: [(&[(&str, &str)], String); 6] = [
+        (&[], format!("none\n{none}\n{empty}\n")),
+        (&[("RAY_UI_AUTH", "ok")], format!("passcode\nResult.Ok(true)\n{empty}\n")),
         (&[("RAY_UI_AUTH", "cancel"), ("RAY_UI_AUTH_KIND", "face")], format!("face\nResult.Ok(false)\n{empty}\n")),
-        (&[("RAY_UI_AUTH", "none")], format!("none\n{none}\n{empty}\n")),
-        (&[("RAY_UI_AUTH_KIND", "retina")], format!("passcode\nResult.Ok(true)\n{empty}\n")),
+        (&[("RAY_UI_AUTH", "yes"), ("RAY_UI_AUTH_KIND", "touch")], format!("none\n{none}\n{empty}\n")),
+        (&[("RAY_UI_AUTH", "ok"), ("RAY_UI_AUTH_KIND", "retina")], format!("passcode\nResult.Ok(true)\n{empty}\n")),
+        (&[("RAY_UI_BACKEND", "http"), ("RAY_UI_HTTP_PORT", "0")], format!("none\n{none}\n{empty}\n")),
     ];
     for engine in [&["run", "prog.ray"][..], &["run", "--interp", "prog.ray"][..]] {
         for (envs, want) in &cases {

@@ -6,6 +6,12 @@ Todas las versiones notables de raylang. El formato sigue el espíritu de
 
 ## Sin publicar
 
+- **`ui.authenticate(reason)` y `ui.authentication_kind()`** (ray-giftcard #566). Piden al dueño
+  del dispositivo que se autentique con lo que el sistema tenga: Face ID o Touch ID y, si
+  fallan o no hay, el código o la contraseña. `Ok(true)` si se autenticó, `Ok(false)` si canceló,
+  `Err` si no hay con qué. En macOS, iOS y Android (`Err` en Linux y Windows). Sirve para
+  proteger una sección de la app de quien tiene el teléfono en la mano; no cifra ni protege los
+  datos guardados. En iOS y Android hay que regenerar el proyecto con `ray bundle`.
 - **`ray fmt` deja `else if let …` encadenado.** Tras un `if`, lo metía en un bloque `else { … }`
   con el cuerpo un nivel a la izquierda, y al formatear otra vez el resultado cambiaba: un
   proyecto con `ray fmt` en CI no llegaba a quedarse quieto.

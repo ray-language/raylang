@@ -1539,6 +1539,7 @@ pub fn desktop(kind: &str, arg: &str) -> Result<String, String> {
         "haptic" => haptic(arg).map(|_| String::new()),
         "reduce_transparency" => Ok(if reduce_transparency() { "1" } else { "0" }.to_string()),
         "backend" => Ok(backend_name().to_string()),
+        "authentication_kind" => Ok(authentication_kind()),
         "system_sounds" => system_sounds(arg),
         "play_system_sound" => play_system_sound(arg),
         "stop_system_sound" => system_sound_request("sound_stop", ""),
@@ -5912,6 +5913,12 @@ pub fn dialog_with(kind: &str, opts: &FileDialogOptions) -> Result<Vec<String>, 
     if kind == "launch_paths" {
         return launch_paths();
     }
+    // ray-giftcard #566: `ui.authenticate` es modal como un diálogo y viaja por su canal (sin
+    // builtin nuevo): una «ruta» = se autenticó, ninguna = canceló o falló. El motivo va en
+    // `suggested`.
+    if kind == "authenticate" {
+        return authenticate(&opts.suggested).map(|ok| if ok { vec!["1".to_string()] } else { Vec::new() });
+    }
     if !matches!(kind, "open_file" | "open_folder" | "save_file") {
         return Err(format!("ui: unknown dialog kind '{kind}'"));
     }
@@ -5951,6 +5958,89 @@ pub fn dialog_with(kind: &str, opts: &FileDialogOptions) -> Result<Vec<String>, 
         let _ = opts;
         Err("ui: no backend for this platform (macOS/Linux/Windows; RAY_UI_BACKEND=headless works anywhere)"
             .to_string())
+    }
+}
+
+/// ray-giftcard #566: pide al DUEÑO del dispositivo que se autentique con lo que el sistema
+/// tenga (Face ID, Touch ID, el código o la contraseña), con `reason` en el diálogo del sistema.
+/// MODAL: espera lo que el usuario tarde. `Ok(true)` = se autenticó; `Ok(false)` = canceló o
+/// falló sus intentos; `Err` = no se pudo preguntar (no hay nada configurado, o la plataforma
+/// no lo tiene). macOS: `LAContext`; iOS y Android: su shell. Headless: `RAY_UI_AUTH` conduce
+/// la respuesta (`ok` por defecto, `cancel`, `none`) + traza.
+///
+/// Es una puerta de interfaz: dice quién tiene el dispositivo, no protege ningún dato.
+pub fn authenticate(reason: &str) -> Result<bool, String> {
+    if reason.trim().is_empty() {
+        return Err("ui: authenticate needs a reason (the system shows it to the user)".to_string());
+    }
+    if headless() {
+        if ui_trace() {
+            eprintln!("[ui] authenticate '{reason}'");
+        }
+        return match std::env::var("RAY_UI_AUTH").as_deref().unwrap_or("ok").trim() {
+            "cancel" => Ok(false),
+            "none" => Err(crate::owner_auth::NO_WAY.to_string()),
+            _ => Ok(true),
+        };
+    }
+    #[cfg(target_os = "macos")]
+    {
+        crate::owner_auth::mac::authenticate(reason)
+    }
+    #[cfg(any(target_os = "ios", target_os = "android"))]
+    {
+        if !shell::active() {
+            return Err("ui: no shell handler (run inside the generated app shell)".to_string());
+        }
+        if !shell::has_capability(shell::CAP_AUTH) {
+            return Err(AUTH_OLD_SHELL.to_string());
+        }
+        // Sin plazo: el diálogo del sistema sigue en pantalla hasta que el usuario contesta.
+        let answer = shell::request_within("authenticate", reason, None)?;
+        match answer.trim() {
+            "1" => Ok(true),
+            "0" => Ok(false),
+            other => Err(format!("ui: the shell answered the authentication with '{other}'")),
+        }
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "ios", target_os = "android")))]
+    {
+        Err("ui: authenticate is not available on this platform (macOS, iOS and Android have it)".to_string())
+    }
+}
+
+#[cfg(any(target_os = "ios", target_os = "android"))]
+const AUTH_OLD_SHELL: &str = "ui: this app shell cannot authenticate the owner (regenerate it with `ray bundle --ios` / `--android`, raylang 1.27.126 or newer)";
+
+/// ray-giftcard #566: con qué se autenticaría el dueño AHORA: `"face"`, `"touch"`, `"passcode"`
+/// (solo el código o la contraseña) o `"none"` (nada configurado, o la plataforma no lo tiene).
+/// Para rotular el botón; `authenticate` pregunta con lo que haya. Headless:
+/// `RAY_UI_AUTH_KIND` (por defecto `passcode`, o `none` si `RAY_UI_AUTH=none`).
+pub fn authentication_kind() -> String {
+    if headless() {
+        let default = if std::env::var("RAY_UI_AUTH").as_deref() == Ok("none") { "none" } else { "passcode" };
+        return match std::env::var("RAY_UI_AUTH_KIND") {
+            Ok(kind) if matches!(kind.trim(), "face" | "touch" | "passcode" | "none") => kind.trim().to_string(),
+            _ => default.to_string(),
+        };
+    }
+    #[cfg(target_os = "macos")]
+    {
+        crate::owner_auth::mac::kind().to_string()
+    }
+    #[cfg(any(target_os = "ios", target_os = "android"))]
+    {
+        if !shell::active() || !shell::has_capability(shell::CAP_AUTH) {
+            return "none".to_string();
+        }
+        match shell::request("authentication_kind", "") {
+            Ok(kind) if matches!(kind.trim(), "face" | "touch" | "passcode") => kind.trim().to_string(),
+            _ => "none".to_string(),
+        }
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "ios", target_os = "android")))]
+    {
+        "none".to_string()
     }
 }
 
@@ -13157,6 +13247,9 @@ mod shell {
     /// ray-remote #522: bit 256 = el shell lee y escribe el portapapeles del sistema.
     #[cfg_attr(not(any(target_os = "ios", target_os = "android", feature = "ui-shell")), allow(dead_code))]
     pub const CAP_CLIPBOARD: i32 = 256;
+    /// ray-giftcard #566: bit 512 = el shell autentica al dueño del teléfono (`authenticate`).
+    #[cfg_attr(not(any(target_os = "ios", target_os = "android")), allow(dead_code))]
+    pub const CAP_AUTH: i32 = 512;
     static CAPS: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(0);
 
     #[unsafe(no_mangle)]

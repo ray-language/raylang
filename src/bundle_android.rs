@@ -94,6 +94,7 @@ fn android_manifest(icon: bool, background_audio: bool, url_scheme: Option<&str>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
   <uses-permission android:name="android.permission.INTERNET" />
   <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+  <uses-permission android:name="android.permission.USE_BIOMETRIC" />
   <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />{exact_perm}{alarm_perms}{audio_perms}{record_perm}
   <application
       android:label="@string/app_name"{icon_attr}
@@ -561,6 +562,7 @@ public class MainActivity extends Activity {
     public void onDestroy() {
         RayNotify.activityGone();
         RayDialog.activityGone(this);
+        RayAuth.activityGone();
         super.onDestroy();
     }
     /*RAY_DEV_LINK_METHOD*/
@@ -572,6 +574,10 @@ public class MainActivity extends Activity {
                 rayFileCallback.onReceiveValue(WebChromeClient.FileChooserParams.parseResult(resultCode, data));
                 rayFileCallback = null;
             }
+            return;
+        }
+        if (requestCode == RayAuth.REQUEST) { // ray-giftcard #566: la pantalla del código (Android 7 a 9)
+            RayAuth.finished(resultCode == RESULT_OK);
             return;
         }
         if (requestCode == RAY_PICK) {
@@ -1000,6 +1006,14 @@ public final class RayBridge {
                 RayShare.apply(Long.parseLong(id), arg);
                 return;
             }
+            if (op.equals("authenticate")) { // ray-giftcard #566: ui.authenticate
+                RayAuth.apply(Long.parseLong(id), arg);
+                return;
+            }
+            if (op.equals("authentication_kind")) { // ray-giftcard #566: ui.authentication_kind
+                requestResult(Long.parseLong(id), RayAuth.kind(c), null);
+                return;
+            }
             if (op.startsWith("clipboard_")) { // ray-remote #522: ui.clipboard_write / clipboard_read
                 try {
                     android.content.ClipboardManager cm = (android.content.ClipboardManager) c.getSystemService(android.content.Context.CLIPBOARD_SERVICE);
@@ -1362,6 +1376,143 @@ final class RayShare {
     }
 
     private RayShare() {}
+}
+"#;
+
+/// ray-giftcard #566: `ui.authenticate` y `ui.authentication_kind` — el dueño del teléfono, con
+/// su biometría y, si falla o no hay, el código, el patrón o la contraseña. Android 10+: el
+/// `BiometricPrompt` del framework (la Activity del shell no es una `FragmentActivity`, así que
+/// no vale el de androidx) con la credencial del dispositivo como alternativa. Android 7 a 9: la
+/// pantalla del código del sistema (`createConfirmDeviceCredentialIntent`), porque el
+/// `BiometricPrompt` de la 9 no admite la credencial. Siempre en el proyecto.
+const RAY_AUTH_JAVA: &str = r#"package org.raylang.shell;
+
+import android.app.KeyguardManager;
+import android.content.Context;
+import android.content.Intent;
+import android.os.Build;
+
+final class RayAuth {
+    static final int REQUEST = 7003;
+    private static final String NO_WAY = "ui: this device has no way to authenticate its owner (no passcode, password or biometrics set up)";
+    // La petición que espera a la pantalla del código (Android 7 a 9): una a la vez.
+    private static long pending = 0;
+
+    // "face" | "touch" | "passcode" | "none": con qué se autenticaría el dueño ahora. Android no
+    // dice qué biometría está dada de alta: con lector de huellas es "touch"; sin él, "face".
+    static String kind(Context c) {
+        KeyguardManager km = (KeyguardManager) c.getSystemService(Context.KEYGUARD_SERVICE);
+        if (km == null || !km.isDeviceSecure()) return "none";
+        if (Build.VERSION.SDK_INT >= 29) {
+            android.hardware.biometrics.BiometricManager bm = c.getSystemService(android.hardware.biometrics.BiometricManager.class);
+            int can = bm == null ? -1
+                : Build.VERSION.SDK_INT >= 30
+                    ? bm.canAuthenticate(android.hardware.biometrics.BiometricManager.Authenticators.BIOMETRIC_WEAK)
+                    : bm.canAuthenticate();
+            if (can == android.hardware.biometrics.BiometricManager.BIOMETRIC_SUCCESS) {
+                return c.getPackageManager().hasSystemFeature(android.content.pm.PackageManager.FEATURE_FINGERPRINT) ? "touch" : "face";
+            }
+        }
+        return "passcode";
+    }
+
+    // Una petición `authenticate` de RayBridge.onRequest, en el main thread. Contesta "1" (se
+    // autenticó), "0" (canceló o falló) o un error (no se pudo preguntar).
+    static void apply(long id, String reason) {
+        MainActivity a = MainActivity.rayCurrent;
+        if (a == null) {
+            RayBridge.requestResult(id, null, "ui: no activity to authenticate the owner");
+            return;
+        }
+        KeyguardManager km = (KeyguardManager) a.getSystemService(Context.KEYGUARD_SERVICE);
+        if (km == null || !km.isDeviceSecure()) {
+            RayBridge.requestResult(id, null, NO_WAY);
+            return;
+        }
+        CharSequence app = a.getApplicationInfo().loadLabel(a.getPackageManager());
+        try {
+            if (Build.VERSION.SDK_INT >= 29) {
+                prompt(a, id, app, reason);
+                return;
+            }
+            Intent in = km.createConfirmDeviceCredentialIntent(app, reason);
+            if (in == null) {
+                RayBridge.requestResult(id, null, NO_WAY);
+                return;
+            }
+            if (pending != 0) {
+                RayBridge.requestResult(id, null, "ui: another authentication is already on screen");
+                return;
+            }
+            pending = id;
+            a.startActivityForResult(in, REQUEST);
+        } catch (RuntimeException e) {
+            if (pending == id) pending = 0;
+            RayBridge.requestResult(id, null, "ui: authenticate: " + e);
+        }
+    }
+
+    // La vuelta de la pantalla del código (MainActivity.onActivityResult).
+    static void finished(boolean ok) {
+        long id = pending;
+        pending = 0;
+        if (id != 0) RayBridge.requestResult(id, ok ? "1" : "0", null);
+    }
+
+    // La Activity murió con la pantalla del código abierta: nadie traerá su resultado.
+    static void activityGone() {
+        finished(false);
+    }
+
+    @android.annotation.TargetApi(29)
+    private static void prompt(MainActivity a, final long id, CharSequence app, String reason) {
+        android.hardware.biometrics.BiometricPrompt.Builder b = new android.hardware.biometrics.BiometricPrompt.Builder(a)
+            .setTitle(app)
+            .setDescription(reason);
+        if (Build.VERSION.SDK_INT >= 30) {
+            b.setAllowedAuthenticators(android.hardware.biometrics.BiometricManager.Authenticators.BIOMETRIC_WEAK
+                | android.hardware.biometrics.BiometricManager.Authenticators.DEVICE_CREDENTIAL);
+        } else {
+            b.setDeviceCredentialAllowed(true);
+        }
+        b.build().authenticate(new android.os.CancellationSignal(), a.getMainExecutor(),
+            new android.hardware.biometrics.BiometricPrompt.AuthenticationCallback() {
+                private boolean done = false;
+
+                private void finish(String value, String err) {
+                    if (done) return;
+                    done = true;
+                    RayBridge.requestResult(id, value, err);
+                }
+
+                @Override
+                public void onAuthenticationSucceeded(android.hardware.biometrics.BiometricPrompt.AuthenticationResult result) {
+                    finish("1", null);
+                }
+
+                // Un intento que no coincide no llega aquí (onAuthenticationFailed): el diálogo sigue.
+                @Override
+                public void onAuthenticationError(int code, CharSequence text) {
+                    switch (code) {
+                        case 3:  // BIOMETRIC_ERROR_TIMEOUT
+                        case 5:  // BIOMETRIC_ERROR_CANCELED
+                        case 7:  // BIOMETRIC_ERROR_LOCKOUT
+                        case 9:  // BIOMETRIC_ERROR_LOCKOUT_PERMANENT
+                        case 10: // BIOMETRIC_ERROR_USER_CANCELED
+                        case 13: // BIOMETRIC_ERROR_NEGATIVE_BUTTON
+                            finish("0", null);
+                            return;
+                        case 14: // BIOMETRIC_ERROR_NO_DEVICE_CREDENTIAL
+                            finish(null, NO_WAY);
+                            return;
+                        default:
+                            finish(null, "ui: the system could not authenticate the owner: " + text + " (BiometricPrompt " + code + ")");
+                    }
+                }
+            });
+    }
+
+    private RayAuth() {}
 }
 "#;
 
@@ -3623,9 +3774,9 @@ pub fn write_project(
     }
     // Con Material el shell declara la capacidad 2 (barra de pestañas) y atiende sus peticiones.
     let (tabs_caps, tabs_request, tabs_restore) = if material {
-        ("capabilities(447); // ray://app (1) + pestañas (2) + menú contextual (4) + diálogos (8) + compartir (16) + navegación (32) + acento (128) + portapapeles (256)", "if (op.startsWith(\"tab_bar\") || op.equals(\"accent\")) { RayTabs.apply(Long.parseLong(id), op, arg); return; } // #519, pepa #525", "RayTabs.restore(); // #519: la barra que había")
+        ("capabilities(959); // ray://app (1) + pestañas (2) + menú contextual (4) + diálogos (8) + compartir (16) + navegación (32) + acento (128) + portapapeles (256) + autenticar al dueño (512)", "if (op.startsWith(\"tab_bar\") || op.equals(\"accent\")) { RayTabs.apply(Long.parseLong(id), op, arg); return; } // #519, pepa #525", "RayTabs.restore(); // #519: la barra que había")
     } else {
-        ("capabilities(445); // ray://app (1) + menú contextual (4) + diálogos (8) + compartir (16) + navegación (32) + acento (128) + portapapeles (256)", "if (op.equals(\"accent\")) { requestResult(Long.parseLong(id), \"\", null); return; } // pepa #525: sin barra de pestañas no hay nada que teñir", "")
+        ("capabilities(957); // ray://app (1) + menú contextual (4) + diálogos (8) + compartir (16) + navegación (32) + acento (128) + portapapeles (256) + autenticar al dueño (512)", "if (op.equals(\"accent\")) { requestResult(Long.parseLong(id), \"\", null); return; } // pepa #525: sin barra de pestañas no hay nada que teñir", "")
     };
     write("app/src/main/AndroidManifest.xml", &android_manifest(icon, background_audio, url_scheme, exact_alarms, alarm, record_audio))?;
     write("app/src/main/res/xml/network_security_config.xml", NETWORK_SECURITY_XML)?;
@@ -3670,6 +3821,7 @@ pub fn write_project(
     write("app/src/main/java/org/raylang/shell/RayMenu.java", RAY_MENU_JAVA)?;
     write("app/src/main/java/org/raylang/shell/RayDialog.java", RAY_DIALOG_JAVA)?;
     write("app/src/main/java/org/raylang/shell/RayShare.java", RAY_SHARE_JAVA)?;
+    write("app/src/main/java/org/raylang/shell/RayAuth.java", RAY_AUTH_JAVA)?;
     write("app/src/main/java/org/raylang/shell/RayNav.java", RAY_NAV_JAVA)?;
     // M442 (IDEAS §121): std/notify — siempre (MainActivity y RayBridge las referencian); la
     // constante decide las alarmas exactas.
@@ -3869,7 +4021,7 @@ mod tests {
             assert!(tabs.contains(needle), "{needle}");
         }
         let bridge = read(&format!("{java}/RayBridge.java"));
-        assert!(bridge.contains("capabilities(447);") && bridge.contains("if (op.startsWith(\"tab_bar\") || op.equals(\"accent\")) { RayTabs.apply(Long.parseLong(id), op, arg); return; }"), "{bridge}");
+        assert!(bridge.contains("capabilities(959);") && bridge.contains("if (op.startsWith(\"tab_bar\") || op.equals(\"accent\")) { RayTabs.apply(Long.parseLong(id), op, arg); return; }"), "{bridge}");
         assert!(tabs.contains("bar.setItemIconTintList(tint);") && tabs.contains("if (!java.util.Objects.equals(next, accent)) {"));
         let main = read(&format!("{java}/MainActivity.java"));
         assert!(main.find("rayCurrent = this;").unwrap() < main.rfind("RayTabs.restore();").unwrap(), "la barra renace con la Activity ya publicada");
@@ -3886,7 +4038,7 @@ mod tests {
         let gradle = read("app/build.gradle");
         assert!(!gradle.contains("material") && !gradle.contains("minifyEnabled"), "{gradle}");
         let (bridge, main) = (read(&format!("{java}/RayBridge.java")), read(&format!("{java}/MainActivity.java")));
-        assert!(bridge.contains("capabilities(445);") && bridge.contains("if (op.equals(\"accent\")) {") && !bridge.contains("RayTabs") && !main.contains("RayTabs"));
+        assert!(bridge.contains("capabilities(957);") && bridge.contains("if (op.equals(\"accent\")) {") && !bridge.contains("RayTabs") && !main.contains("RayTabs"));
         // La barra de navegación (`ui.nav_bar`): Toolbar del framework, en el shell base.
         let nav = read(&format!("{java}/RayNav.java"));
         assert!(bridge.contains("if (op.startsWith(\"nav_bar\")) {") && main.contains("void raySetTopBar(android.view.View bar)") && main.contains("RayNav.restore();"));

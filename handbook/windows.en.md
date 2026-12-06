@@ -316,6 +316,12 @@ pub fn ask_save(name: string) -> Choice {
 - `ui.alert` is the one-button version and `ui.confirm` the two-button one, which returns a
   `bool`.
 - `ui.message_styled` adds the `"warning"` or `"error"` style.
+- `ui.authenticate("Unlock the settings")` asks the **owner of the device** to authenticate
+  with Touch ID, Face ID, or the passcode or password, and returns `true` if they did. It tells
+  you who is holding the device now; it does not protect what the app stored, which stays
+  readable where it was. `ui.authentication_kind()` says which one it would be (`"face"`,
+  `"touch"`, `"passcode"` or `"none"`) for the label of the button. macOS, iOS and Android;
+  `Err` on Linux and Windows, so keep another way in (a PIN of your own).
 
 The file dialogs take a title, a starting folder, a suggested name and extension filters:
 
@@ -568,4 +574,4 @@ subsystem out of a binary that opens no windows.
 
 The notes leave the device: a [**server-rendered site**](ssr.en.md).
 
-<!-- sync: sha256:7fb2bef1ca5c -->
+<!-- sync: sha256:0061bd3f073e -->

@@ -5100,3 +5100,22 @@ El camino, por coste:
 Antes de publicarlo: una revisión de seguridad dedicada, con páginas hostiles ejecutadas en los
 tres motores reales, no solo en node.
 
+## Autenticar al dueño del dispositivo, lo que falta (`ui.authenticate`), de ray-giftcard #566 (dic 2026)
+
+`ui.authenticate` y `ui.authentication_kind` están en macOS, iOS y Android (DESIGN §518).
+**Impacto de lo hecho: aditivo.** Quedan dos piezas, las dos aditivas también:
+
+1. **Windows Hello** (`Windows.Security.Credentials.UI.UserConsentVerifier`, WinRT): pide la
+   huella, la cara o el PIN de Windows. Hay que activar una API de WinRT desde el crate
+   `windows` y darle la ventana dueña (`IUserConsentVerifierInterop`). Hoy `authenticate` es
+   `Err` en Windows.
+2. **Un secreto que solo sale tras la biometría**: `keychain.set_protected(service, account,
+   secret)`, con `kSecAccessControlUserPresence` en macOS e iOS y una clave del Keystore con
+   `setUserAuthenticationRequired` en Android. Es la protección de datos de verdad: lo que
+   `ui.authenticate` no da (SECURITY.md). Pide decidir qué devuelve `keychain.get` cuando el
+   usuario cancela, y qué pasa al cambiar las huellas dadas de alta (el sistema invalida la
+   clave).
+
+Linux queda fuera: no hay un equivalente de escritorio para una app sin privilegios (polkit
+autentica para acciones del sistema, no para una app).
+

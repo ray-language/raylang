@@ -316,6 +316,12 @@ pub fn ask_save(name: string) -> Choice {
   como el **último** botón: pon «Cancelar» al final.
 - `ui.alert` es la versión de un botón y `ui.confirm` la de dos, que devuelve un `bool`.
 - `ui.message_styled` añade el estilo `"warning"` o `"error"`.
+- `ui.authenticate("Desbloquear los ajustes")` pide al **dueño del dispositivo** que se
+  autentique con Touch ID, Face ID, o el código o la contraseña, y devuelve `true` si lo hizo.
+  Dice quién tiene el dispositivo ahora; no protege lo que la app guardó, que sigue legible
+  donde estaba. `ui.authentication_kind()` dice con qué sería (`"face"`, `"touch"`,
+  `"passcode"` o `"none"`) para rotular el botón. macOS, iOS y Android; `Err` en Linux y
+  Windows, así que deja otra entrada (un PIN propio).
 
 Los de archivo aceptan título, carpeta inicial, nombre sugerido y filtros por extensión:
 

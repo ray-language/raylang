@@ -22,6 +22,7 @@ pub mod locale;
 pub mod media;
 #[cfg(all(feature = "ui", any(unix, windows)))]
 pub mod notify;
+pub mod owner_auth;
 #[cfg(all(feature = "ui", any(unix, windows)))]
 pub mod alarm;
 pub mod deflate;

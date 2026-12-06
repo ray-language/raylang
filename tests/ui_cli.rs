@@ -2137,6 +2137,40 @@ fn the_backend_can_be_asked() {
     }
 }
 
+/// ray-giftcard #566: `ui.authenticate` y `ui.authentication_kind`. Headless los conduce con
+/// `RAY_UI_AUTH` (`ok` por defecto, `cancel`, `none`) y `RAY_UI_AUTH_KIND`; el motivo no puede
+/// ir vacío. En VM e intérprete.
+#[test]
+fn the_owner_can_be_asked_to_authenticate() {
+    let base = tmp("authenticate");
+    std::fs::write(
+        base.join("prog.ray"),
+        "import std/ui;\nfn main() {\n    print(ui.authentication_kind());\n    print(ui.authenticate(\"Unlock the settings\"));\n    print(ui.authenticate(\"  \"));\n}\n",
+    )
+    .unwrap();
+    let empty = "Result.Err(ui: authenticate needs a reason (the system shows it to the user))";
+    let none = "Result.Err(ui: this device has no way to authenticate its owner (no passcode, password or biometrics set up))";
+    let cases: [(&[(&str, &str)], String); 4] = [
+        (&[], format!("passcode\nResult.Ok(true)\n{empty}\n")),
+        (&[("RAY_UI_AUTH", "cancel"), ("RAY_UI_AUTH_KIND", "face")], format!("face\nResult.Ok(false)\n{empty}\n")),
+        (&[("RAY_UI_AUTH", "none")], format!("none\n{none}\n{empty}\n")),
+        (&[("RAY_UI_AUTH_KIND", "retina")], format!("passcode\nResult.Ok(true)\n{empty}\n")),
+    ];
+    for engine in [&["run", "prog.ray"][..], &["run", "--interp", "prog.ray"][..]] {
+        for (envs, want) in &cases {
+            let mut cmd = Command::new(env!("CARGO_BIN_EXE_ray"));
+            cmd.args(engine).current_dir(&base).env("RAY_UI_BACKEND", "headless").env("RAY_UI_TRACE", "1").env_remove("RAY_UI_AUTH").env_remove("RAY_UI_AUTH_KIND");
+            for (k, v) in envs.iter() {
+                cmd.env(k, v);
+            }
+            let out = cmd.output().unwrap();
+            let err = String::from_utf8_lossy(&out.stderr);
+            assert_eq!(&String::from_utf8_lossy(&out.stdout), want, "{engine:?} {envs:?}\n{err}");
+            assert!(err.contains("[ui] authenticate 'Unlock the settings'"), "{engine:?}\n{err}");
+        }
+    }
+}
+
 /// ray-surf #552: `ui.set_background` vale también para una vista (su fondo es el de
 /// `ViewOptions.background`): el color, la vuelta al del tema y un color mal escrito. En VM e
 /// intérprete, con el backend headless.

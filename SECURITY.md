@@ -284,6 +284,29 @@ el llavero por un archivo plano (0600 en unix) SOLO para tests y CI: quien lo po
 está guardando secretos en claro. Sin llavero disponible el resultado es `Err`, nunca un
 almacenamiento alternativo silencioso.
 
+### Autenticar al dueño del dispositivo (`ui.authenticate`, ray-giftcard #566)
+
+`ui.authenticate(reason)` le pide al sistema que compruebe que quien tiene el dispositivo es su
+dueño: Face ID o Touch ID y, si fallan o no hay, el código o la contraseña
+(`LAPolicyDeviceOwnerAuthentication` en macOS e iOS; `BiometricPrompt` con la credencial del
+dispositivo en Android 10+, la pantalla del código del sistema en 7 a 9).
+
+**Qué garantiza.** Que el sistema autenticó a alguien dado de alta en ESE dispositivo en ese
+momento. La app no ve la huella, la cara ni el código: solo el sí o el no.
+
+**Qué no garantiza.**
+
+- **No protege datos.** Es una puerta de interfaz. Lo que la app guardó (su base, sus archivos,
+  lo que tenga en `std/keychain`) sigue legible para el propio programa y para quien pueda leer
+  el almacenamiento de la app. Un secreto que solo deba salir tras la biometría necesita que el
+  llavero lo exija al leer (`kSecAccessControl…`), que `std/keychain` no hace todavía (IDEAS).
+- **No distingue personas.** Cualquier huella o cara dada de alta vale, y también el código:
+  quien lo conozca pasa. En un teléfono compartido con el código compartido, no separa a nadie.
+- **El resultado es un `bool` en el proceso.** Un dispositivo con jailbreak o root, o un
+  depurador, lo puede cambiar. No sirve como prueba ante un servidor.
+- **En Linux y Windows no existe** (`Err`): la app necesita otra entrada, y esa entrada es tan
+  fuerte como la haga la app.
+
 ### Política de dependencias
 
 raylang **no** es cero-dependencias: es **dependencias escogidas, acotadas y justificadas**. La
@@ -520,6 +543,13 @@ documentada:
   `AssignProcessToJobObject`/`TerminateJobObject` sobre handles propios), `GenerateConsoleCtrlEvent` al
   grupo del hijo, `WaitForSingleObject` sobre el handle que posee `Child`, y `PeekNamedPipe` sobre un
   pipe propio pidiendo solo el contador de octetos.
+- **`crates/ray-runtime/src/owner_auth.rs`** (ray-giftcard #566) — `ui.authenticate` en macOS:
+  `LAContext` de LocalAuthentication por `objc_msgSend` (el framework se carga con `dlopen` al
+  primer uso). El bloque de respuesta es GLOBAL y sin capturas (mismo patrón que `notify.rs`):
+  recibe `(BOOL, NSError *)` en una cola del sistema, copia el código y el texto del error
+  mientras el objeto vive, y deja el resultado en un hueco protegido por un mutex que la
+  llamada espera; una petición a la vez. El contexto y el `NSString` del motivo son objetos
+  propios, soltados tras usarlos.
 - **`crates/ray-runtime/src/notify.rs`** (M442) — `std/notify` en macOS e iOS (`mod apple`): `objc_msgSend`
   tipado por sitio sobre `UNUserNotificationCenter` (framework cargado con `dlopen`, ruta fija del
   sistema), bloques globales (`_NSConcreteGlobalBlock`) para los manejadores de finalización y un

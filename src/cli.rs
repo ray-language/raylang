@@ -2360,7 +2360,8 @@ change reloads the program on the phone (files, keychain, network and audio are 
 [app] display_name is the visible name when it differs from the identifier (the .app folder, the menu bar, the .desktop Name, \
 the exe's product name and its Start Menu shortcut, the label on iOS/Android), while the binary, the default id and the release zips keep the name; \
 the flags override them. [app.plist] keys go verbatim into the macOS and iOS Info.plist; \
-NSLocalNetworkUsageDescription is added when the program imports std/net, std/udp or net.";
+NSLocalNetworkUsageDescription is added when the program imports std/net, std/udp or net, \
+and NSFaceIDUsageDescription (ui.authenticate) always, unless [app.plist] gives its own.";
 
 fn cmd_bundle(args: &[String]) {
     // M208 (feedback 25 de ray-remote): parseo ESTRICTO. Antes cualquier flag desconocido se
@@ -2900,6 +2901,15 @@ fn cmd_bundle(args: &[String]) {
             ios_plist.push((
                 "NSLocalNetworkUsageDescription".to_string(),
                 crate::manifest::PlistValue::Str(format!("{name} connects to devices on your local network.")),
+            ));
+        }
+        // ray-giftcard #566: `ui.authenticate` con Face ID. Sin esta clave iOS MATA la app la
+        // primera vez que lo intenta, así que el shell la lleva siempre (el programa puede
+        // autenticar desde un paquete, y no se ve desde aquí); `[app.plist]` da el texto propio.
+        if !ios_plist.iter().any(|(k, _)| k == "NSFaceIDUsageDescription") {
+            ios_plist.push((
+                "NSFaceIDUsageDescription".to_string(),
+                crate::manifest::PlistValue::Str(format!("{name} uses Face ID to confirm it is you.")),
             ));
         }
         // M324 (ray808 #18): `[ios] background_audio` → el modo de fondo `audio` en el plist (el
@@ -5036,6 +5046,7 @@ const RT_CRYPTO_RS: &str = include_str!("../crates/ray-runtime/src/crypto.rs");
 const RT_BIGINT_RS: &str = include_str!("../crates/ray-runtime/src/bigint.rs"); // M195
 const RT_CHARSET_RS: &str = include_str!("../crates/ray-runtime/src/charset.rs"); // M446
 const RT_COLOR_RS: &str = include_str!("../crates/ray-runtime/src/color.rs"); // ray-elements #546
+const RT_OWNER_AUTH_RS: &str = include_str!("../crates/ray-runtime/src/owner_auth.rs"); // ray-giftcard #566
 const RT_MIDI_RS: &str = include_str!("../crates/ray-runtime/src/midi.rs"); // M464
 const RT_B64_RS: &str = include_str!("../crates/ray-runtime/src/b64.rs"); // M380
 const RT_KEYCHAIN_RS: &str = include_str!("../crates/ray-runtime/src/keychain.rs"); // M266
@@ -5182,6 +5193,7 @@ fn build_native_cargo(rust: &str, rt_features: &[&str], src_path: &str, stem: &s
         ("ray-runtime/src/bigint.rs", RT_BIGINT_RS),
         ("ray-runtime/src/charset.rs", RT_CHARSET_RS),
         ("ray-runtime/src/color.rs", RT_COLOR_RS),
+        ("ray-runtime/src/owner_auth.rs", RT_OWNER_AUTH_RS),
         ("ray-runtime/src/midi.rs", RT_MIDI_RS),
         ("ray-runtime/src/b64.rs", RT_B64_RS),
         ("ray-runtime/src/keychain.rs", RT_KEYCHAIN_RS),

@@ -24182,3 +24182,58 @@ tiene, no la que pide.
 Sin cambiar, a sabiendas: el código del modo script sigue compilado aunque nada lo alcance
 (quitarlo o esconderlo tras `cfg(test)` es tocar los tres backends en vísperas de una release;
 se hará con el rediseño), y las limpiezas de AppKit y del parseo de color.
+
+## 518. Autenticar al dueño del dispositivo: `ui.authenticate` (ray-giftcard #566, dic 2026)
+
+ray-giftcard quiere proteger sus Ajustes (datos del negocio, respaldo, estadísticas) porque el
+teléfono lo usa también quien atiende. No había nada: lo más cercano, `std/keychain`, guarda
+secretos pero no pide biometría, y lo único posible era un PIN propio de la app.
+
+**La superficie.** `ui.authenticate(reason) -> Result<bool, string>` y
+`ui.authentication_kind() -> string`. Tres resultados y no dos, porque son tres cosas que la app
+trata distinto: se autenticó (`Ok(true)`), el usuario no quiso o no pudo (`Ok(false)`: se queda
+fuera, sin mensaje de error), y no hay con qué preguntar (`Err`: la app ofrece su otra entrada).
+`authentication_kind` existe para rotular el botón («Desbloquear con Face ID»), no para decidir:
+`authenticate` usa lo que haya.
+
+**La política: biometría con el código como alternativa**, en los tres sistemas
+(`LAPolicyDeviceOwnerAuthentication`; `BIOMETRIC_WEAK | DEVICE_CREDENTIAL`). Solo biometría
+dejaría fuera al dueño con el dedo mojado o la cara tapada, y la app tendría que inventar su
+propia alternativa, que es justo lo que el hallazgo quería evitar. El coste es conocido y está
+en SECURITY.md: quien sepa el código pasa.
+
+**Por dónde viaja.** Sin builtin nuevo: es modal como un diálogo de archivo y va por
+`__ui_dialog("authenticate", reason)` (una «ruta» = se autenticó, ninguna = canceló), igual que
+`launch_paths` ya usa ese canal; `authentication_kind` es una acción más de `__ui_desktop`. Así
+la VM, el intérprete y el nativo lo tienen sin tocar ninguno de los tres.
+
+**Dónde se implementa.** macOS en el runtime (`owner_auth.rs`: `LAContext` por mensajes objc,
+el framework cargado con `dlopen` al primer uso para no enlazarlo en todo programa). iOS y
+Android en su shell, que es quien tiene el view controller o la Activity, por el mecanismo de
+peticiones con respuesta que ya usan los diálogos (capacidad 512). En Android la Activity del
+shell es una `Activity` a secas, así que no vale el `BiometricPrompt` de androidx (pide
+`FragmentActivity` y una dependencia): se usa el del framework, que existe desde Android 9 pero
+solo admite la credencial del dispositivo desde la 10; en 7 a 9 se abre la pantalla del código
+del sistema (`createConfirmDeviceCredentialIntent`).
+
+**`NSFaceIDUsageDescription`.** Sin esa clave iOS mata la app la primera vez que intenta Face
+ID. El hallazgo proponía ponerla «cuando el programa use la función»; se pone siempre, con un
+texto por defecto que `[app.plist]` sustituye. Detectar el uso desde el empaquetador falla en
+el caso que más duele (la llamada está en un paquete, o detrás de una función), y el fallo es
+una app que muere en la mano del usuario; una frase de más en el Info.plist no cuesta nada.
+
+**Headless.** `RAY_UI_AUTH` conduce la respuesta (`ok` por defecto, `cancel`, `none`) y
+`RAY_UI_AUTH_KIND` el tipo, como `RAY_UI_ANSWER` y `RAY_UI_PICK` con los diálogos.
+
+**Lo que queda fuera (IDEAS).** Windows Hello (`UserConsentVerifier`, WinRT) y un secreto del
+llavero que exija la biometría al leerse (`keychain.set_protected`), que es la protección de
+datos de verdad. Linux no tiene un equivalente de escritorio que valga para una app sin
+privilegios.
+
+**Verificación.** macOS: `authentication_kind` contra el sistema real. iOS, en el simulador
+(iPhone 17 Pro, iOS 26.5): sin biometría sale la pantalla del código con el motivo; con Face ID
+dado de alta, la hoja de Face ID, y al reconocer la cara `Ok(true)`. Android, en el emulador
+(Android 15, API 35): sin bloqueo `"none"` y `Err`; con PIN, `"passcode"`, el `BiometricPrompt`
+del sistema, `Ok(true)` al escribirlo y `Ok(false)` al volver atrás. Sin probar: el diálogo de
+macOS (pide el dedo de alguien), un cancelar en iOS, una biometría dada de alta en Android, y
+el camino de Android 7 a 9.

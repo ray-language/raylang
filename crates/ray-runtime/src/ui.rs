@@ -143,6 +143,14 @@ pub fn reply(window: i64, id: i64, value: &str, as_json: bool) -> Result<(), Str
     // ray-surf #551: en modo script no hay `window.ray`: la respuesta va a la función privada,
     // con la clave (la página no puede leer lo que se evalúa ni sustituir esa función).
     if let Some(key) = bridge_key(window) {
+        // La respuesta lleva la clave a la página. Si el script privado no llegó a instalarse
+        // (un error de sintaxis en el `user_script` tira el script entero, con la función de
+        // entrega), la página puede definir la suya y recibirla. Por eso solo se contesta a una
+        // petición que llegó FIRMADA de esa ventana: sin script instalado no hay ninguna.
+        // Headless no evalúa nada ni recibe peticiones firmadas: ahí no se exige.
+        if !headless() && !script_requests().lock().unwrap().remove(&(window, id)) {
+            return Err(format!("ui: no pending request {id} from the script of this window"));
+        }
         js.push_str("window.");
         js.push_str(PRIVATE_DELIVER);
         js.push_str("(\"");
@@ -656,6 +664,13 @@ fn bridge_keys() -> &'static Mutex<HashMap<i64, String>> {
     MAP.get_or_init(Default::default)
 }
 
+/// Las peticiones (`ray.request`) que llegaron firmadas de una ventana en modo script y aún no
+/// se contestaron: (ventana, nº de petición). Ver `reply`.
+fn script_requests() -> &'static Mutex<std::collections::HashSet<(i64, i64)>> {
+    static SET: OnceLock<Mutex<std::collections::HashSet<(i64, i64)>>> = OnceLock::new();
+    SET.get_or_init(Default::default)
+}
+
 fn bridge_key(id: i64) -> Option<String> {
     bridge_keys().lock().unwrap().get(&id).cloned()
 }
@@ -693,31 +708,29 @@ fn random_key() -> String {
 /// - las respuestas llegan por una función no configurable ni escribible de `window`, que
 ///   compara la clave: la página no puede cambiarla por otra que la lea, ni falsificar una
 ///   respuesta.
-/// - las funciones privadas son de modo estricto, cada una con su `"use strict"`: la página
-///   consigue que corra código suyo DENTRO de ellas (un getter en `Object.prototype.toJSON`
-///   mientras se serializa un mensaje, o en `Object.prototype.then` mientras se resuelve una
-///   respuesta), y en una función no estricta ese código leería la clave por
-///   `window.__ray_deliver.arguments` o alcanzaría `send` por `caller`. En modo estricto ambas
-///   cosas son un `TypeError` o `null`;
-/// - `ray` llega al script del programa como variable de la función que lo envuelve, no como
-///   argumento suyo: los argumentos de una función no estricta se leen desde fuera
-///   (`f.arguments`) en cuanto la página consigue una referencia a ella;
-/// - a la envoltura del script del programa (no estricta, y que la página alcanza por
-///   `caller` si el script lee algo suyo) la llama un trampolín estricto, no la función de
-///   fuera: así su `caller` es `null` y la página no llega a la función que tiene la clave
-///   escrita en su fuente (`Function.prototype.toString` se la daría).
-/// El script del programa corre dentro de una función propia, no estricta (como un script
-/// cualquiera): nada suyo queda en `window` salvo que él lo ponga.
+/// - TODO el script es de modo estricto (un `"use strict"` en la función de fuera, que
+///   heredan las privadas y también el script del programa). La página consigue que corra
+///   código suyo DENTRO de esas funciones (un getter en `Object.prototype.toJSON` mientras se
+///   serializa un mensaje, en `Object.prototype.then` mientras se resuelve una respuesta, o
+///   en cualquier cosa de la página que el script del programa lea), y desde ahí una función
+///   no estricta se alcanza por `caller` y sus argumentos se leen por `arguments`: así salían
+///   la clave (`window.__ray_deliver.arguments`, o la fuente de la función de fuera con
+///   `Function.prototype.toString`), el `send` privado, y las funciones del script del
+///   programa, que la página podía llamar con argumentos suyos. De una función estricta
+///   `caller` no da nada y `arguments` es un `TypeError`.
+/// Lo que el modo estricto NO cierra, y está documentado: el script comparte mundo con la
+/// página. Una función suya que él mismo entregue a la página (un `addEventListener`, un
+/// callback) la puede llamar la página, y lo que lea del DOM es palabra de la página.
 fn private_script_source(key: &str, script: &str) -> String {
     format!(
-        "(function(){{var K=\"{key}\",w=window,h=(w.webkit&&w.webkit.messageHandlers&&w.webkit.messageHandlers.ray)||(w.chrome&&w.chrome.webview);if(!h)return;\
+        "(function(){{\"use strict\";var K=\"{key}\",w=window,h=(w.webkit&&w.webkit.messageHandlers&&w.webkit.messageHandlers.ray)||(w.chrome&&w.chrome.webview);if(!h)return;\
 var post=h.postMessage.bind(h),S=JSON.stringify,P=JSON.parse,Pr=Promise,p=Object.create(null),n=0;\
-function z(s){{\"use strict\";s=\"\"+s;var i=0,o,c;for(;i<s.length;i=i+1)if(s[i]===\"\\u0000\")break;if(i===s.length)return s;\
+function z(s){{s=\"\"+s;var i=0,o,c;for(;i<s.length;i=i+1)if(s[i]===\"\\u0000\")break;if(i===s.length)return s;\
 o=\"\";for(i=0;i<s.length;i=i+1){{c=s[i];if(c!==\"\\u0000\")o=o+c}}return o}}\
-function e(t){{\"use strict\";return z(typeof t===\"string\"?t:S(t))}}function q(s){{\"use strict\";post(\"\\u0001k\"+K+\"\\u0001\"+s)}}\
-var ray={{send:function(t){{\"use strict\";q(e(t))}},request:function(t){{\"use strict\";n=n+1;var i=n;return new Pr(function(r){{\"use strict\";p[i]=r;q(\"\\u0001q\\u0001\"+i+\"\\u0001\"+e(t))}})}}}};\
-try{{Object.defineProperty(w,\"{hook}\",{{value:function(k,i,v,j){{\"use strict\";if(k!==K)return;var r=p[i];if(r){{delete p[i];r(j?P(v):v)}}}}}})}}catch(x){{}}\
-(function(f){{\"use strict\";f()}})(function(){{\n{script}\n}})}})();",
+function e(t){{return z(typeof t===\"string\"?t:S(t))}}function q(s){{post(\"\\u0001k\"+K+\"\\u0001\"+s)}}\
+var ray={{send:function(t){{q(e(t))}},request:function(t){{n=n+1;var i=n;return new Pr(function(r){{p[i]=r;q(\"\\u0001q\\u0001\"+i+\"\\u0001\"+e(t))}})}}}};\
+try{{Object.defineProperty(w,\"{hook}\",{{value:function(k,i,v,j){{if(k!==K)return;var r=p[i];if(r){{delete p[i];r(j?P(v):v)}}}}}})}}catch(x){{}}\
+(function(){{\n{script}\n}})()}})();",
         hook = PRIVATE_DELIVER,
     )
 }
@@ -796,6 +809,12 @@ fn push_page_message(id: i64, body: &str) {
     // Una ventana ya cerrada tampoco habla: su página sigue viva hasta que muere la ventana nativa.
     // ray-surf #551: en modo script solo cuenta lo que firma el `ray` privado del user script.
     if let Some(accepted) = accepted_page_message(id, body) {
+        // Una petición firmada queda anotada: es a lo único que `reply` contesta en modo script.
+        if let Some(request) = accepted.strip_prefix("\u{1}q\u{1}").and_then(|r| r.split('\u{1}').next()).and_then(|n| n.parse::<i64>().ok())
+            && bridge_keys().lock().unwrap().contains_key(&id)
+        {
+            script_requests().lock().unwrap().insert((id, request));
+        }
         push_event("message", id, accepted);
     }
 }
@@ -840,6 +859,7 @@ fn forget_window(id: i64) {
     page_server::close(id);
     bridge_off().lock().unwrap().remove(&id);
     bridge_keys().lock().unwrap().remove(&id);
+    script_requests().lock().unwrap().retain(|(window, _)| *window != id);
     page_setups().lock().unwrap().remove(&id);
 }
 
@@ -9087,7 +9107,15 @@ mod mac {
 
     /// M327: `set_background` sobre una ventana abierta (en el hilo principal); solo el webview.
     pub(super) fn set_background_async(window: usize, webview: usize, rgb: Option<(u8, u8, u8)>, window_too: bool) {
-        on_main(move || unsafe { apply_background(window as Id, webview as Id, rgb, window_too) });
+        on_main(move || unsafe {
+            // En una ventana transparente «sin color» ya es lo que hay: devolverle
+            // `drawsBackground` al webview la volvería opaca.
+            let is: MsgBool = std::mem::transmute(msg_send());
+            if rgb.is_none() && window != 0 && is(window as Id, sel(b"isOpaque\0")) == 0 {
+                return;
+            }
+            apply_background(window as Id, webview as Id, rgb, window_too)
+        });
     }
 
     const NS_FLOATING_WINDOW_LEVEL: i64 = 3;
@@ -16538,7 +16566,15 @@ Object.defineProperty(window, 'bait', { get: function g() {
   try { grab(g.caller); } catch (e) {}
   return 1;
 } });
+// Un elemento de la página que el script del programa lee dentro de una función suya.
+let stolen = null;
+global.el = {};
+Object.defineProperty(global.el, 'id', { get: function g() {
+  try { if (g.caller) stolen = g.caller; } catch (e) {}
+  return 'x';
+} });
 (0, eval)(src);
+try { if (stolen) stolen(true, { id: 'forged' }); } catch (e) {}
 window.__ray_deliver('KEY', 1, '{"answer":1}', true);
 delete Object.prototype.then;
 delete Object.prototype.toJSON;
@@ -16556,7 +16592,7 @@ setTimeout(function () {
     fn a_hostile_page_cannot_reach_the_key_or_the_private_send() {
         let dir = std::env::temp_dir().join(format!("ray_private_bridge_{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
-        let script = "var x = window.bait; ray.send({a:1}); ray.request({q:1}).then(function(v){ window.got = v.answer; });";
+        let script = "function report(trusted, el) { var id = el.id; if (trusted) ray.send('ok:' + id); } report(false, window.el); var x = window.bait; ray.send({a:1}); ray.request({q:1}).then(function(v){ window.got = v.answer; });";
         std::fs::write(dir.join("page.js"), HOSTILE_PAGE).unwrap();
         std::fs::write(dir.join("script.js"), private_script_source("KEY", script)).unwrap();
         let out = std::process::Command::new("node").arg(dir.join("page.js")).arg(dir.join("script.js")).output();

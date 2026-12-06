@@ -223,11 +223,28 @@ respuesta a una petición del script.
 - Las respuestas (`ui.reply`) entran por una función de `window` no configurable ni escribible,
   definida antes que la página, que compara la clave. La página puede llamarla, pero sin la
   clave no hace nada; y no puede cambiarla por otra que lea la clave al evaluarse la respuesta.
+- `ui.reply` solo contesta a una petición que llegó firmada de esa ventana y aún no se
+  contestó; cualquier otra es `Err`. Un `user_script` con un error de sintaxis no instala nada
+  (tampoco la función de entrega), y una respuesta evaluada entonces le daría la clave a la
+  función que la página pusiera en su lugar: sin script no hay peticiones firmadas, y no se
+  evalúa.
+- Todo el script inyectado es de **modo estricto**, también el del programa. La página
+  consigue que corra código suyo dentro de las funciones del script (un getter en
+  `Object.prototype.then` o `.toJSON`, o en lo que el script lea de ella); desde una función no
+  estricta eso bastaba para leer la clave (`arguments`, o la fuente de la función que la
+  contiene vía `caller` y `Function.prototype.toString`), alcanzar el `send` privado o llamar a
+  una función del script con argumentos propios. De una función estricta `caller` no da nada y
+  `arguments` es un error. Lo cubre una prueba que ejecuta el script emitido contra una página
+  que lo intenta (con node; V8).
 
 **Qué no garantiza.** Lo que el script LEA de la página es palabra de la página: el DOM, y los
 objetos del lenguaje que la página haya sustituido (`JSON.stringify` al serializar un objeto que
 el script envía, `Promise.prototype.then` al esperar una respuesta). Un script que decide algo
 sensible debe mandar cadenas que él mismo construye y decidir en el programa, no en la página.
+Lo mismo vale para las funciones que el script ENTREGA a la página (un `addEventListener`, un
+callback, algo que deje en `window`): la página puede llamarlas cuando quiera y con lo que
+quiera, y si esa función envía un mensaje, el mensaje sale firmado. El programa debe tratar lo
+que le llega de una ventana así como dato de la web, no como orden.
 `ui.eval_js` sigue corriendo en la página. Un mundo aislado (`WKContentWorld`, los mundos de
 script de WebKitGTK) cerraría también eso en macOS y Linux; queda anotado en DESIGN §515.
 

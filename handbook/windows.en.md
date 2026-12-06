@@ -493,7 +493,10 @@ A window can load pages you did not write: a browser tab, an OAuth login, a read
   that `ray` sends arrives as a `message` event. Deleting `window.ray` by hand under the default
   bridge is not enough: the native channel under it stays within the page's reach. The script
   shares the page's JavaScript world, so what it reads from the page is the page's word.
-  Desktop only: on iOS and Android, and with `RAY_UI_BACKEND=http`, opening with it is an `Err`.
+  The script runs in strict mode. A function it hands to the page (an event listener) can be
+  called by the page with anything, so treat what arrives as data from the web, not as a
+  command. Desktop only: on iOS and Android, and with `RAY_UI_BACKEND=http`, opening with it is
+  an `Err`.
 - **`page_events = true`.** The window reports what its page does: `load` with tag `start`,
   `finish` or `fail`; `navigation` with the URL, also when the page changes it without reloading
   (`history.pushState`); and `title` with the title every time it changes.
@@ -572,4 +575,4 @@ subsystem out of a binary that opens no windows.
 
 The notes leave the device: a [**server-rendered site**](ssr.en.md).
 
-<!-- sync: sha256:08fedbae9436 -->
+<!-- sync: sha256:1a275145beba -->

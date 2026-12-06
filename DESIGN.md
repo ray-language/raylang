@@ -24057,3 +24057,26 @@ cambio lo hace el sistema un momento después, como en macOS. La doc lo decía s
 Lo que sigue sin cambiarse: los manejadores nativos siguen preguntando dos veces por cada
 mensaje de página (`drops_page_message` y luego `push_page_message`); unificarlo toca los tres
 backends por una ganancia que nadie ha medido.
+
+**Quinta tanda: el script del programa pasa a modo estricto.** Tercera ruta seguida por el
+mismo sitio: con las funciones privadas ya fuera de alcance, la página seguía alcanzando por
+`caller` las funciones del PROPIO script del programa (una que lea algo de la página dentro) y
+podía llamarlas con argumentos suyos; si esa función envía, el mensaje sale firmado. Ir cerrando
+rutas una a una con trampolines no convergía, así que se cambió la decisión de §515 de dejar el
+script del programa como un script cualquiera: todo lo inyectado es estricto, con un solo
+`"use strict"` en la función de fuera, y sobran los directivos por función y el trampolín. El
+modo script no ha salido en ninguna release, así que no rompe a nadie; se documenta. Lo que
+queda fuera por diseño (mundo compartido): una función que el script entrega a la página la
+puede llamar la página. SECURITY.md lo dice ahora con todas las letras, y también que lo que
+llega de una ventana así es dato de la web.
+
+`ui.reply` en modo script solo contesta a peticiones que llegaron firmadas y siguen
+pendientes. Un `user_script` con un error de sintaxis no instala la función de entrega, la
+página puede poner la suya, y una respuesta evaluada entonces le entregaba la clave.
+
+Lo demás: en macOS `set_background` con «sin color» ya no vuelve opaca una ventana
+transparente; `ui.backend()` dice `"none"` en una toolchain sin ventanas (decía `"native"`); y
+el formateador no reparte dos comentarios de fin de línea entre un eslabón y el siguiente, ni
+deja una línea en blanco entre un comentario y su eslabón. Sin cambiar, con su motivo: un alfa
+parcial se descarta (no hay contra qué mezclarlo; está documentado), y la doble comprobación
+por mensaje y la validación de color repetida son limpiezas sin efecto observable.

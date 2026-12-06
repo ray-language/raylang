@@ -17,7 +17,7 @@ Todas las versiones notables de raylang. El formato sigue el espíritu de
 - **`ui.set_background` vale también para una vista** (ray-surf #552). El fondo de una vista
   solo se podía elegir al crearla.
 - **`ui.backend()` y `window.ray.backend`** (ray-webos #553): `"native"`, `"headless"` o
-  `"http"`. Con `RAY_UI_BACKEND=http` los diálogos, menús y notificaciones nativos no se ven en
+  `"http"` (`"none"` en una toolchain construida sin ventanas). Con `RAY_UI_BACKEND=http` los diálogos, menús y notificaciones nativos no se ven en
   el navegador y la página se quedaba esperándolos; ahora puede saberlo y dibujar los suyos. La
   documentación dice qué contesta cada pieza nativa sin pantalla.
 - **`ray fmt` deja en su sitio un comentario escrito entre los eslabones de una cadena de
@@ -37,7 +37,8 @@ Todas las versiones notables de raylang. El formato sigue el espíritu de
   un `ray` privado: solo lo que ese `ray` envía llega al programa. Antes un script podía borrar
   `window.ray`, pero la página seguía alcanzando el canal nativo de debajo y sus mensajes
   llegaban igual; la app tenía que firmarlos a mano. En macOS, Linux y Windows; en iOS y
-  Android, cuyos shells dan siempre `window.ray` a la página, abrir así es `Err`.
+  Android, cuyos shells dan siempre `window.ray` a la página, abrir así es `Err`. El script
+  corre en modo estricto, y `ui.reply` solo contesta a peticiones que ese script hizo.
 - **`ui.focus(ventana)` devuelve el teclado a la página de la ventana** (ray-surf #550). Tras
   `ui.focus(vista)` o un clic en una vista, enfocar la ventana la traía al frente pero el
   teclado seguía en la vista.

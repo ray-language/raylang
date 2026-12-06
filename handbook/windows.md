@@ -495,7 +495,10 @@ sesión OAuth, un lector. Estas opciones de `WindowOptions` están pensadas para
   ese `ray` envía llega como evento `message`. Borrar `window.ray` a mano con el puente por
   defecto no basta: el canal nativo que hay debajo sigue al alcance de la página. El script
   comparte el mundo JavaScript de la página, así que lo que lea de ella es palabra de la página.
-  Solo en el escritorio: en iOS y Android, y con `RAY_UI_BACKEND=http`, abrir con él es un `Err`.
+  El script corre en modo estricto. Una función que le entregue a la página (un listener de
+  eventos) la puede llamar la página con lo que quiera, así que trata lo que llega como dato
+  de la web, no como orden. Solo en el escritorio: en iOS y Android, y con
+  `RAY_UI_BACKEND=http`, abrir con él es un `Err`.
 - **`page_events = true`.** La ventana cuenta lo que hace su página: `load` con tag `start`,
   `finish` o `fail`; `navigation` con la URL, también cuando la página la cambia sin recargar
   (`history.pushState`); y `title` con el título cada vez que cambia.

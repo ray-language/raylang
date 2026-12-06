@@ -532,6 +532,11 @@ impl Cur {
         })
     }
 
+    /// Cuántos comentarios de fin de línea pendientes hay en las líneas `from..to`.
+    fn trailing_count_within(&self, from: usize, to: usize) -> usize {
+        self.items[self.i..].iter().take_while(|c| c.line < to).filter(|c| c.trailing && c.line >= from).count()
+    }
+
     /// ¿Hay algún comentario pendiente en una línea de `from..to`?
     fn pending_within(&self, from: usize, to: usize) -> bool {
         self.items[self.i..].iter().take_while(|c| c.line < to).any(|c| c.line >= from)
@@ -1907,7 +1912,17 @@ fn fmt_chain_wrapped(cur: &mut Cur, recv: &Expr, links: &[(&str, &[Expr])]) -> S
     // El `)` de una llamada no consta: un comentario en línea propia tras el último argumento
     // (o entre unos paréntesis vacíos) solo se reconoce mirando qué línea le sigue.
     let inside_parens = lines.last().copied().flatten().is_some_and(|last| cur.own_line_not_above_a_link(last));
-    let tidy = !multiline && !inside_arguments && !inside_parens;
+    // Entre el fin de un eslabón y el siguiente cabe UN comentario de fin de línea (el de
+    // después de su `)`). Con dos, el primero es del último argumento y no se sabe repartirlos.
+    let mut crowded = false;
+    let mut from = end;
+    for ((_, args), l) in links.iter().zip(&lines) {
+        if let Some(l) = l {
+            crowded = crowded || cur.trailing_count_within(from, *l) > 1;
+            from = args_end(cur, args, *l);
+        }
+    }
+    let tidy = !multiline && !inside_arguments && !inside_parens && !crowded;
     for (k, (name, args)) in links.iter().enumerate() {
         // El comentario de fin de línea de lo anterior vuelve con ello, salvo que este eslabón
         // esté en esa misma línea (entonces es del último que haya en ella).
@@ -1919,7 +1934,10 @@ fn fmt_chain_wrapped(cur: &mut Cur, recv: &Expr, links: &[(&str, &[Expr])]) -> S
         s.push('\n');
         // Los comentarios en línea propia de encima del eslabón se quedan encima de él.
         if let Some(l) = lines[k].filter(|_| tidy) {
-            s.push_str(&cur.flush_before(l, &pad));
+            // Sin la línea en blanco que hubiera entre el comentario y su eslabón: dentro de una
+            // expresión lo separaría de lo que anota.
+            let above = cur.flush_before(l, &pad);
+            s.push_str(above.strip_suffix("\n\n").map(|a| &above[..a.len() + 1]).unwrap_or(&above));
             end = args_end(cur, args, l);
         }
         s.push_str(&pad);
@@ -3650,6 +3668,17 @@ mod tests {
         let out = fmt(field);
         assert!(!out.contains("// about a\n        .trim()"), "{out}");
         assert!(out.contains("// about a"), "{out}");
+        assert_eq!(fmt(&out), out, "idempotente");
+        // Dos comentarios de fin de línea entre un eslabón y el siguiente: no se reparten.
+        let two = "fn t(s: string) -> string {\n    s\n        .replace(\n            \"a\",\n            \"b\"  // about b\n        )  // after replace\n        .trim()\n        .to_upper()\n}\n";
+        let out = fmt(two);
+        assert!(!out.contains("// after replace\n        .trim()"), "{out}");
+        assert!(out.contains("// about b") && out.contains("// after replace"), "{out}");
+        assert_eq!(fmt(&out), out, "idempotente");
+        // Una línea en blanco entre el comentario y su eslabón no los separa.
+        let blank = "fn b(s: string) -> string {\n    s\n        .trim()\n\n        // spaced\n\n        .to_upper()\n}\n";
+        let out = fmt(blank);
+        assert!(out.contains("        // spaced\n        .to_upper()"), "{out}");
         assert_eq!(fmt(&out), out, "idempotente");
         let argument = "fn g() -> string {\n    foo(\n        1,  // one\n        2\n    ).to_upper().to_lower()\n}\n\nfn foo(a: int, b: int) -> string { \"x\" }\n";
         let out = fmt(argument);

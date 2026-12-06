@@ -277,10 +277,19 @@ static UIColor *rayLastBackground = nil; // M447: el WindowOptions.background de
 // ray-giftcard #567: la cámara y el micrófono de `getUserMedia`. Sin este delegado WebKit
 // pregunta él mismo en CADA `getUserMedia` nuevo («¿Permitir que "app" use la cámara?»), también
 // con el permiso de iOS ya concedido, y no lo recuerda entre arranques. La página del propio
-// programa (el origen de la URL que abrió: `ray://app`, su servidor local o el de desarrollo)
-// recibe el permiso sin esa pregunta: el permiso de verdad lo da iOS, una vez, con
-// `NSCameraUsageDescription` / `NSMicrophoneUsageDescription`. Cualquier otro origen (web
-// ajena a la que la página haya navegado, un iframe) sigue con la pregunta de WebKit.
+// programa recibe el permiso sin esa pregunta: el permiso de verdad lo da iOS, una vez, con
+// `NSCameraUsageDescription` / `NSMicrophoneUsageDescription`.
+//
+// «Propia» es SOLO `ray://app`: los recursos que el programa montó, servidos por el esquema del
+// shell, que nadie más puede servir. No es «la URL que abrió» (una web ajena heredaría la
+// cámara) ni loopback (iOS no lo aísla entre apps). Todo lo demás, y cualquier componente que
+// falte, sigue con la pregunta de WebKit.
+static BOOL rayOwnOrigin(WKSecurityOrigin *origin) {
+    // Exacto, como el que resuelve `ray://app/…`: otro host, otras mayúsculas u otro puerto no.
+    return [origin.protocol isEqualToString:@"ray"] && [origin.host isEqualToString:@"app"]
+        && origin.port == 0;
+}
+
 @interface RayUIDelegate : NSObject <WKUIDelegate>
 @end
 
@@ -289,12 +298,10 @@ static UIColor *rayLastBackground = nil; // M447: el WindowOptions.background de
     initiatedByFrame:(WKFrameInfo *)frame
     type:(WKMediaCaptureType)type
     decisionHandler:(void (^)(WKPermissionDecision decision))decisionHandler {
-    NSURL *own = rayLastURL != nil ? [NSURL URLWithString:rayLastURL] : nil;
-    BOOL same = own != nil && frame.isMainFrame
-        && [origin.protocol caseInsensitiveCompare:(own.scheme ?: @"")] == NSOrderedSame
-        && [origin.host caseInsensitiveCompare:(own.host ?: @"")] == NSOrderedSame
-        && origin.port == own.port.integerValue;
-    decisionHandler(same ? WKPermissionDecisionGrant : WKPermissionDecisionPrompt);
+    // `origin` es el de la página de arriba; el marco que pide (ella misma o un iframe suyo)
+    // tiene que ser propio también.
+    BOOL own = rayOwnOrigin(origin) && frame != nil && rayOwnOrigin(frame.securityOrigin);
+    decisionHandler(own ? WKPermissionDecisionGrant : WKPermissionDecisionPrompt);
 }
 @end
 
@@ -2332,7 +2339,16 @@ mod tests {
         assert!(SCENE_DELEGATE_M.contains("cfg.allowsInlineMediaPlayback = YES;"));
         // ray-giftcard #567: el shell contesta la petición de cámara de su propia página.
         assert!(SCENE_DELEGATE_M.contains("rayWebView.UIDelegate = rayUIDelegate;") && SCENE_DELEGATE_M.contains("requestMediaCapturePermissionForOrigin:"));
-        assert!(SCENE_DELEGATE_M.contains("decisionHandler(same ? WKPermissionDecisionGrant : WKPermissionDecisionPrompt);"));
+        assert!(SCENE_DELEGATE_M.contains("decisionHandler(own ? WKPermissionDecisionGrant : WKPermissionDecisionPrompt);"));
+        // Solo `ray://app`: ni «la URL que abrió» ni loopback ni web alguna.
+        // La porción llega hasta el final del delegado: tampoco ahí cabe una rama más.
+        let from = SCENE_DELEGATE_M.find("static BOOL rayOwnOrigin").unwrap();
+        let body = from + SCENE_DELEGATE_M[from..].find("@implementation RayUIDelegate").unwrap();
+        let own = &SCENE_DELEGATE_M[from..body + SCENE_DELEGATE_M[body..].find("@end").unwrap()];
+        assert!(own.contains("[origin.protocol isEqualToString:@\"ray\"] && [origin.host isEqualToString:@\"app\"]") && own.contains("&& origin.port == 0;"));
+        assert!(own.contains("BOOL own = rayOwnOrigin(origin) && frame != nil && rayOwnOrigin(frame.securityOrigin);"));
+        assert!(!own.contains("rayLastURL") && !own.contains("http") && !own.contains("127.0.0.1") && !own.contains("localhost") && !own.contains("||"));
+        assert!(SCENE_DELEGATE_M.contains("rayOwnOrigin(origin) && frame != nil && rayOwnOrigin(frame.securityOrigin)"));
         // ray-giftcard #555: la hoja de compartir no se da por fallida tras presentarla.
         assert!(!SCENE_DELEGATE_M.contains("sheet.presentingViewController == nil"));
         // Y la guarda va ANTES de leer el body.

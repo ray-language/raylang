@@ -311,6 +311,23 @@ momento. La app no ve la huella, la cara ni el código: solo el sí o el no.
   respuesta con `RAY_UI_AUTH=ok` o `cancel`. Con el backend http, que sirve la app de verdad a
   un navegador, la variable no se atiende: el entorno no abre la puerta.
 
+### Cámara y micrófono de la página en iOS (ray-giftcard #567)
+
+El permiso lo da iOS, una vez, a la app. Además WebKit pregunta por cada captura de la página;
+el shell contesta esa segunda pregunta solo por `ray://app`: los recursos que el programa
+montó, servidos por el esquema del propio shell, que ninguna otra app ni web puede servir.
+Tienen que serlo la página de arriba y el marco que pide.
+
+Una web remota, aunque el programa la haya abierto, y cualquier `http` en loopback (iOS no
+aísla `localhost` entre apps) siguen con la pregunta de WebKit.
+
+Lo que esto deja a cargo del programa: **todo lo que sirva bajo `ray://app` hereda la cámara y
+el micrófono de la app** (los dos: la concesión no distingue), igual que ya hereda el puente
+`window.ray`. Montar ahí un directorio con contenido que no es suyo (descargas, archivos del
+usuario) o cargar scripts de terceros en su página les da esa capacidad. Se mira la página de
+arriba y el marco que pide, no los intermedios: un marco `ray://app` dentro de un iframe ajeno
+que la propia página incrustó también recibe la concesión.
+
 ### Política de dependencias
 
 raylang **no** es cero-dependencias: es **dependencias escogidas, acotadas y justificadas**. La

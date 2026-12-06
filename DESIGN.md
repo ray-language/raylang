@@ -24314,10 +24314,9 @@ implementa `webView:requestMediaCapturePermissionForOrigin:initiatedByFrame:type
 `WKUIDelegate` alguno.
 
 **Qué se hizo.** El shell tiene ahora un `RayUIDelegate` que solo implementa ese método, y
-concede (`WKPermissionDecisionGrant`) cuando la petición viene del marco principal y del mismo
-origen que la URL que el programa abrió (`ray://app`, su servidor local, o el de desarrollo en
-`ray dev --device`): esquema, host y puerto. Cualquier otro origen (web ajena a la que la
-página haya navegado, un iframe) sigue con la pregunta de WebKit. El permiso de verdad lo sigue
+concede (`WKPermissionDecisionGrant`) cuando la página de arriba y el marco que pide son
+`ray://app` (los recursos montados, servidos por el esquema del shell). Cualquier otro
+origen (una web remota, un iframe ajeno) sigue con la pregunta de WebKit. El permiso de verdad lo sigue
 dando iOS, una vez, con `NSCameraUsageDescription` o `NSMicrophoneUsageDescription`: conceder
 aquí no salta esa pregunta, solo quita la segunda.
 
@@ -24334,3 +24333,49 @@ de la app.
 concedido de antemano: con el shell de la 1.27.126 sale el diálogo de WebKit y `getUserMedia`
 se queda esperando; con este, dos peticiones seguidas se conceden sin diálogo. Sin probar en
 un iPhone, que es donde se vio.
+
+**Revisión previa a la 1.27.127.** La primera versión (#738) concedía al origen de «la última
+URL que el programa abrió» (`rayLastURL`). La revisión lo tumbó por dos lados: un programa que
+abre una web ajena (un login, un navegador como ray-surf) le regalaba cámara y micrófono sin
+pregunta, y la comparación fallaba abierta con componentes `nil` (un mensaje a `nil` devuelve 0,
+que es `NSOrderedSame`). Además perdía la concesión si el programa abría otra cosa después, con
+puertos por defecto escritos y con literales IPv6. La regla de ahora no depende de lo que se
+abrió: una lista cerrada de orígenes servidos desde el dispositivo, y negar ante cualquier
+componente vacío. Consecuencia aceptada: una app cuya página vive en un servidor remoto suyo
+sigue viendo la pregunta de WebKit (como antes de este arreglo); si aparece el caso, la salida
+es una lista de orígenes declarada en `ray.toml`, no «lo que se abrió». En macOS el webview de
+escritorio tampoco tiene este delegado: anotado en IDEAS.
+
+**Segunda tanda.** Loopback a secas seguía siendo demasiado: iOS no aísla `localhost` entre
+apps (SECURITY.md), así que una web ajena abierta por el programa podía llevar el marco
+principal a `http://127.0.0.1:<puerto>` de otra app y heredar la cámara. Ahora loopback solo
+cuenta en un puerto que el programa abrió con `ui.open`; un programa que solo usa `ray://app`
+no concede nada en loopback. Consecuencias aceptadas, además de la del servidor remoto: el
+frontend de desarrollo servido desde el Mac (`RAY_DEV_FRONTEND_URL`) no es propio, así que
+durante el desarrollo WebKit pregunta y en el build final no; y un servidor local del programa
+que refleje HTML ajeno es responsabilidad del programa. El test fija la regla entera por
+igualdad. Verificación repetida en el simulador con la regla final: `ray://app` concede dos
+veces sin diálogo; un servidor local abierto con `ui.open` (`http://127.0.0.1:<puerto>`, que
+WebKit trata como contexto seguro) concede sin diálogo; y la misma página servida por OTRO
+puerto de loopback del mismo programa, al que la primera navega, se queda en «Allow
+"127.0.0.1" to use your camera?». Sigue sin probar en un iPhone.
+
+**Tercera tanda: loopback retirado.** La regla del puerto volvió con cuatro huecos más: el
+puerto se hacía propio por pasar por `ui.open`, no por ser del programa (una URL de fuera lo
+blanqueaba); valía para cualquier alias de loopback, no para el host abierto; el conjunto solo
+crecía; y `RAY_DEV_FRONTEND_URL` en el simulador (`localhost`) sí quedaba concedido, al revés
+de lo escrito arriba. Tres tandas seguidas con graves en la misma pieza: se retira. La
+concesión es solo para `ray://app`, que no puede servir nadie más que el shell; es lo que usa
+ray-giftcard y lo que no recibió hallazgos en dos tandas. Un servidor local en loopback y el
+frontend de desarrollo siguen con la pregunta de WebKit, como antes de este arreglo. Si hace
+falta loopback, la base correcta es que el runtime diga qué sockets escucha el programa (host
+y puerto exactos, retirados al cerrar), no lo que pasó por `ui.open`: anotado en IDEAS. Lo
+dicho arriba sobre loopback y sobre el test por igualdad queda como historia. Verificado en el
+simulador con la regla final: `ray://app` concede dos veces sin diálogo, y un servidor local
+en `http://127.0.0.1:<puerto>` abierto con `ui.open` se queda en la pregunta de WebKit.
+
+**Cuarta tanda: sin graves.** Dos ajustes: el origen se compara exacto (`ray`, `app`, sin
+puerto), como lo resuelve el esquema, y el test cubre hasta el final del delegado. Lo demás se
+documenta en SECURITY.md como responsabilidad del programa: lo que sirva bajo `ray://app`
+(un directorio montado con contenido ajeno, scripts de terceros) hereda cámara y micrófono,
+igual que ya hereda `window.ray`.

@@ -5050,7 +5050,8 @@ sitio. No empezarla sin un consumidor que la pida de nuevo.
 
 Una app que canjea un código (giftcards, entradas, emparejar un dispositivo) tiene que leer un
 QR con la cámara. Hoy solo queda el webview: `getUserMedia` funciona en el shell de iOS (sin la
-pregunta repetida de WebKit desde DESIGN §519) con
+pregunta repetida de WebKit desde DESIGN §519; el webview de macOS aún no contesta esa
+petición, y una página en un servidor remoto propio necesitaría orígenes declarados) con
 `NSCameraUsageDescription` en `[app.plist]`, y la app trae su propio decodificador y mueve los
 cuadros al programa por el puente (230 KB en base64 por cuadro).
 

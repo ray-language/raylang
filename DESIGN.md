@@ -24314,10 +24314,10 @@ implementa `webView:requestMediaCapturePermissionForOrigin:initiatedByFrame:type
 `WKUIDelegate` alguno.
 
 **Qué se hizo.** El shell tiene ahora un `RayUIDelegate` que solo implementa ese método, y
-concede (`WKPermissionDecisionGrant`) cuando la petición viene del marco principal y del mismo
-origen que la URL que el programa abrió (`ray://app`, su servidor local, o el de desarrollo en
-`ray dev --device`): esquema, host y puerto. Cualquier otro origen (web ajena a la que la
-página haya navegado, un iframe) sigue con la pregunta de WebKit. El permiso de verdad lo sigue
+concede (`WKPermissionDecisionGrant`) cuando la página de arriba y el marco que pide son
+«propios»: `ray://app` (los recursos montados) o `http` en loopback (el servidor local del
+programa; en `ray dev --device` el programa también corre en el dispositivo). Cualquier otro
+origen (una web remota, un iframe ajeno) sigue con la pregunta de WebKit. El permiso de verdad lo sigue
 dando iOS, una vez, con `NSCameraUsageDescription` o `NSMicrophoneUsageDescription`: conceder
 aquí no salta esa pregunta, solo quita la segunda.
 
@@ -24334,3 +24334,16 @@ de la app.
 concedido de antemano: con el shell de la 1.27.126 sale el diálogo de WebKit y `getUserMedia`
 se queda esperando; con este, dos peticiones seguidas se conceden sin diálogo. Sin probar en
 un iPhone, que es donde se vio.
+
+**Revisión previa a la 1.27.127.** La primera versión (#738) concedía al origen de «la última
+URL que el programa abrió» (`rayLastURL`). La revisión lo tumbó por dos lados: un programa que
+abre una web ajena (un login, un navegador como ray-surf) le regalaba cámara y micrófono sin
+pregunta, y la comparación fallaba abierta con componentes `nil` (un mensaje a `nil` devuelve 0,
+que es `NSOrderedSame`). Además perdía la concesión si el programa abría otra cosa después, con
+puertos por defecto escritos y con literales IPv6. La regla de ahora no depende de lo que se
+abrió: una lista cerrada de orígenes servidos desde el dispositivo, y negar ante cualquier
+componente vacío. Consecuencia aceptada: una app cuya página vive en un servidor remoto suyo
+sigue viendo la pregunta de WebKit (como antes de este arreglo); si aparece el caso, la salida
+es una lista de orígenes declarada en `ray.toml`, no «lo que se abrió». En macOS el webview de
+escritorio tampoco tiene este delegado: anotado en IDEAS.
+

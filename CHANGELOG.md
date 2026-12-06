@@ -4,7 +4,7 @@ Todas las versiones notables de raylang. El formato sigue el espíritu de
 [Keep a Changelog](https://keepachangelog.com/) y el versionado es
 [SemVer](https://semver.org/) (la versión del lenguaje y la de la stdlib van juntas; ver `SPEC.md` §12).
 
-## Sin publicar
+## 1.27.125 — 2026-12-06
 
 - **`ui.share` ya no devuelve `Err` en iOS cuando la hoja sí se muestra** (ray-giftcard #555).
   El shell daba la hoja por fallida justo después de presentarla, y la app no podía distinguir

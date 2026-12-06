@@ -4,7 +4,7 @@ Todas las versiones notables de raylang. El formato sigue el espíritu de
 [Keep a Changelog](https://keepachangelog.com/) y el versionado es
 [SemVer](https://semver.org/) (la versión del lenguaje y la de la stdlib van juntas; ver `SPEC.md` §12).
 
-## Sin publicar
+## 1.27.125 — 2026-12-06
 
 - **`ui.share` ya no devuelve `Err` en iOS cuando la hoja sí se muestra** (ray-giftcard #555).
   El shell daba la hoja por fallida justo después de presentarla, y la app no podía distinguir
@@ -17,23 +17,21 @@ Todas las versiones notables de raylang. El formato sigue el espíritu de
 - **`ui.set_background` vale también para una vista** (ray-surf #552). El fondo de una vista
   solo se podía elegir al crearla.
 - **`ui.backend()` y `window.ray.backend`** (ray-webos #553): `"native"`, `"headless"` o
-  `"http"`. Con `RAY_UI_BACKEND=http` los diálogos, menús y notificaciones nativos no se ven en
+  `"http"` (`"none"` en una toolchain construida sin ventanas). Con `RAY_UI_BACKEND=http` los diálogos, menús y notificaciones nativos no se ven en
   el navegador y la página se quedaba esperándolos; ahora puede saberlo y dibujar los suyos. La
   documentación dice qué contesta cada pieza nativa sin pantalla.
 - **`ray fmt` deja en su sitio un comentario escrito entre los eslabones de una cadena de
   métodos** (ray-webos #554). Antes juntaba la cadena en una línea y el comentario caía detrás
-  de la expresión.
+  de la expresión. Vale para la cadena más externa de la sentencia y solo si es sencilla: con
+  una closure de varias líneas como argumento, o con un comentario dentro de los argumentos de
+  una llamada de la cadena, la sentencia se formatea como antes.
 - **El checker rechaza una expresión final del tipo equivocado aunque vaya tras un `exit(…);`,
   un `return` o un `panic`** (ray-surf #565). La aceptaba por inalcanzable, `ray run` iba bien
   y `ray build --native` fallaba en rustc. Un programa con ese patrón deja de compilar: se
-  quita la expresión final o se le da el tipo de retorno.
+  quita la expresión final o se le da el tipo de retorno. Vale igual dentro de la rama de un
+  `if`, del brazo de un `match` y de un bloque anidado.
 - **Documentado: la cámara en el teléfono** (ray-giftcard #557). `getUserMedia` funciona en el
   shell de iOS con `NSCameraUsageDescription` en `[app.plist]`; en el de Android todavía no.
-- **`bridge = "script"`: un canal solo para el `user_script` del programa** (ray-surf #551). En
-  una ventana o vista con web ajena, la página no recibe `window.ray` y el `user_script` recibe
-  un `ray` privado: solo lo que ese `ray` envía llega al programa. Antes un script podía borrar
-  `window.ray`, pero la página seguía alcanzando el canal nativo de debajo y sus mensajes
-  llegaban igual; la app tenía que firmarlos a mano. En macOS, Linux y Windows.
 - **`ui.focus(ventana)` devuelve el teclado a la página de la ventana** (ray-surf #550). Tras
   `ui.focus(vista)` o un clic en una vista, enfocar la ventana la traía al frente pero el
   teclado seguía en la vista.
@@ -44,7 +42,8 @@ Todas las versiones notables de raylang. El formato sigue el espíritu de
   `hsl()`, `color(srgb …)`, `color(display-p3 …)`, `oklch()`, `oklab()`, `lab()` y `lch()`: lo
   que devuelve `getComputedStyle` de la página se puede pasar tal cual, sin convertirlo en
   JavaScript. Las piezas nativas siguen pintando sRGB: un color fuera de él se recorta y el
-  alfa se descarta.
+  alfa se descarta, salvo un color del todo transparente (`rgba(0, 0, 0, 0)`, lo que da un
+  elemento sin fondo), que es «sin color» como `""`.
 - **`ui.is_fullscreen(h)` y el evento `fullscreen`** (ray-webos #542). Una ventana avisa cuando
   entra o sale de pantalla completa, la pida `ui.set_fullscreen` o el usuario (el botón verde o
   ⌃⌘F en macOS, el gestor de ventanas en Linux), con `tag` `"true"` o `"false"`; y
@@ -53,7 +52,8 @@ Todas las versiones notables de raylang. El formato sigue el espíritu de
 - **El hijo de un `.pty()` nace con las señales por defecto** (ray-webos #548). Un programa
   lanzado con `&` desde un `sh` no interactivo, o con `nohup`, hereda señales ignoradas, y sus
   hijos también: Ctrl-C en una terminal hecha con `.pty()` no interrumpía nada. Ahora el hijo de
-  un pty las recibe todas con su acción por defecto, como bajo un emulador de terminal.
+  un pty las recibe todas con su acción por defecto y sin ninguna bloqueada, como bajo un
+  emulador de terminal.
 - **Paquetes `mcp` 0.3.2, `llm` 0.2.2, `agent` 0.2.2 y `oidc` 0.2.1** (ray-surf #540, #533): sin
   cambios de código; se publican de nuevo para que pidan las versiones actuales de sus hermanos
   (`net` 0.18, `mcp` 0.3) y `ray add` deje de avisar de rangos que ya no se cumplen.

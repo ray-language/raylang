@@ -259,6 +259,11 @@ pub fn spawn_pty(program: &str, args: &[String], opts: &RunOpts, cols: u16, rows
             for sig in 1..32 {
                 signal(sig, 0);
             }
+            // Y sin señales BLOQUEADAS: la máscara también se hereda a través de `exec`, y un
+            // lanzador que bloquee SIGINT dejaría el ⌃C igual de mudo. Un conjunto vacío son
+            // ceros (128 bytes cubren el `sigset_t` de todos los sistemas soportados).
+            let empty = [0u64; 16];
+            sigprocmask(SIG_SETMASK, empty.as_ptr().cast(), std::ptr::null_mut());
             if setsid() < 0 {
                 return Err(std::io::Error::last_os_error());
             }
@@ -342,11 +347,17 @@ const O_NOCTTY_P: i32 = 0o400;
 #[cfg(all(unix, not(target_os = "macos"), not(target_arch = "wasm32")))]
 const O_CLOEXEC_P: i32 = 0o2000000;
 
+/// `SIG_SETMASK` de `sigprocmask`: 2 en Linux y Android, 3 en Darwin y en los BSD.
+#[cfg(all(any(target_os = "linux", target_os = "android"), not(target_arch = "wasm32")))]
+const SIG_SETMASK: i32 = 2;
+#[cfg(all(unix, not(any(target_os = "linux", target_os = "android")), not(target_arch = "wasm32")))]
+const SIG_SETMASK: i32 = 3;
 #[cfg(all(unix, not(target_arch = "wasm32")))]
 unsafe extern "C" {
     fn setsid() -> i32;
     /// `signal(sig, SIG_DFL)`: el manejador viaja como entero (`SIG_DFL` es 0).
     fn signal(sig: i32, handler: usize) -> usize;
+    fn sigprocmask(how: i32, set: *const std::ffi::c_void, old: *mut std::ffi::c_void) -> i32;
     // Variádica a propósito (mismo motivo que fcntl en arm64).
     fn ioctl(fd: i32, request: u64, ...) -> i32;
 }

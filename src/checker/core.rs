@@ -1083,10 +1083,9 @@ impl Checker {
         // propaga a la expresión final (y al `if`/`match` que sea) para fijar
         // construcciones como `Lista.Nil` o `None`.
         let body_ty = self.check_block_expected(body, &return_type)?;
-        // ray-surf #565: que el cuerpo diverja dispensa de PRODUCIR un valor, no de que el valor
-        // que sí escribe sea del tipo declarado: una cola que no diverge tras un `exit(…);` (o un
-        // `return`, un `panic`) se comprueba igual. El backend nativo la emite, y rustc la tipa.
-        let diverges = block_diverges(body) && body.tail.as_ref().is_none_or(|t| expr_diverges(t));
+        // ray-surf #565: una cola que no diverge tras un `exit(…);` (o un `return`, un `panic`)
+        // se comprueba igual: `block_diverges` ya no da por divergente un bloque así.
+        let diverges = block_diverges(body);
 
         // Posición para el posible error: la expresión final si existe, si no la fn.
         let (eline, ecol) = match &body.tail {

@@ -23942,3 +23942,243 @@ reales en macOS, en el escritorio de la VM de Linux (píxeles leídos) y en la V
 al crear, verde tras la llamada, el fondo del tema con `""`. Lo de iOS no se ha probado en un
 dispositivo: #555 y #559 se apoyan en la medición de ray-giftcard, que parchó su
 `SceneDelegate.m` con el mismo cambio para #559.
+
+## 517. Revisión previa a la 1.27.125: lo que el arreglo de #565 dejaba fuera y cuatro flecos de `std/ui` (dic 2026)
+
+La revisión de los cuatro lotes (§513–§516) antes de la release encontró ocho cosas. Se
+corrigieron siete y una se dejó como está, con su motivo.
+
+**La divergencia de un bloque (#565, completo).** §516 arregló solo la cola del cuerpo de una
+función. La causa estaba un nivel más abajo: `block_diverges` daba por divergente cualquier
+bloque con una sentencia que diverge, tuviera o no expresión final, y con ello la rama de un
+`if`, el brazo de un `match` y un bloque anidado cedían su tipo sin comprobar la cola. El
+nativo la emite, y rustc la rechaza. Ahora un bloque con expresión final diverge solo si lo hace
+ella; el caso especial del cuerpo de función sobra y se quitó. En tándem en
+`selfhost/checker.ray`, y la SPEC §7 dice la regla. Alternativa descartada: prohibir la cola
+tras una sentencia que diverge («código inalcanzable»). Sería un error nuevo para programas que
+hoy compilan y corren bien en los tres motores; comprobar el tipo solo rechaza los que el nativo
+ya no podía construir.
+
+**Un color del todo transparente.** `parse_rgb` tiraba el alfa siempre, y `rgba(0, 0, 0, 0)`
+(lo que `getComputedStyle` da para un elemento sin fondo, justo el valor que la doc invita a
+pasar tal cual) pintaba negro. Ahora es «sin color», como `""`. Un alfa parcial sigue
+descartándose: las piezas nativas son opacas y mezclarlo exigiría saber contra qué.
+
+**El fondo de apertura en el teléfono.** El runtime validaba el color CSS pero se lo pasaba al
+shell tal cual, y el shell solo lee `#rrggbb`. Viaja ya convertido.
+
+**`bridge = "script"` en el teléfono.** Los shells inyectan siempre `window.ray`; abrir ahí «en
+modo script» dejaba el puente normal sin decir nada, que es fallar abierto en una opción de
+seguridad. Es `Err`, como ya lo era con el backend http. Hacerlo de verdad en el teléfono es
+una pieza aparte (un mundo de contenido propio en WKWebView, un canal firmado en Android).
+
+**La clave del modo script.** Salía de dos `RandomState` del mismo hilo, que comparten semilla
+(la std la pide al sistema una vez por hilo y la incrementa): dos mitades relacionadas, no 128
+bits independientes. Ahora sale de `/dev/urandom` en Unix; en Windows cada mitad se pide en un
+hilo nuevo, que tiene su propia semilla del sistema. Sin dependencia ni `unsafe` nuevos. El
+token del servidor de páginas usa lo mismo.
+
+**Un bloqueo por mensaje.** `drops_page_message` y `push_page_message` consultaban cada uno el
+puente y la clave, copiándola. Una sola función devuelve el cuerpo ya sin firma.
+
+**El comentario tras una llamada de varias líneas en una cadena.** El formateador tomaba como
+fin de un eslabón la línea de su último argumento, no la de su `)`, que el AST no guarda. El
+comentario de fin de línea se busca ahora en el tramo que va hasta el eslabón siguiente.
+
+**Lo que no se cambió.** En headless, `RAY_UI_MSG` inyecta un mensaje **sin firmar**, y una
+ventana en modo script lo descarta: es exactamente lo que prueba el aislamiento, y cambiarlo
+para poder probar el manejador del programa quitaría esa prueba. Sí se cambió la traza de
+`ui.reply` en modo script, que llevaba la clave (distinta en cada ejecución): ahora lleva
+`<key>` y una prueba puede aseverar la línea entera.
+
+**Segunda tanda.** Sobre lo anterior salieron diez cosas, ninguna grave. Tres eran del
+formateador y de la misma raíz: desde §516 un comentario dentro de una cadena fuerza su reparto,
+y el reparto por eslabones no sabe colocar una closure de varias líneas (la sangra respecto a la
+sentencia, no al eslabón) ni distingue el comentario de un argumento del receptor del de un
+eslabón. Se acotó: los comentarios solo se recolocan en una cadena sin formas de varias líneas y
+sin comentarios dentro de los argumentos de sus llamadas; en las demás el reparto no los
+consume y la sentencia se queda en su forma plana, como en la 1.27.124. Arreglar la sangría de
+las closures en el reparto por ancho es anterior a este arco y queda fuera. Una cadena anidada
+(en un argumento, tras un `&&`, en el brazo de un `match`) tampoco se recoloca: el reparto
+forzado lo consume la primera forma repartible de la sentencia.
+
+El resto: `set_accent` y un `titlebar_color` de apertura tratan el color del todo transparente
+como los demás; `note_fullscreen` calla si la ventana ya se cerró; el `ray` privado quita los
+NUL (el lado nativo lee una cadena de C) carácter a carácter, sin `replace`, que la página
+podría sustituir; y SECURITY.md recoge los dos `unsafe` de §513 que faltaban en el inventario
+(`signal` en el `pre_exec` del hijo de un pty y la lectura del `GdkEventWindowState`).
+
+**Tercera tanda: la clave del modo script se podía leer.** El diseño de §515 protege la clave
+con una variable de función y una función de `window` no configurable, y daba por hecho que la
+página no puede correr código DENTRO de las funciones privadas. Puede: un getter en
+`Object.prototype.then` corre mientras `__ray_deliver` resuelve una respuesta que es un objeto,
+y uno en `Object.prototype.toJSON` mientras `send` serializa. Como esas funciones no eran
+estrictas, el getter leía la clave en `window.__ray_deliver.arguments[0]`, o subía por `caller`
+hasta el `send` privado. Con cualquiera de las dos la página firma mensajes. Se reprodujo con el
+script emitido en V8 y en JavaScriptCore. Ahora cada función privada lleva su `"use strict"`
+(ahí `arguments` y `caller` son un `TypeError`, y `caller` de quien fue llamado por una estricta
+es `null`), y `ray` ya no viaja como argumento de la función que envuelve el script del
+programa, sino como variable de la de fuera. No se puso el `"use strict"` en la función
+exterior porque haría estricto también el script del programa, que es código de la app y hoy
+corre como un script cualquiera. La prueba ejecuta el script emitido en node, cuando lo hay,
+contra una página que intenta las dos rutas y una tercera por los argumentos de la envoltura.
+Lo que sigue siendo cierto y está documentado: el script comparte mundo con la página, y lo que
+ÉL haga con funciones suyas no estrictas a las que pase `ray` queda a su cargo.
+
+Lo demás de la tanda: los NUL solo reconstruyen el mensaje si hay alguno (antes, carácter a
+carácter siempre: medio segundo para 16 MB); una ventana ya cerrada no acepta mensajes de
+control de su página (al olvidar su fila se olvidaba también su clave, y el arrastre o el zoom
+pasaban); el hijo de un pty arranca con la máscara de señales vacía; y el formateador reconoce
+el comentario en línea propia que va entre el último argumento y el `)` mirando qué línea le
+sigue, porque el AST no guarda dónde cierra una llamada. Una cadena cuyo receptor va entre
+paréntesis (`(a.b()).c()`) sigue sin recolocar sus comentarios: el parser guarda sus eslabones
+bajo la posición del paréntesis, y es el comportamiento de la 1.27.124.
+
+**Cuarta tanda: la clave, otra vez, por la fuente de la función.** Con las funciones privadas
+ya estrictas quedaba una ruta: la envoltura del script del programa no es estricta, la página
+la alcanza por `caller` si el script lee algo suyo mientras corre su nivel superior, y el
+`caller` de la envoltura era la función de fuera, cuya fuente lleva la clave escrita
+(`Function.prototype.toString`). Ahora a la envoltura la llama un trampolín estricto y su
+`caller` es `null`. La prueba con node mira también la fuente de todo lo que alcanza, y falla
+sin el trampolín. En la práctica la ruta pedía código de la página corriendo durante el nivel
+superior del script, que se inyecta antes que cualquier script de la página; se cierra igual
+porque la garantía no debe depender de eso.
+
+El formateador volvió a fallar en el mismo sitio: saber hasta dónde llegan los argumentos de
+una llamada. `last_line_of` da la línea de la hoja derecha, y de una cadena sin argumentos
+anidada en un argumento da la del inicio; un comentario encima de un eslabón de esa cadena
+anidada, o encima de un campo del receptor, se tomaba por uno de la cadena de fuera. Ahora el
+fin de un argumento sale de `expr_spans` (fiable para un argumento: nada de fuera empieza donde
+él) y el del receptor cuenta sus campos, sus índices y sus argumentos.
+
+`is_fullscreen` cambia con el evento, no al volver `set_fullscreen`: en Windows y GTK el
+cambio lo hace el sistema un momento después, como en macOS. La doc lo decía solo de macOS.
+
+Lo que sigue sin cambiarse: los manejadores nativos siguen preguntando dos veces por cada
+mensaje de página (`drops_page_message` y luego `push_page_message`); unificarlo toca los tres
+backends por una ganancia que nadie ha medido.
+
+**Quinta tanda: el script del programa pasa a modo estricto.** Tercera ruta seguida por el
+mismo sitio: con las funciones privadas ya fuera de alcance, la página seguía alcanzando por
+`caller` las funciones del PROPIO script del programa (una que lea algo de la página dentro) y
+podía llamarlas con argumentos suyos; si esa función envía, el mensaje sale firmado. Ir cerrando
+rutas una a una con trampolines no convergía, así que se cambió la decisión de §515 de dejar el
+script del programa como un script cualquiera: todo lo inyectado es estricto, con un solo
+`"use strict"` en la función de fuera, y sobran los directivos por función y el trampolín. El
+modo script no ha salido en ninguna release, así que no rompe a nadie; se documenta. Lo que
+queda fuera por diseño (mundo compartido): una función que el script entrega a la página la
+puede llamar la página. SECURITY.md lo dice ahora con todas las letras, y también que lo que
+llega de una ventana así es dato de la web.
+
+`ui.reply` en modo script solo contesta a peticiones que llegaron firmadas y siguen
+pendientes. Un `user_script` con un error de sintaxis no instala la función de entrega, la
+página puede poner la suya, y una respuesta evaluada entonces le entregaba la clave.
+
+Lo demás: en macOS `set_background` con «sin color» ya no vuelve opaca una ventana
+transparente; `ui.backend()` dice `"none"` en una toolchain sin ventanas (decía `"native"`); y
+el formateador no reparte dos comentarios de fin de línea entre un eslabón y el siguiente, ni
+deja una línea en blanco entre un comentario y su eslabón. Sin cambiar, con su motivo: un alfa
+parcial se descarta (no hay contra qué mezclarlo; está documentado), y la doble comprobación
+por mensaje y la validación de color repetida son limpiezas sin efecto observable.
+
+**Sexta tanda.** Ya sin rutas hacia la clave desde la página. Lo que salió:
+
+- La anotación de peticiones pendientes de la tanda anterior contaba con que el número de
+  petición identifica la petición, y el `ray` privado reiniciaba su cuenta en 1 en cada
+  documento: tras una navegación, la respuesta a una petición del documento viejo resolvía la
+  primera del nuevo. Cada documento arranca ahora su cuenta en un número propio.
+- Con `RAY_UI_TRACE`, la traza de `eval_js` de una ventana real escribía la clave en stderr
+  (solo se había tapado en headless). Se tapa en la traza, no en el JavaScript.
+- En macOS el arreglo de la tanda anterior usaba `isOpaque` para saber si la ventana era
+  transparente, y una ventana sin borde con esquinas redondeadas tampoco es opaca: `""` dejaba
+  de quitarle el color. Ahora se recuerda qué ventanas se abrieron con `transparent`, y en
+  ellas «sin color» repone el estado transparente en vez de no hacer nada.
+- En Windows las sueltas de archivos las entrega un script por el canal de la página, sin
+  firma, y en modo script se descartaban todas con `accept_drops` devolviendo `Ok`. Es `Err`.
+  Firmarlas pide llevar la clave al script de sueltas, que es otro script inyectado; queda
+  para cuando alguien lo necesite.
+
+Sin cambiar: el formateador fuera de las cadenas «limpias» (CHANGELOG lo dice), la doble
+comprobación por mensaje y los bloques de AppKit repetidos.
+
+**Séptima tanda.** Nada de seguridad. Tres cambios en el modo script y dos de documentación:
+
+- El script del programa estaba anidado en la función de las piezas privadas: una variable
+  suya sin declarar que se llamara `e`, `n` o `post` las pisaba en vez de dar el error del modo
+  estricto, y podía leer la clave como variable libre. Las piezas privadas viven ahora en una
+  función aparte que solo devuelve `ray`, y el script lo recibe como parámetro (lo que el modo
+  estricto ya permite sin exponerlo).
+- La tabla de peticiones pendientes solo menguaba al contestar o al cerrar la ventana. El `ray`
+  privado avisa al instalarse en cada documento y el runtime olvida las del anterior; hay un
+  tope, y una respuesta que no llegó a evaluarse deja la petición pendiente.
+- `RAY_UI_SCRIPT_MSG`. La revisión llevaba cinco tandas señalando que una app en modo script
+  no puede probar su manejador sin pantalla: `RAY_UI_MSG` es un mensaje de la página, y ahí se
+  descarta (que es lo que prueba el aislamiento, por eso no se tocó). La variable nueva inyecta
+  uno del user script, firmado, por el camino real. Con ella headless deja de ser una
+  excepción: `reply` exige también allí una petición pendiente.
+- MANUAL.md recoge la superficie de estos lotes, y la doc de `ui.focus` dice que el teclado
+  pasa a la página de la ventana.
+
+Sin cambiar: el alfa parcial (documentado), el triple estado del parseo de color, las sueltas
+de Windows en modo script, la doble comprobación por mensaje y los bloques de AppKit repetidos.
+
+**Octava tanda: `bridge = "script"` se retira de la 1.27.125.** Sexta tanda seguida con una
+fuga en la pieza, y esta reproducida en un WKWebView real: tras `document.open()` y
+`document.write()` WebKit vuelve a inyectar el user script en el mismo global, donde la página
+ya ha sustituido `Function.prototype.bind`; el script guarda como «`postMessage` ligado» una
+función de la página y le entrega la clave con su primer mensaje. El supuesto de §515 («el
+script corre antes que cualquier código de la página») es falso en ese caso.
+
+Se cerró también (el script no hace nada si su función de entrega ya está en el global), pero
+la decisión es otra: una clave guardada dentro del mundo de la página se defiende ruta a ruta, y
+llevamos seis. La regla de las revisiones dice que una pieza que vuelve con graves se ofrece
+retirar; se ofreció en las tandas 4 y 5 y no hubo respuesta, y publicar una opción de seguridad
+con un fallo reproducido no es una opción. `bridge = "script"` es `Err` («not available yet»)
+y la documentación de usuario lo dice. El código y sus pruebas siguen, detrás de
+`RAY_UI_EXPERIMENTAL_SCRIPT_BRIDGE=1`, porque el trabajo de estas tandas (modo estricto,
+peticiones pendientes, aviso de documento) sirve tal cual para la versión de WebView2, y
+borrarlo sería rehacerlo. Lo que ray-surf #551 pedía queda abierto, con su camino en IDEAS:
+mundo aislado en macOS y Linux, clave solo en Windows. La retirada es un commit aparte, para
+poder revertirlo si se decide lo contrario.
+
+Lo demás de la tanda: «sin color» en una ventana transparente SIN página limpia también el
+fondo de la ventana (macOS), y el tope de peticiones pendientes purga la ventana que más
+tiene, no la que pide.
+
+**Novena tanda.** Cuatro cosas, ninguna en el modo script salvo cómo se había retirado:
+
+- La variable `RAY_UI_EXPERIMENTAL_SCRIPT_BRIDGE` reactivaba el modo retirado también en el
+  binario de una app, en la máquina de su usuario: el entorno no decide algo de seguridad (el
+  mismo criterio que devtools, M231). Se quitó; el código solo lo ejercitan sus pruebas
+  unitarias (`cfg!(test)`).
+- `ray fmt` no era idempotente con una cadena con comentarios cuyo eslabón no cabe en su
+  línea: los argumentos se repartían, la lista repartida se quedaba con el comentario de fin
+  de línea del eslabón, y la segunda pasada colocaba el resto de otra manera. La cadena solo
+  recoloca comentarios si va a salir a un eslabón por línea; se mide antes, como en el reparto
+  por ancho. Es la quinta condición de «cadena limpia», y todas existen porque el parser no
+  guarda dónde cierra una llamada: guardarlo junto a `field_name_pos` las quitaría. Queda
+  anotado; no se hace en una release de correcciones.
+- `color.rs` aceptaba listas de componentes mal escritas: un cuarto componente suelto era alfa
+  en cualquier función (`lab(50 10 10 0)` = «sin color»), y `rgb(1,,2,,3)` valía. Cada forma
+  lleva ahora exactamente lo suyo.
+- Las pruebas de `ray-runtime` no corrían en CI (`cargo test` sin `-p`): ni las de `color.rs`
+  ni la de la página hostil. Hay un paso para ellas.
+
+**Décima tanda.** Sin graves. Lo que se tocó:
+
+- Windows: `ui.focus(ventana)` mueve el teclado a la página de la ventana solo si lo tenía una
+  de sus vistas (el caso de §515). Hacerlo siempre le quitaba y devolvía el foco a una página
+  que ya lo tenía: `blur` y `focus`, y con ellos una composición del IME o un desplegable.
+- `fs.make_temp_dir` construye sobre la misma forma que devuelve `fs.temp_dir()`, en la VM y
+  en el nativo: con un `TMPDIR` con separadores de más, una ruta no empezaba por la otra.
+- El formateador mide «un eslabón por línea» solo si hay comentarios que recolocar: medir
+  vuelve a formatear cada argumento, y con closures anidadas el coste se multiplicaba por
+  nivel.
+- `SIG_SETMASK` vale 2 solo en Linux y Android; en el resto de Unix, 3.
+- Fuera el inyector `RAY_UI_SCRIPT_MSG`: sin modo script no lo usa nadie.
+- REFERENCE recoge `ViewOptions.transparent`; el paso nuevo del CI corre aunque falle el
+  anterior y su comentario dice lo que cubre.
+
+Sin cambiar, a sabiendas: el código del modo script sigue compilado aunque nada lo alcance
+(quitarlo o esconderlo tras `cfg(test)` es tocar los tres backends en vísperas de una release;
+se hará con el rediseño), y las limpiezas de AppKit y del parseo de color.

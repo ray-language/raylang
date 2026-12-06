@@ -203,7 +203,18 @@ No hay TLS ni autenticación: cualquier proceso local puede leer las páginas, i
 los archivos del proyecto. Un programa con secretos en sus páginas no debe correr en este modo
 en una máquina compartida.
 
-### El puente en modo script (`bridge = "script"`, ray-surf #551)
+### El puente en modo script (`bridge = "script"`, ray-surf #551): retirado
+
+**Estado: no disponible.** Abrir con `bridge = "script"` es `Err`. La revisión previa a la
+1.27.125 encontró, en seis tandas seguidas, una forma nueva de que la página consiguiera la
+clave o un mensaje firmado; la última se reprodujo en un WKWebView real: WebKit reinyecta el
+user script en el MISMO global tras `document.open()` + `document.write()`, cuando la página ya
+ha sustituido `Function.prototype.bind`, y el script le entrega lo que firma. Cada una se
+cerró, pero un mecanismo que protege un secreto dentro del mundo de la página no converge. La
+pieza volverá sobre mundos aislados (`WKContentWorld`, los mundos de script de WebKitGTK), con
+la clave solo para WebView2; ver IDEAS. El código sigue en el árbol con sus pruebas unitarias,
+pero nada lo enciende fuera de ellas (ni una opción ni una variable de entorno): lo que sigue
+describe ese código, no una promesa del producto.
 
 Para una ventana con web ajena en la que un `user_script` del programa tiene que hablar con él.
 El script corre en el mismo mundo JavaScript que la página (WebView2 no tiene mundos aislados, y
@@ -223,11 +234,28 @@ respuesta a una petición del script.
 - Las respuestas (`ui.reply`) entran por una función de `window` no configurable ni escribible,
   definida antes que la página, que compara la clave. La página puede llamarla, pero sin la
   clave no hace nada; y no puede cambiarla por otra que lea la clave al evaluarse la respuesta.
+- `ui.reply` solo contesta a una petición que llegó firmada de esa ventana y aún no se
+  contestó; cualquier otra es `Err`. Un `user_script` con un error de sintaxis no instala nada
+  (tampoco la función de entrega), y una respuesta evaluada entonces le daría la clave a la
+  función que la página pusiera en su lugar: sin script no hay peticiones firmadas, y no se
+  evalúa.
+- Todo el script inyectado es de **modo estricto**, también el del programa. La página
+  consigue que corra código suyo dentro de las funciones del script (un getter en
+  `Object.prototype.then` o `.toJSON`, o en lo que el script lea de ella); desde una función no
+  estricta eso bastaba para leer la clave (`arguments`, o la fuente de la función que la
+  contiene vía `caller` y `Function.prototype.toString`), alcanzar el `send` privado o llamar a
+  una función del script con argumentos propios. De una función estricta `caller` no da nada y
+  `arguments` es un error. Lo cubre una prueba que ejecuta el script emitido contra una página
+  que lo intenta (con node; V8).
 
 **Qué no garantiza.** Lo que el script LEA de la página es palabra de la página: el DOM, y los
 objetos del lenguaje que la página haya sustituido (`JSON.stringify` al serializar un objeto que
 el script envía, `Promise.prototype.then` al esperar una respuesta). Un script que decide algo
 sensible debe mandar cadenas que él mismo construye y decidir en el programa, no en la página.
+Lo mismo vale para las funciones que el script ENTREGA a la página (un `addEventListener`, un
+callback, algo que deje en `window`): la página puede llamarlas cuando quiera y con lo que
+quiera, y si esa función envía un mensaje, el mensaje sale firmado. El programa debe tratar lo
+que le llega de una ventana así como dato de la web, no como orden.
 `ui.eval_js` sigue corriendo en la página. Un mundo aislado (`WKContentWorld`, los mundos de
 script de WebKitGTK) cerraría también eso en macOS y Linux; queda anotado en DESIGN §515.
 
@@ -474,6 +502,18 @@ documentada:
 - **`crates/ray-runtime/src/process.rs`** (M246) — `spawn_detached`: `pre_exec` con `setsid` (async-signal-safe,
   no toca memoria del padre); el hijo queda FUERA de la cancelación estructural a propósito (es la
   única vía por la que un hijo sobrevive al padre, y se llama así para que se vea).
+- **`crates/ray-runtime/src/process.rs`, hijo de un pty** (ray-webos #548) — el `pre_exec` del
+  hijo de `spawn_pty` llama a `signal(sig, SIG_DFL)` para las señales 1 a 31 y a
+  `sigprocmask(SIG_SETMASK, vacío)` (un búfer de ceros de 128 bytes, mayor que cualquier
+  `sigset_t` soportado; solo se lee) antes de `setsid` y `ioctl(TIOCSCTTY)`: las cuatro son
+  async-signal-safe, no asignan ni toman locks, y corren en el
+  hijo entre `fork` y `exec` sin tocar memoria del padre. `signal` se declara con el manejador
+  como entero (`SIG_DFL` es 0); sobre `SIGKILL` y `SIGSTOP` falla sin efecto.
+- **`crates/ray-runtime/src/ui.rs`, pantalla completa en Linux** (ray-webos #542) — el manejador
+  de `window-state-event` lee el `GdkEventWindowState` que GTK entrega (una `repr(C)` con el
+  diseño de GDK 3: tipo, ventana, `send_event`, máscara cambiada y estado nuevo) tras comprobar
+  que el puntero no es nulo y que la ventana sigue viva; solo lee dos enteros, no guarda el
+  puntero.
 - **`crates/ray-runtime/src/process.rs`** — `fcntl` variádico, `poll(2)` y `kill` al **grupo** del
   hijo (siempre un grupo creado por nosotros con `process_group(0)`). En Windows (M175): Job Object
   por hijo (`CreateJobObjectW`/`SetInformationJobObject` con estructura `repr(C)` a cero salvo el flag,

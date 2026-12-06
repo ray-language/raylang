@@ -145,7 +145,8 @@ pub fn open(title: string, url: string, width: int, height: int) -> Result<int, 
 /// `color(srgb …)`, `color(display-p3 …)`, `oklch()`, `oklab()`, `lab()` and `lch()` — pass
 /// `getComputedStyle(el).color` as it is. The native pieces paint sRGB: a color outside it
 /// (a saturated display-p3 or oklch) is clipped to the nearest sRGB one, and an alpha is read
-/// and dropped (they are opaque). Not read: names (`green`), `color-mix()`, `light-dark()` —
+/// and dropped (they are opaque), except a fully transparent color (`rgba(0, 0, 0, 0)`, the
+/// computed background of an element that has none), which means "no color" like `""`. Not read: names (`green`), `color-mix()`, `light-dark()` —
 /// the computed value has those already resolved.
 /// `minimizable` (M230): `false` disables the minimize button (macOS yellow light, Windows
 /// `WS_MINIMIZEBOX`) for secondary panels such as an About window; GTK ignores it.
@@ -194,21 +195,13 @@ pub fn open(title: string, url: string, width: int, height: int) -> Result<int, 
 /// (`history.pushState`, a `#fragment`); and `title` with the page's title every time it changes
 /// (it usually arrives right after `load` `"finish"`). `user_script` is JavaScript the window runs at the START of every
 /// document it loads, in the main frame, before the page's own scripts and with `window.ray`
-/// already there (unless `bridge` is `"off"` or `"script"`): the way to prepare a page you did not write
-/// without polling `eval_js`. `bridge = "script"` (ray-surf #551) is for a window that shows web you did not
-/// write AND runs a `user_script` of yours that must talk to the program — a browser's shim:
-/// the page gets no `window.ray`, the script gets a private `ray` (a variable of the script,
-/// with `send` and `request` like `window.ray`'s) and only what that `ray` sends reaches the
-/// program as `message` events; `reply` answers its requests. Deleting `window.ray` from a
-/// script under the default bridge does NOT do this: the native channel under it stays within
-/// the page's reach (`window.webkit.messageHandlers.ray` on macOS and Linux,
-/// `window.chrome.webview` on Windows), and whatever the page posts there arrives as a
-/// `message` of that window. In script mode each window signs its script's messages with a key
-/// the page cannot read, and unsigned ones are dropped (also the drag and zoom requests of
-/// `data-ray-drag`, and on Windows the file drops of `accept_drops`). The script runs inside a
-/// function there, so nothing of it lands on `window` unless it puts it; it still shares the
-/// page's JavaScript world, so what it reads from the page (the DOM, built-ins the page may
-/// have replaced) is the page's word. `eval_js` keeps running in the page. The script runs inside a block: put what the page should see on
+/// already there (unless `bridge` is `"off"`): the way to prepare a page you did not write
+/// without polling `eval_js`. `bridge = "script"` (a channel only for a `user_script` of yours inside a
+/// window with foreign web, ray-surf #551) is NOT available yet: opening with it is an `Err`.
+/// Deleting `window.ray` from a script under the default bridge does not isolate it: the native
+/// channel under it stays within the page's reach (`window.webkit.messageHandlers.ray` on macOS
+/// and Linux, `window.chrome.webview` on Windows), and whatever the page posts there arrives as
+/// a `message` of that window. The script runs inside a block: put what the page should see on
 /// `window` (or declare it with `var`); a top-level `let`, `const` or `class` stays inside the
 /// script, and a `"use strict"` directive has no effect. Both are desktop only. `transparent = true` and `corner_radius`
 /// (ray-surf #537, macOS only for now; ignored elsewhere) shape a window, usually a
@@ -336,7 +329,7 @@ fn escape_option(s: string) -> string {
 /// stretches (`"left,top,right,bottom"` fills the window minus its margins), with one it keeps
 /// its distance to that edge, and with none on an axis (`""` = no edge at all) it keeps its
 /// proportion between the two margins (a centred view stays centred); the default is
-/// `"left,top"`. `background` is `"#rrggbb"`, or `""`
+/// `"left,top"`. `background` is `"#rrggbb"` or another CSS color (see COLORS in `WindowOptions`), or `""`
 /// for the theme's default background (it follows light and dark mode on macOS and Linux; on
 /// Windows it is the system's window color, which does not change with dark mode). `transparent = true`
 /// (macOS only for now; ignored elsewhere) makes the view paint no background: wherever its
@@ -474,7 +467,7 @@ pub fn lower_view(view: int) -> Result<int, string> {
 
 /// Like `open`, with `WindowOptions`: `ui.open_with("App", url, ui.options(1024, 720))` after
 /// setting e.g. `o.min_width = 640; o.autosave = "main"; o.titlebar_color = "#1f2430";`. Errors
-/// on an invalid size, a minimum larger than the window or a color that is not `#rrggbb`.
+/// on an invalid size, a minimum larger than the window or a color it cannot read (see COLORS in `WindowOptions`).
 pub fn open_with(title: string, url: string, o: WindowOptions) -> Result<int, string> {
     mount_web_packages();
     let r = __ui_open_with(
@@ -1352,7 +1345,9 @@ pub fn save_file(suggested: string) -> Result<Option<string>, string> {
 /// Brings an already open window to the front and gives it focus (M229): `makeKeyAndOrderFront`
 /// on macOS (and the app is activated), `gtk_window_present` on GTK, restore + foreground on
 /// Windows. Use it when a menu item targets a window that is open but behind another one;
-/// `eval_js(h, "window.focus()")` only focuses the document, not the native window.
+/// `eval_js(h, "window.focus()")` only focuses the document, not the native window. The
+/// keyboard goes to the window's own page: if the user was typing in a view of that window,
+/// the caret leaves the view (`focus(view)` puts it back).
 ///
 /// A process started OUTSIDE the graphical session (an ssh shell, a CI runner, an agent's
 /// terminal) cannot be activated by the window server: the window opens but stays
@@ -1572,8 +1567,10 @@ pub fn set_fullscreen(h: int, on: bool) -> Result<int, string> {
 
 /// Whether an OPEN window is in full screen right now, however it got there: `set_fullscreen`,
 /// the green button or ⌃⌘F on macOS, the window manager's shortcut on Linux. The same change
-/// arrives as a `"fullscreen"` event. On macOS the answer flips when the transition ends, with
-/// the event. On Windows only `set_fullscreen` counts (the system has no full screen of its
+/// arrives as a `"fullscreen"` event. The answer flips WITH the event, not when
+/// `set_fullscreen` returns: on a real window the system makes the change a moment later (on
+/// macOS when the transition ends), so wait for the event before asking; only the headless
+/// backend flips at once. On Windows only `set_fullscreen` counts (the system has no full screen of its
 /// own). `Err` for a closed or unknown window, and for a view.
 pub fn is_fullscreen(h: int) -> Result<bool, string> {
     let r = __ui_window(h, "is_fullscreen", "");
@@ -1987,10 +1984,11 @@ pub fn reduce_transparency() -> bool {
 /// the phone shells), `"headless"` or `"http"` (`RAY_UI_BACKEND`; `ray test` is headless unless
 /// the variable says otherwise). In the last two nothing native is ever seen: see `open`. The
 /// page has the same value in `window.ray.backend` (`"native"` or `"http"`; a phone shell
-/// generated by an older raylang leaves it undefined).
+/// generated by an older raylang leaves it undefined). `"none"` in a toolchain built without
+/// windows, where every `open` is an `Err`.
 pub fn backend() -> string {
     let r = __ui_desktop("backend", "");
-    if (r[0] == "ok") { r[1] } else { "native" }
+    if (r[0] == "ok") { r[1] } else { "none" }
 }
 
 /// Plays a system sound once, stopping the previous one (pepa #331; Android only, as

@@ -5069,3 +5069,34 @@ Tres piezas, de menor a mayor:
 **Impacto**: 1 no bloquea nada y conviene hacerla cuando una app Android lo pida. 2 y 3 son
 superficie nueva; no se excluyen. Decidir cuál con un segundo consumidor (ray-elements #558 pide
 un `ray-qr-scanner` que podría apoyarse en cualquiera de las dos).
+
+## Un canal solo para el `user_script` en una ventana con web ajena (`bridge = "script"`), de ray-surf #551 (dic 2026) — RETIRADO de la 1.27.125, PENDIENTE
+
+Un navegador hecho con `std/ui` inyecta un `user_script` en páginas que no escribió y necesita
+que ese script hable con el programa sin que la página pueda hacerse pasar por él. La primera
+versión (DESIGN §515) firmaba los mensajes del script con una clave guardada en una función,
+dentro del mundo JavaScript de la página. La revisión previa a la 1.27.125 le encontró una
+fuga distinta en seis tandas seguidas (DESIGN §517) y se retiró: la opción es `Err`. El código
+sigue en el árbol con sus pruebas unitarias; nada lo enciende fuera de ellas.
+
+**Impacto: aditivo.** Hoy `bridge = "script"` es un `Err`; hacerlo funcionar no rompe nada.
+
+El camino, por coste:
+
+1. **macOS: `WKContentWorld`.** El user script y su `WKScriptMessageHandler` se registran en un
+   mundo propio (`addScriptMessageHandler:contentWorld:name:`, macOS 11+). La página no ve ni el
+   script ni el canal: no hace falta clave. Las respuestas, con
+   `evaluateJavaScript:inFrame:inContentWorld:`. Es el arreglo de raíz y el de menor riesgo.
+2. **Linux: mundo de script de WebKitGTK** (`webkit_user_content_manager_register_script_message_handler_in_world`
+   y `webkit_user_script_new_for_world`, 2.22+), el mismo modelo. Hay que cargarlo por `dlsym`
+   y decidir qué pasa en un WebKitGTK más viejo (`Err`).
+3. **Windows: WebView2 no tiene mundos aislados.** Queda la clave, con lo aprendido: todo el
+   script estricto, sin tocar nada si su función de entrega ya está en el global, peticiones
+   pendientes anotadas. Aceptar que ahí la garantía es más débil y decirlo, o dejarlo en `Err`
+   en Windows hasta tener algo mejor (un iframe de origen propio como intermediario).
+4. **El shell del teléfono**: `WKContentWorld` vale igual en iOS; Android pide otra cosa
+   (`addWebMessageListener` con reglas de origen no distingue el script de la página).
+
+Antes de publicarlo: una revisión de seguridad dedicada, con páginas hostiles ejecutadas en los
+tres motores reales, no solo en node.
+

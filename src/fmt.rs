@@ -509,6 +509,39 @@ impl Cur {
         }
     }
 
+    /// El comentario **trailing** pendiente si está en una línea de `from..to`: el de fin de línea
+    /// de algo que empieza en `from` y cuyo cierre (un `)` en una línea posterior) no consta.
+    fn trailing_within(&mut self, from: usize, to: usize) -> String {
+        match self.items.get(self.i) {
+            Some(c) if c.trailing && (from..to).contains(&c.line) => self.trailing_on(c.line),
+            _ => String::new(),
+        }
+    }
+
+    /// ¿Hay, antes de la línea `to`, algún comentario pendiente en línea propia que NO esté
+    /// encima de un eslabón? Lo está si la primera línea con código que le sigue empieza por
+    /// `.`; si empieza por otra cosa (un argumento, el `)` de la llamada) el comentario va
+    /// dentro de unos paréntesis.
+    fn own_line_not_above_a_link(&self, to: usize) -> bool {
+        self.items[self.i..].iter().take_while(|c| c.line < to).filter(|c| !c.trailing).any(|c| {
+            let next = self.srclines.iter().skip(c.line).map(|l| l.iter().collect::<String>()).find(|l| {
+                let t = l.trim_start();
+                !t.is_empty() && !t.starts_with("//")
+            });
+            !next.is_some_and(|l| l.trim_start().starts_with('.'))
+        })
+    }
+
+    /// Cuántos comentarios de fin de línea pendientes hay en las líneas `from..to`.
+    fn trailing_count_within(&self, from: usize, to: usize) -> usize {
+        self.items[self.i..].iter().take_while(|c| c.line < to).filter(|c| c.trailing && c.line >= from).count()
+    }
+
+    /// ¿Hay algún comentario pendiente en una línea de `from..to`?
+    fn pending_within(&self, from: usize, to: usize) -> bool {
+        self.items[self.i..].iter().take_while(|c| c.line < to).any(|c| c.line >= from)
+    }
+
     /// La línea en que TERMINA la expresión `e` (por `expr_spans`; su propia línea si no consta).
     fn end_line(&self, e: &Expr) -> usize {
         match self.spans.get(&(e.line, e.col)) {
@@ -1819,14 +1852,23 @@ fn fmt_chain_wrapped(cur: &mut Cur, recv: &Expr, links: &[(&str, &[Expr])]) -> S
     // del receptor.
     let mut seen: std::collections::HashMap<&str, usize> = std::collections::HashMap::new();
     let mut node = recv;
+    // Hasta qué línea llega el receptor: la de sus argumentos e índices, y (más abajo) la de
+    // sus campos. `last_line_of` no basta: de una cadena sin argumentos da la línea del inicio.
+    let mut head_end = last_line_of(recv).max(recv.line);
     loop {
         node = match &node.kind {
             ExprKind::Field { object, name } => {
                 *seen.entry(name.as_str()).or_default() += 1;
                 object
             }
-            ExprKind::Call { callee, .. } => callee,
-            ExprKind::Index { array, .. } => array,
+            ExprKind::Call { callee, args } => {
+                head_end = head_end.max(args_end(cur, args, head_end));
+                callee
+            }
+            ExprKind::Index { array, index } => {
+                head_end = head_end.max(cur.end_line(index));
+                array
+            }
             ExprKind::Try(inner) => inner,
             _ => break,
         };
@@ -1835,8 +1877,14 @@ fn fmt_chain_wrapped(cur: &mut Cur, recv: &Expr, links: &[(&str, &[Expr])]) -> S
         }
     }
     let skipped = all_links.len() - links.len(); // el eslabón que se quedó con su módulo
-    for (name, _) in &all_links[..skipped] {
+    for (name, args) in &all_links[..skipped] {
         *seen.entry(*name).or_default() += 1;
+        head_end = head_end.max(args_end(cur, args, head_end));
+    }
+    for (name, count) in &seen {
+        if let Some(positions) = cur.field_pos.get(&(recv.line, recv.col, name.to_string())) {
+            head_end = positions.iter().take(*count).map(|p| p.0).fold(head_end, usize::max);
+        }
     }
     let lines: Vec<Option<usize>> = links
         .iter()
@@ -1848,18 +1896,72 @@ fn fmt_chain_wrapped(cur: &mut Cur, recv: &Expr, links: &[(&str, &[Expr])]) -> S
         })
         .collect();
     // Dónde termina lo ya emitido: ahí está su comentario de fin de línea.
-    let mut end = last_line_of(recv).max(recv.line);
+    let mut end = head_end;
+    // Los comentarios solo se recolocan en una cadena «limpia». No lo es la que lleva una forma
+    // de varias líneas (una closure con cuerpo, un bloque) en el receptor o en un argumento: el
+    // reparto por eslabones la sangra mal, y un comentario no debe forzarlo. Tampoco la que
+    // tiene un comentario DENTRO de los argumentos del receptor o de un eslabón: es de ese
+    // argumento, y volcarlo encima del eslabón siguiente lo cambiaría de dueño. Sin recolocar,
+    // el reparto no consume los comentarios y la sentencia se queda en su forma plana.
+    let multiline = std::iter::once(recv).chain(all_links.iter().flat_map(|(_, args)| args.iter())).any(|a| is_multiline_form(a) && !is_compact_fn(a));
+    // Tampoco la que no va a salir a un eslabón por línea: si el receptor ocupa varias, o si
+    // algún eslabón no cabe y sus argumentos se van a repartir, la lista repartida se queda
+    // con el comentario de fin de línea del eslabón, y la segunda pasada (que ya lo ve dentro
+    // de los argumentos) colocaría el resto de otra manera. Se mide como en el reparto por
+    // ancho: plano, y devolviendo el cursor de comentarios.
+    // Solo se mide si hay comentarios que recolocar y nada lo ha descartado ya: sin ellos el
+    // resultado no cambia, y medir vuelve a formatear cada argumento (una closure anidada, su
+    // cuerpo entero).
+    let has_comments = lines.last().copied().flatten().is_some_and(|last| cur.pending_within(0, last));
+    let one_line_each = !multiline && has_comments && !s.contains('\n') && {
+        let (save, wrap, force) = (cur.i, cur.wrap, cur.force);
+        cur.wrap = false;
+        cur.force = false;
+        let fits = links.iter().all(|(name, args)| {
+            let rendered: Vec<String> = args.iter().map(|a| fmt_expr(cur, a, 0)).collect();
+            let line = format!("{pad}.{name}({})", rendered.join(", "));
+            !line.contains('\n') && line.chars().count() <= MAX_WIDTH
+        });
+        cur.i = save;
+        cur.wrap = wrap;
+        cur.force = force;
+        fits
+    };
+    let inside_arguments = cur.pending_within(0, end)
+        || links.iter().zip(&lines).any(|((_, args), l)| match l {
+            Some(l) => cur.pending_within(*l, args_end(cur, args, *l)),
+            None => true,
+        });
+    // El `)` de una llamada no consta: un comentario en línea propia tras el último argumento
+    // (o entre unos paréntesis vacíos) solo se reconoce mirando qué línea le sigue.
+    let inside_parens = lines.last().copied().flatten().is_some_and(|last| cur.own_line_not_above_a_link(last));
+    // Entre el fin de un eslabón y el siguiente cabe UN comentario de fin de línea (el de
+    // después de su `)`). Con dos, el primero es del último argumento y no se sabe repartirlos.
+    let mut crowded = false;
+    let mut from = end;
+    for ((_, args), l) in links.iter().zip(&lines) {
+        if let Some(l) = l {
+            crowded = crowded || cur.trailing_count_within(from, *l) > 1;
+            from = args_end(cur, args, *l);
+        }
+    }
+    let tidy = !multiline && one_line_each && !inside_arguments && !inside_parens && !crowded;
     for (k, (name, args)) in links.iter().enumerate() {
         // El comentario de fin de línea de lo anterior vuelve con ello, salvo que este eslabón
         // esté en esa misma línea (entonces es del último que haya en ella).
-        if lines[k].is_some_and(|l| l > end) {
-            s.push_str(&cur.trailing_on(end));
+        // Lo anterior acaba en `end` o, si su `)` va en una línea posterior, antes de este
+        // eslabón: el comentario está en ese tramo.
+        if let Some(l) = lines[k].filter(|l| tidy && *l > end) {
+            s.push_str(&cur.trailing_within(end, l));
         }
         s.push('\n');
         // Los comentarios en línea propia de encima del eslabón se quedan encima de él.
-        if let Some(l) = lines[k] {
-            s.push_str(&cur.flush_before(l, &pad));
-            end = args.last().map(last_line_of).unwrap_or(l).max(l);
+        if let Some(l) = lines[k].filter(|_| tidy) {
+            // Sin la línea en blanco que hubiera entre el comentario y su eslabón: dentro de una
+            // expresión lo separaría de lo que anota.
+            let above = cur.flush_before(l, &pad);
+            s.push_str(above.strip_suffix("\n\n").map(|a| &above[..a.len() + 1]).unwrap_or(&above));
+            end = args_end(cur, args, l);
         }
         s.push_str(&pad);
         s.push('.');
@@ -1875,6 +1977,14 @@ fn fmt_chain_wrapped(cur: &mut Cur, recv: &Expr, links: &[(&str, &[Expr])]) -> S
         s.push(')');
     }
     s
+}
+
+/// La línea en que termina el último argumento de una llamada (`from` si no tiene). Por
+/// `expr_spans`, que para un argumento es fiable (nada de fuera empieza donde él), y no solo por
+/// su hoja derecha: una cadena sin argumentos (`t.trim()` + `.to_upper()` en la línea siguiente)
+/// acaba más abajo de donde empieza.
+fn args_end(cur: &Cur, args: &[Expr], from: usize) -> usize {
+    args.last().map(|a| cur.end_line(a).max(last_line_of(a))).unwrap_or(from).max(from)
 }
 
 /// ¿La expresión produce por sí misma varias líneas (una forma con bloque o una función anónima)?
@@ -3544,6 +3654,68 @@ mod tests {
         let want = src.replace("    \"a\".to_upper().to_upper()\n", "    \"a\"\n        .to_upper()\n        .to_upper()\n");
         assert_eq!(fmt(src), want);
         assert_eq!(fmt(&want), want, "idempotente");
+    }
+
+    /// El comentario de fin de línea de un eslabón cuyo `)` cierra en una línea posterior a su
+    /// último argumento sigue siendo suyo, no del eslabón de debajo.
+    #[test]
+    fn a_trailing_comment_after_a_multi_line_link_stays_with_it() {
+        let src = "import std/json as json;\n\nfn f() -> string {\n    \"a\"\n        .replace(\n            \"x\",\n            \"y\"\n        )  // after replace\n        .to_lower()\n        .trim()\n}\n\nfn j() -> string {\n    json.arr(\n        1,\n        2\n    )  // the list\n        .push(3)\n        .to_string()\n}\n";
+        let want = "import std/json as json;\n\nfn f() -> string {\n    \"a\"\n        .replace(\"x\", \"y\")  // after replace\n        .to_lower()\n        .trim()\n}\n\nfn j() -> string {\n    json.arr(1, 2)  // the list\n        .push(3)\n        .to_string()\n}\n";
+        assert_eq!(fmt(src), want);
+        assert_eq!(fmt(want), want, "idempotente");
+    }
+
+    /// Un comentario no fuerza el reparto de una cadena con closures de varias líneas (las
+    /// sangraría mal), ni cambia de dueño el comentario de un argumento del receptor.
+    #[test]
+    fn a_comment_does_not_split_a_chain_it_cannot_lay_out() {
+        let closures = "fn f(xs: [int]) -> [int] {\n    xs.map(fn(x: int) -> int {\n        let y = x + 1;\n        y\n    })\n        // above filter\n        .filter(fn(x: int) -> bool { x > 1 })\n}\n";
+        let out = fmt(closures);
+        assert!(out.contains("    xs.map(fn(x: int) -> int {\n        let y = x + 1;\n        y\n    }).filter("), "{out}");
+        assert!(out.contains("// above filter"), "{out}");
+        assert_eq!(fmt(&out), out, "idempotente");
+        let parens = "fn p() -> string {\n    \"a\"\n        .replace(\n            \"x\",\n            \"y\"\n            // about y\n        )\n        .to_lower()\n        .trim()\n}\n";
+        let out = fmt(parens);
+        assert!(!out.contains("// about y\n        .to_lower()"), "{out}");
+        assert!(out.contains("// about y"), "{out}");
+        assert_eq!(fmt(&out), out, "idempotente");
+        // Un comentario encima de un eslabón de una cadena ANIDADA en un argumento, o encima
+        // de un campo del receptor, no es de ningún eslabón de esta cadena.
+        let nested = "fn n(s: string, t: string) -> string {\n    s\n        .replace(\"a\", t.trim()\n            // about upper\n            .to_upper())\n        .to_lower()\n        .trim()\n}\n";
+        let out = fmt(nested);
+        assert!(!out.contains("// about upper\n        .to_lower()"), "{out}");
+        assert!(out.contains("// about upper"), "{out}");
+        assert_eq!(fmt(&out), out, "idempotente");
+        let field = "struct P { a: Q }\nstruct Q { b: string }\n\nfn q(p: P) -> string {\n    p\n        // about a\n        .a\n        .b\n        .trim()\n        .to_upper()\n}\n";
+        let out = fmt(field);
+        assert!(!out.contains("// about a\n        .trim()"), "{out}");
+        assert!(out.contains("// about a"), "{out}");
+        assert_eq!(fmt(&out), out, "idempotente");
+        // Dos comentarios de fin de línea entre un eslabón y el siguiente: no se reparten.
+        let two = "fn t(s: string) -> string {\n    s\n        .replace(\n            \"a\",\n            \"b\"  // about b\n        )  // after replace\n        .trim()\n        .to_upper()\n}\n";
+        let out = fmt(two);
+        assert!(!out.contains("// after replace\n        .trim()"), "{out}");
+        assert!(out.contains("// about b") && out.contains("// after replace"), "{out}");
+        assert_eq!(fmt(&out), out, "idempotente");
+        // Una línea en blanco entre el comentario y su eslabón no los separa.
+        let blank = "fn b(s: string) -> string {\n    s\n        .trim()\n\n        // spaced\n\n        .to_upper()\n}\n";
+        let out = fmt(blank);
+        assert!(out.contains("        // spaced\n        .to_upper()"), "{out}");
+        assert_eq!(fmt(&out), out, "idempotente");
+        // Un eslabón que no cabe en su línea reparte sus argumentos, y esa lista se queda con
+        // el comentario de fin de línea: la cadena no recoloca nada, y formatear es punto fijo.
+        let wide = "fn w(s: string) -> string {\n    s\n        .trim()  // t1\n        // o1\n        .replace(\"a\", foo(1111111111111111, 2222222222222222, 3333333333333333, 4444444444444444, 5555555555555555, 6666666666666666))  // t2\n        // o2\n        .to_upper()\n}\n\nfn foo(a: int, b: int, c: int, d: int, e: int, f: int) -> string { \"x\" }\n";
+        let once = fmt(wide);
+        for c in ["// t1", "// o1", "// t2", "// o2"] {
+            assert!(once.contains(c), "{once}");
+        }
+        assert_eq!(fmt(&once), once, "idempotente");
+        let argument = "fn g() -> string {\n    foo(\n        1,  // one\n        2\n    ).to_upper().to_lower()\n}\n\nfn foo(a: int, b: int) -> string { \"x\" }\n";
+        let out = fmt(argument);
+        assert!(!out.contains("// one\n        .to_upper()"), "{out}");
+        assert!(out.contains("// one"), "{out}");
+        assert_eq!(fmt(&out), out, "idempotente");
     }
 
     #[test]

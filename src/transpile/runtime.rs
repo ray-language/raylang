@@ -637,7 +637,7 @@ fn __ray_substring(s: &Rc<str>, i: i64, j: i64) -> Rc<str> {\n");
         "    for _ in 0..64 {\n",
         "        let n = COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);\n",
         "        let salt = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.subsec_nanos()).unwrap_or(0) ^ (n as u32).wrapping_mul(0x9E3779B9);\n",
-        "        let dir = std::env::temp_dir().join(format!(\"{clean}{}_{n}_{salt:08x}\", std::process::id()));\n",
+        "        let dir = std::env::temp_dir().components().collect::<std::path::PathBuf>().join(format!(\"{clean}{}_{n}_{salt:08x}\", std::process::id()));\n",
         "        match std::fs::create_dir(&dir) { Ok(()) => return Ok(Rc::<str>::from(dir.to_string_lossy().as_ref())), Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue, Err(e) => return Err(Rc::<str>::from(e.to_string().as_str())) }\n",
         "    }\n",
         "    Err(Rc::<str>::from(\"make_temp_dir: could not find a free name after 64 attempts\"))\n}\n",

@@ -59,8 +59,9 @@ pub fn parse(text: &str) -> Option<Color> {
     } else {
         (String::new(), inner)
     };
-    let (parts, alpha) = split_components(inner)?;
-    if parts.len() != 3 {
+    let (parts, alpha, legacy) = split_components(inner)?;
+    // La forma antigua con comas solo existe en `rgb()` y `hsl()`.
+    if parts.len() != 3 || (legacy && !matches!(name.as_str(), "rgb" | "rgba" | "hsl" | "hsla")) {
         return None;
     }
     let alpha = match alpha {
@@ -118,23 +119,30 @@ fn parse_hex(hex: &str) -> Option<Color> {
     }
 }
 
-/// Parte `a b c`, `a, b, c`, `a b c / alfa` o `a, b, c, alfa` en sus componentes y el alfa.
-fn split_components(inner: &str) -> Option<(Vec<String>, Option<String>)> {
-    let (main, slash_alpha) = match inner.split_once('/') {
+/// Parte `a b c`, `a b c / alfa`, `a, b, c` o `a, b, c, alfa` en sus componentes y el alfa, y
+/// dice si es la forma antigua con comas. Cada forma lleva exactamente lo suyo: con espacios el
+/// alfa solo va tras `/` (un cuarto componente suelto no es un color), y con comas no hay `/`
+/// ni componentes vacíos.
+fn split_components(inner: &str) -> Option<(Vec<String>, Option<String>, bool)> {
+    if inner.contains(',') {
+        if inner.contains('/') {
+            return None;
+        }
+        let mut parts: Vec<String> = inner.split(',').map(|p| p.trim().to_string()).collect();
+        if parts.iter().any(|p| p.is_empty() || p.contains(char::is_whitespace)) {
+            return None;
+        }
+        let alpha = if parts.len() == 4 { parts.pop() } else { None };
+        return Some((parts, alpha, true));
+    }
+    let (main, alpha) = match inner.split_once('/') {
         Some((main, alpha)) => (main, Some(alpha.trim().to_string())),
         None => (inner, None),
     };
-    let mut parts: Vec<String> = main.split(|c: char| c == ',' || c.is_whitespace()).filter(|p| !p.is_empty()).map(str::to_string).collect();
-    if slash_alpha.as_deref() == Some("") {
+    if alpha.as_deref().is_some_and(|a| a.is_empty() || a.contains(char::is_whitespace) || a.contains('/')) {
         return None;
     }
-    // La forma antigua con comas lleva el alfa como cuarto componente.
-    let alpha = match slash_alpha {
-        Some(a) => Some(a),
-        None if parts.len() == 4 => parts.pop(),
-        None => None,
-    };
-    Some((parts, alpha))
+    Some((main.split_whitespace().map(str::to_string).collect(), alpha, false))
 }
 
 /// Un número, o un porcentaje de `full` (`50%` de 255 = 127.5). `none` vale 0.
@@ -257,6 +265,17 @@ fn hsl_to_srgb(h: f64, s: f64, l: f64) -> (f64, f64, f64) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Un componente de más, uno vacío o la forma con comas donde no existe no son colores.
+    #[test]
+    fn malformed_component_lists_are_rejected() {
+        for bad in ["lab(50 10 10 0)", "color(srgb 1 0 0 0)", "rgb(1 2 3 4)", "rgb(1,,2,,3)", "rgb(1, 2)", "rgb(1, 2, 3 / 0.5)", "rgb(1 2 3 / )", "rgb(1 2 3 / 1 2)", "oklch(0.5, 0.1, 20)", "lab(50, 10, 10)", "rgb(1 2, 3)"] {
+            assert!(parse(bad).is_none(), "{bad}");
+        }
+        for good in ["rgb(1 2 3)", "rgb(1 2 3 / 0.5)", "rgb(1, 2, 3)", "rgba(1, 2, 3, 0.5)", "hsla(120, 50%, 50%, 0.5)", "lab(50 10 10 / 0)", "color(srgb 1 0 0 / 0.5)"] {
+            assert!(parse(good).is_some(), "{good}");
+        }
+    }
 
     fn rgb(text: &str) -> (u8, u8, u8) {
         parse(text).unwrap_or_else(|| panic!("no se leyó '{text}'")).rgb8()

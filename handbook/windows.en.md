@@ -487,12 +487,9 @@ A window can load pages you did not write: a browser tab, an OAuth login, a read
   event. With `"off"` the page gets no `window.ray` and what it sends is dropped. Set it on any
   window with foreign web, and never pass the events of such a window to code that acts on them,
   like the `elements` bridge.
-- **`bridge = "script"`.** For foreign web with a `user_script` of yours that has to talk to the
-  program, like a browser's script that reads the page. The page gets no `window.ray`; the
-  script gets a private `ray`, a variable of its own with `send` and `request`, and only what
-  that `ray` sends arrives as a `message` event. Deleting `window.ray` by hand under the default
-  bridge is not enough: the native channel under it stays within the page's reach. The script
-  shares the page's JavaScript world, so what it reads from the page is the page's word.
+- **`bridge = "script"`.** A channel only for a `user_script` of yours inside foreign web. It
+  is not available yet: opening with it is an `Err`. Deleting `window.ray` by hand under the
+  default bridge is not a substitute: the native channel under it stays within the page's reach.
 - **`page_events = true`.** The window reports what its page does: `load` with tag `start`,
   `finish` or `fail`; `navigation` with the URL, also when the page changes it without reloading
   (`history.pushState`); and `title` with the title every time it changes.
@@ -571,4 +568,4 @@ subsystem out of a binary that opens no windows.
 
 The notes leave the device: a [**server-rendered site**](ssr.en.md).
 
-<!-- sync: sha256:757557542c6c -->
+<!-- sync: sha256:7fb2bef1ca5c -->

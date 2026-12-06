@@ -143,6 +143,13 @@ pub fn reply(window: i64, id: i64, value: &str, as_json: bool) -> Result<(), Str
     // ray-surf #551: en modo script no hay `window.ray`: la respuesta va a la función privada,
     // con la clave (la página no puede leer lo que se evalúa ni sustituir esa función).
     if let Some(key) = bridge_key(window) {
+        // La respuesta lleva la clave a la página. Si el script privado no llegó a instalarse
+        // (un error de sintaxis en el `user_script` tira el script entero, con la función de
+        // entrega), la página puede definir la suya y recibirla. Por eso solo se contesta a una
+        // petición que llegó FIRMADA de esa ventana: sin script instalado no hay ninguna.
+        if !script_requests().lock().unwrap().remove(&(window, id)) {
+            return Err(format!("ui: no pending request {id} from the script of this window"));
+        }
         js.push_str("window.");
         js.push_str(PRIVATE_DELIVER);
         js.push_str("(\"");
@@ -152,7 +159,12 @@ pub fn reply(window: i64, id: i64, value: &str, as_json: bool) -> Result<(), Str
         js.push(',');
         js_string_literal(value, &mut js);
         js.push_str(if as_json { ",true)" } else { ",false)" });
-        return eval_js(window, &js);
+        let sent = eval_js(window, &js);
+        if sent.is_err() {
+            // No salió: la petición sigue pendiente.
+            script_requests().lock().unwrap().insert((window, id));
+        }
+        return sent;
     }
     js.push_str(if as_json { "window.ray._deliver_json(" } else { "window.ray._deliver(" });
     js.push_str(&id.to_string());
@@ -208,7 +220,11 @@ fn note_fullscreen(id: i64, on: bool) {
             return;
         }
     }
-    push_event("fullscreen", id, if on { "true" } else { "false" });
+    // Una ventana ya cerrada no cuenta nada más: el sistema puede avisar de que salió de
+    // pantalla completa mientras se cierra, después de su `closed`.
+    if !window_gone(id) {
+        push_event("fullscreen", id, if on { "true" } else { "false" });
+    }
 }
 
 /// ray-webos #542: ¿está la ventana en pantalla completa? `Err` si no es una ventana abierta
@@ -650,24 +666,59 @@ fn bridge_keys() -> &'static Mutex<HashMap<i64, String>> {
     MAP.get_or_init(Default::default)
 }
 
+/// ray-surf #537: las ventanas abiertas con `transparent`. Para ellas «sin color» es no pintar
+/// nada, no el fondo del sistema (ver `set_background`).
+fn transparent_ids() -> &'static Mutex<std::collections::HashSet<i64>> {
+    static SET: OnceLock<Mutex<std::collections::HashSet<i64>>> = OnceLock::new();
+    SET.get_or_init(Default::default)
+}
+
+/// `bridge = "script"` NO está disponible (DESIGN §517): el script privado corre en el mundo de
+/// la página, y la revisión previa a la 1.27.125 encontró una forma nueva de sacarle la clave
+/// en seis tandas seguidas; la última, reproducida en un WKWebView real (WebKit reinyecta el
+/// user script en el mismo global tras `document.open()`, con los built-ins ya sustituidos por
+/// la página). Volverá sobre mundos aislados. El código se queda, con sus pruebas unitarias,
+/// pero nada lo enciende fuera de ellas: ni una opción ni el entorno (una variable lo
+/// reactivaría también en el binario de una app, en la máquina de su usuario).
+fn script_bridge_enabled() -> bool {
+    cfg!(test)
+}
+
+const SCRIPT_BRIDGE_WITHDRAWN: &str = "ui: bridge = \"script\" is not available yet (use \"off\" for a window with foreign web)";
+
+/// Las peticiones (`ray.request`) que llegaron firmadas de una ventana en modo script y aún no
+/// se contestaron: (ventana, nº de petición). Ver `reply`.
+fn script_requests() -> &'static Mutex<std::collections::HashSet<(i64, i64)>> {
+    static SET: OnceLock<Mutex<std::collections::HashSet<(i64, i64)>>> = OnceLock::new();
+    SET.get_or_init(Default::default)
+}
+
+/// Cuántas peticiones del modo script pueden estar pendientes a la vez (todas las ventanas).
+const SCRIPT_REQUESTS_CAP: usize = 65536;
+
 fn bridge_key(id: i64) -> Option<String> {
     bridge_keys().lock().unwrap().get(&id).cloned()
 }
 
-/// Una clave nueva: 128 bits de la std (SipHash con semilla del sistema), como el token del
-/// servidor de páginas.
-fn new_bridge_key() -> String {
-    use std::hash::{BuildHasher, Hasher};
-    let mut out = String::new();
-    for _ in 0..2 {
-        out.push_str(&format!("{:016x}", std::collections::hash_map::RandomState::new().build_hasher().finish()));
+/// Una clave nueva de 128 bits, en hex. En Unix sale del generador del sistema (`/dev/urandom`).
+/// Donde no lo hay (Windows) cada mitad es un SipHash con semilla propia: la std siembra sus
+/// claves desde el sistema una vez POR HILO, así que cada mitad se pide en un hilo nuevo y no
+/// comparte semilla ni con la otra ni con ninguna clave anterior.
+fn random_key() -> String {
+    #[cfg(unix)]
+    {
+        use std::io::Read;
+        let mut bytes = [0u8; 16];
+        if std::fs::File::open("/dev/urandom").and_then(|mut f| f.read_exact(&mut bytes)).is_ok() {
+            return bytes.iter().map(|b| format!("{b:02x}")).collect();
+        }
     }
-    out
-}
-
-/// El prefijo con que el `ray` privado firma cada mensaje: `\u{1}k<clave>\u{1}`.
-fn bridge_key_prefix(key: &str) -> String {
-    format!("\u{1}k{key}\u{1}")
+    let half = || {
+        use std::hash::{BuildHasher, Hasher};
+        let fresh = || std::collections::hash_map::RandomState::new().build_hasher().finish();
+        std::thread::spawn(fresh).join().unwrap_or_else(|_| fresh())
+    };
+    format!("{:016x}{:016x}", half(), half())
 }
 
 /// ray-surf #551: el `user_script` de una ventana en modo script, tal como se inyecta. Va en el
@@ -676,23 +727,55 @@ fn bridge_key_prefix(key: &str) -> String {
 /// - la clave vive en una variable de una función: la página no la alcanza;
 /// - el `postMessage` nativo se guarda ligado ANTES de que corra ningún script de la página;
 /// - firmar es concatenar primitivos (`"…" + K + "…" + s`): no llama a nada que la página
-///   pueda sustituir (ni `replace`, ni métodos de `String.prototype`);
+///   pueda sustituir (ni `replace`, ni métodos de `String.prototype`). Por lo mismo los NUL
+///   (el lado nativo lee una cadena de C y cortaría ahí) se quitan carácter a carácter, con
+///   índices y `+`, y no con el `replace` del shim normal;
 /// - las respuestas llegan por una función no configurable ni escribible de `window`, que
 ///   compara la clave: la página no puede cambiarla por otra que la lea, ni falsificar una
 ///   respuesta.
-/// El script del programa corre dentro de una función y recibe `ray` como parámetro: nada
-/// suyo queda en `window` salvo que él lo ponga.
+/// - TODO el script es de modo estricto (un `"use strict"` en la función de fuera, que
+///   heredan las privadas y también el script del programa). La página consigue que corra
+///   código suyo DENTRO de esas funciones (un getter en `Object.prototype.toJSON` mientras se
+///   serializa un mensaje, en `Object.prototype.then` mientras se resuelve una respuesta, o
+///   en cualquier cosa de la página que el script del programa lea), y desde ahí una función
+///   no estricta se alcanza por `caller` y sus argumentos se leen por `arguments`: así salían
+///   la clave (`window.__ray_deliver.arguments`, o la fuente de la función de fuera con
+///   `Function.prototype.toString`), el `send` privado, y las funciones del script del
+///   programa, que la página podía llamar con argumentos suyos. De una función estricta
+///   `caller` no da nada y `arguments` es un `TypeError`.
+/// Los números de petición no empiezan en 1: cada documento arranca su cuenta en un número
+/// propio (la hora y un sorteo, tomados antes de que corra la página). El programa anota las
+/// peticiones pendientes por (ventana, número), y con la cuenta desde 1 la petición de un
+/// documento nuevo se confundía con la que dejó pendiente el anterior tras una navegación.
+/// Las piezas privadas (la clave, el `postMessage` guardado, las tablas) viven en una función
+/// aparte que solo devuelve `ray`; el script del programa corre en otra, hermana, y lo recibe
+/// como parámetro (en modo estricto `arguments` no se lee desde fuera). Así una variable del
+/// script que se llame como una de las privadas no las pisa ni las lee.
+/// Al instalarse en un documento, el `ray` privado avisa (`PRIVATE_DOCUMENT`, firmado): las
+/// peticiones que el documento anterior dejó pendientes ya no tienen a quién contestar.
+/// Si la función de entrega ya está en este global, el script no hace nada: WebKit lo vuelve a
+/// inyectar en el MISMO global tras `document.open()`, cuando la página ya ha podido sustituir
+/// `Function.prototype.bind` y quedarse con lo que el script firme.
+/// Lo que el modo estricto NO cierra, y está documentado: el script comparte mundo con la
+/// página. Una función suya que él mismo entregue a la página (un `addEventListener`, un
+/// callback) la puede llamar la página, y lo que lea del DOM es palabra de la página.
 fn private_script_source(key: &str, script: &str) -> String {
     format!(
-        "(function(){{var K=\"{key}\",w=window,h=(w.webkit&&w.webkit.messageHandlers&&w.webkit.messageHandlers.ray)||(w.chrome&&w.chrome.webview);if(!h)return;\
-var post=h.postMessage.bind(h),S=JSON.stringify,P=JSON.parse,Pr=Promise,p=Object.create(null),n=0;\
-function e(t){{return typeof t===\"string\"?t:S(t)}}function q(s){{post(\"\\u0001k\"+K+\"\\u0001\"+s)}}\
-var ray={{send:function(t){{q(e(t))}},request:function(t){{n=n+1;var i=n;return new Pr(function(r){{p[i]=r;q(\"\\u0001q\\u0001\"+i+\"\\u0001\"+e(t))}})}}}};\
+        "(function(){{\"use strict\";var ray=(function(){{var K=\"{key}\",w=window,h=(w.webkit&&w.webkit.messageHandlers&&w.webkit.messageHandlers.ray)||(w.chrome&&w.chrome.webview);if(!h||(\"{hook}\" in w))return;\
+var post=h.postMessage.bind(h),S=JSON.stringify,P=JSON.parse,Pr=Promise,p=Object.create(null),n=(Date.now()%1000000000)*1000000+((Math.random()*1000000)|0);\
+function z(s){{s=\"\"+s;var i=0,o,c;for(;i<s.length;i=i+1)if(s[i]===\"\\u0000\")break;if(i===s.length)return s;\
+o=\"\";for(i=0;i<s.length;i=i+1){{c=s[i];if(c!==\"\\u0000\")o=o+c}}return o}}\
+function e(t){{return z(typeof t===\"string\"?t:S(t))}}function q(s){{post(\"\\u0001k\"+K+\"\\u0001\"+s)}}\
 try{{Object.defineProperty(w,\"{hook}\",{{value:function(k,i,v,j){{if(k!==K)return;var r=p[i];if(r){{delete p[i];r(j?P(v):v)}}}}}})}}catch(x){{}}\
+q(\"\\u0001d\");\
+return {{send:function(t){{q(e(t))}},request:function(t){{n=n+1;var i=n;return new Pr(function(r){{p[i]=r;q(\"\\u0001q\\u0001\"+i+\"\\u0001\"+e(t))}})}}}}}})();if(!ray)return;\
 (function(ray){{\n{script}\n}})(ray)}})();",
         hook = PRIVATE_DELIVER,
     )
 }
+
+/// Lo primero que el `ray` privado manda en cada documento (firmado): «documento nuevo».
+const PRIVATE_DOCUMENT: &str = "\u{1}d";
 
 /// El nombre de la función de `window` por la que llegan las respuestas en modo script.
 const PRIVATE_DELIVER: &str = "__ray_deliver";
@@ -709,19 +792,29 @@ fn injects_shim(id: i64) -> bool {
 /// o zoom, ni sueltas.
 #[allow(dead_code)] // en headless nadie recibe del canal nativo
 fn drops_page_message(id: i64, body: &str) -> bool {
-    if bridge_is_off(id) {
-        return true;
+    accepted_page_message(id, body).is_none()
+}
+
+/// Lo que cuenta de un mensaje que la página de `id` mandó por el canal nativo: nada con el
+/// puente apagado; en modo script, solo lo firmado, ya sin su firma; si no, todo. No copia la
+/// clave ni compone el prefijo.
+fn accepted_page_message(id: i64, body: &str) -> Option<&str> {
+    // Una ventana ya cerrada tampoco: su página sigue viva hasta que muere la ventana nativa,
+    // y para entonces ya se olvidó si tenía el puente apagado o una clave.
+    if window_gone(id) || bridge_is_off(id) {
+        return None;
     }
-    match bridge_key(id) {
-        Some(key) => !body.starts_with(&bridge_key_prefix(&key)),
-        None => false,
+    match bridge_keys().lock().unwrap().get(&id) {
+        // La firma es `\u{1}k<clave>\u{1}` que pone el `ray` privado, comparada por partes.
+        Some(key) => body.strip_prefix("\u{1}k")?.strip_prefix(key.as_str())?.strip_prefix('\u{1}'),
+        None => Some(body),
     }
 }
 
 /// Arma el modo script de una ventana o vista: guarda su clave y devuelve el `user_script` que
 /// hay que inyectar en lugar del que dio el programa.
 fn arm_private_bridge(id: i64, user_script: &str) -> String {
-    let key = new_bridge_key();
+    let key = random_key();
     let source = private_script_source(&key, user_script);
     bridge_keys().lock().unwrap().insert(id, key);
     if ui_trace() {
@@ -756,17 +849,33 @@ fn bridge_is_off(id: i64) -> bool {
 /// tenga el puente apagado.
 fn push_page_message(id: i64, body: &str) {
     // Una ventana ya cerrada tampoco habla: su página sigue viva hasta que muere la ventana nativa.
-    if window_gone(id) || bridge_is_off(id) {
-        return;
-    }
     // ray-surf #551: en modo script solo cuenta lo que firma el `ray` privado del user script.
-    match bridge_key(id) {
-        Some(key) => {
-            if let Some(signed) = body.strip_prefix(&bridge_key_prefix(&key)) {
-                push_event("message", id, signed);
+    if let Some(accepted) = accepted_page_message(id, body) {
+        if bridge_keys().lock().unwrap().contains_key(&id) {
+            let mut pending = script_requests().lock().unwrap();
+            // Un documento nuevo: lo que el anterior dejó pendiente ya no se contesta. No es
+            // un mensaje para el programa.
+            if accepted == PRIVATE_DOCUMENT {
+                pending.retain(|(window, _)| *window != id);
+                return;
+            }
+            // Una petición firmada queda anotada: es a lo único que `reply` contesta en modo
+            // script. Con un tope: un script que pide sin parar a un programa que no contesta
+            // no hace crecer la tabla sin límite (se olvidan las de la ventana que más tiene).
+            if let Some(request) = accepted.strip_prefix("\u{1}q\u{1}").and_then(|r| r.split('\u{1}').next()).and_then(|n| n.parse::<i64>().ok()) {
+                if pending.len() >= SCRIPT_REQUESTS_CAP {
+                    let mut counts: HashMap<i64, usize> = HashMap::new();
+                    for (window, _) in pending.iter() {
+                        *counts.entry(*window).or_default() += 1;
+                    }
+                    if let Some((worst, _)) = counts.into_iter().max_by_key(|(_, n)| *n) {
+                        pending.retain(|(window, _)| *window != worst);
+                    }
+                }
+                pending.insert((id, request));
             }
         }
-        None => push_event("message", id, body),
+        push_event("message", id, accepted);
     }
 }
 
@@ -810,6 +919,8 @@ fn forget_window(id: i64) {
     page_server::close(id);
     bridge_off().lock().unwrap().remove(&id);
     bridge_keys().lock().unwrap().remove(&id);
+    transparent_ids().lock().unwrap().remove(&id);
+    script_requests().lock().unwrap().retain(|(window, _)| *window != id);
     page_setups().lock().unwrap().remove(&id);
 }
 
@@ -919,8 +1030,11 @@ fn parse_view_options(spec: &str) -> Result<ViewOptions, String> {
     if !o.anchor.is_empty() && !o.anchor.split(',').all(|a| matches!(a.trim(), "left" | "top" | "right" | "bottom")) {
         return Err(format!("ui: unsupported anchor '{}' (a list of left, top, right, bottom)", o.anchor));
     }
-    if !o.background.is_empty() && parse_rgb(&o.background).is_none() {
+    if !o.background.is_empty() && !valid_color(&o.background) {
         return Err(format!("ui: unsupported background color '{}' (expected {})", o.background, crate::color::ACCEPTED));
+    }
+    if parse_rgb(&o.background).is_none() {
+        o.background.clear();
     }
     if !(0..=256).contains(&o.corner_radius) {
         return Err(format!("ui: unsupported corner radius {} (0 to 256)", o.corner_radius));
@@ -928,8 +1042,11 @@ fn parse_view_options(spec: &str) -> Result<ViewOptions, String> {
     if !o.corners.is_empty() && !o.corners.split(',').all(|c| matches!(c.trim(), "tl" | "tr" | "bl" | "br")) {
         return Err(format!("ui: unsupported corners '{}' (a list of tl, tr, bl, br)", o.corners));
     }
+    if o.bridge == "script" && !script_bridge_enabled() {
+        return Err(SCRIPT_BRIDGE_WITHDRAWN.to_string());
+    }
     if !matches!(o.bridge.as_str(), "" | "off" | "script") {
-        return Err(format!("ui: unsupported bridge '{}' (\"\", off, script)", o.bridge));
+        return Err(format!("ui: unsupported bridge '{}' (\"\", off)", o.bridge));
     }
     Ok(o)
 }
@@ -1181,7 +1298,7 @@ fn view_op(id: i64, op: &str, arg: &str) -> Option<Result<(), String>> {
             ViewCmd::Raise => eprintln!("[ui] view {id} raise"),
             ViewCmd::Lower => eprintln!("[ui] view {id} lower"),
             ViewCmd::Visible(on) => eprintln!("[ui] view {id} visible {on}"),
-            ViewCmd::Background(_) => eprintln!("[ui] view {id} background {}", if arg.is_empty() { "system" } else { arg }),
+            ViewCmd::Background(rgb) => eprintln!("[ui] view {id} background {}", if rgb.is_none() { "system" } else { arg }),
             ViewCmd::Focus => {}
         }
     }
@@ -1910,11 +2027,10 @@ fn headless_clipboard() -> &'static Mutex<String> {
 /// `open_with`, aplicado en caliente: sigue al tema del editor sin reabrir la ventana. Linux lo
 /// ignora (como al abrir); headless valida el formato y deja traza.
 pub fn set_titlebar_color(id: i64, color: &str) -> Result<(), String> {
-    let rgb = if color.is_empty() {
-        None
-    } else {
-        Some(parse_rgb(color).ok_or_else(|| format!("ui: unsupported titlebar color '{color}' (expected {})", crate::color::ACCEPTED))?)
-    };
+    if !color.is_empty() && !valid_color(color) {
+        return Err(format!("ui: unsupported titlebar color '{color}' (expected {})", crate::color::ACCEPTED));
+    }
+    let rgb = parse_rgb(color);
     let map = windows().lock().unwrap();
     match map.get(&id) {
         None => Err("ui: not an open window".to_string()),
@@ -1923,7 +2039,7 @@ pub fn set_titlebar_color(id: i64, color: &str) -> Result<(), String> {
         Some(WinState { win: Win::View { .. }, .. }) => Err("ui: this works on a window, not on a view".to_string()),
         Some(WinState { win: Win::Headless { .. }, .. }) => {
             if ui_trace() {
-                eprintln!("[ui] titlebar {id} {}", if color.is_empty() { "system" } else { color });
+                eprintln!("[ui] titlebar {id} {}", if rgb.is_none() { "system" } else { color });
             }
             Ok(())
         }
@@ -1962,11 +2078,10 @@ fn effective_background(opts: &WindowOptions) -> Option<(u8, u8, u8)> {
 /// `WindowOptions.background`; el fondo de la VENTANA (lo que ve la barra transparente de macOS) no
 /// se toca aquí: eso es `set_titlebar_color`. Headless valida y deja traza.
 pub fn set_background(id: i64, color: &str) -> Result<(), String> {
-    let rgb = if color.is_empty() {
-        None
-    } else {
-        Some(parse_rgb(color).ok_or_else(|| format!("ui: unsupported background color '{color}' (expected {})", crate::color::ACCEPTED))?)
-    };
+    if !color.is_empty() && !valid_color(color) {
+        return Err(format!("ui: unsupported background color '{color}' (expected {})", crate::color::ACCEPTED));
+    }
+    let rgb = parse_rgb(color);
     let map = windows().lock().unwrap();
     match map.get(&id) {
         None => Err("ui: not an open window".to_string()),
@@ -1978,7 +2093,7 @@ pub fn set_background(id: i64, color: &str) -> Result<(), String> {
         }
         Some(WinState { win: Win::Headless { .. }, .. }) => {
             if ui_trace() {
-                eprintln!("[ui] background {id} {}", if color.is_empty() { "system" } else { color });
+                eprintln!("[ui] background {id} {}", if rgb.is_none() { "system" } else { color });
             }
             Ok(())
         }
@@ -1990,7 +2105,8 @@ pub fn set_background(id: i64, color: &str) -> Result<(), String> {
         Some(WinState { win: Win::Mac { window, webview, .. }, .. }) => {
             let (w, v) = (*window, *webview);
             drop(map);
-            mac::set_background_async(w, v, rgb, pageless().lock().unwrap().contains(&id));
+            let clear = rgb.is_none() && transparent_ids().lock().unwrap().contains(&id);
+            mac::set_background_async(w, v, rgb, pageless().lock().unwrap().contains(&id), clear);
             Ok(())
         }
         #[cfg(target_os = "linux")]
@@ -2236,8 +2352,11 @@ pub fn apply_extra(opts: &mut WindowOptions, text: &str) -> Result<(), String> {
     if !opts.corners.is_empty() && !opts.corners.split(',').all(|c| matches!(c.trim(), "tl" | "tr" | "bl" | "br")) {
         return Err(format!("ui: unsupported corners '{}' (a list of tl, tr, bl, br)", opts.corners));
     }
+    if opts.bridge == "script" && !script_bridge_enabled() {
+        return Err(SCRIPT_BRIDGE_WITHDRAWN.to_string());
+    }
     if !matches!(opts.bridge.as_str(), "" | "off" | "script") {
-        return Err(format!("ui: unsupported bridge '{}' (\"\", off, script)", opts.bridge));
+        return Err(format!("ui: unsupported bridge '{}' (\"\", off)", opts.bridge));
     }
     if !matches!(opts.menu_bar.as_str(), "" | "show" | "hide") {
         return Err(format!("ui: unsupported menu_bar '{}' (\"\", show, hide)", opts.menu_bar));
@@ -2439,8 +2558,24 @@ pub fn screens() -> Result<Vec<(i64, i64, i64, i64)>, String> {
 /// un `Err` honesto antes de tocar el backend: vale igual en headless). Desde ray-elements #546
 /// lee los colores CSS que calcula una página (`crate::color`), no solo `#rrggbb`: recortados a
 /// sRGB y sin su alfa, que es lo que pintan las piezas nativas.
+///
+/// Un color del todo transparente (`rgba(0, 0, 0, 0)`, lo que `getComputedStyle` da para un
+/// elemento sin fondo) es «sin color»: `None`, el del sistema, y no negro.
+/// Por eso la validez se pregunta aparte, con [`valid_color`].
 fn parse_rgb(color: &str) -> Option<(u8, u8, u8)> {
-    crate::color::parse(color).map(|c| c.rgb8())
+    crate::color::parse(color).filter(|c| c.alpha > 0.0).map(|c| c.rgb8())
+}
+
+/// El color como `#rrggbb`, la forma que leen los shells del teléfono; `""` si no hay color
+/// (no se entiende, o es del todo transparente).
+#[allow(dead_code)] // el fondo de apertura solo viaja así en los shells
+fn opaque_hex(color: &str) -> String {
+    crate::color::parse(color).filter(|c| c.alpha > 0.0).map(|c| c.hex()).unwrap_or_default()
+}
+
+/// ¿Se entiende este color? (`""` no es un color: quien lo acepta lo mira antes.)
+fn valid_color(color: &str) -> bool {
+    crate::color::parse(color).is_some()
 }
 
 /// M224: luminancia relativa (sRGB, WCAG) — decide si el título va claro (fondo oscuro) u oscuro.
@@ -3004,10 +3139,10 @@ pub fn open_window_with(id: i64, title: &str, url: &str, opts: &WindowOptions) -
     if opts.min_width < 0 || opts.min_height < 0 || opts.min_width > width || opts.min_height > height {
         return Err(format!("ui: unsupported minimum size {}x{} for a {width}x{height} window", opts.min_width, opts.min_height));
     }
-    if !opts.titlebar_color.is_empty() && parse_rgb(&opts.titlebar_color).is_none() {
+    if !opts.titlebar_color.is_empty() && !valid_color(&opts.titlebar_color) {
         return Err(format!("ui: unsupported titlebar color '{}' (expected {})", opts.titlebar_color, crate::color::ACCEPTED));
     }
-    if !opts.background.is_empty() && parse_rgb(&opts.background).is_none() {
+    if !opts.background.is_empty() && !valid_color(&opts.background) {
         return Err(format!("ui: unsupported background color '{}' (expected {})", opts.background, crate::color::ACCEPTED));
     }
     // M260: tipo de ventana y ventana dueña.
@@ -3025,6 +3160,13 @@ pub fn open_window_with(id: i64, title: &str, url: &str, opts: &WindowOptions) -
     // #245: `cascade` es `at` con la posición de la ventana anterior más un paso; sin ventana
     // anterior (o si no responde), la de siempre.
     let mut placed = opts.clone();
+    // Un color del todo transparente es «sin color»: los backends lo ven como `""`.
+    if parse_rgb(&placed.titlebar_color).is_none() {
+        placed.titlebar_color.clear();
+    }
+    if parse_rgb(&placed.background).is_none() {
+        placed.background.clear();
+    }
     if placed.place == "cascade" {
         let last = LAST_OPENED.load(std::sync::atomic::Ordering::SeqCst);
         match if last != 0 { window_frame(last).ok() } else { None } {
@@ -3055,8 +3197,13 @@ fn open_placed(id: i64, title: &str, url: &str, opts: &WindowOptions) -> Result<
     let desktop = !shell::active() || headless();
     #[cfg(not(any(target_os = "ios", target_os = "android", feature = "ui-shell")))]
     let desktop = true;
+    // Los shells de iOS y Android inyectan siempre `window.ray`: abrir ahí «en modo script»
+    // dejaría a la página hablar con el programa, justo lo que la opción promete impedir.
+    if opts.bridge == "script" && !desktop {
+        return Err("ui: bridge = \"script\" is not available in the mobile shells".to_string());
+    }
     let armed;
-    let opts = if opts.bridge == "script" && desktop {
+    let opts = if opts.bridge == "script" {
         if page_server::enabled() {
             return Err("ui: RAY_UI_BACKEND=http has no bridge = \"script\" (its pages talk over HTTP)".to_string());
         }
@@ -3092,6 +3239,9 @@ fn open_registered(id: i64, title: &str, url: &str, opts: &WindowOptions) -> Res
     };
     if page_events || !opts.user_script.is_empty() {
         page_setups().lock().unwrap().insert(id, (page_events, opts.user_script.clone()));
+    }
+    if opts.transparent {
+        transparent_ids().lock().unwrap().insert(id);
     }
     // ray-surf #529: antes de abrir, para que el backend ya no inyecte el shim.
     if opts.bridge == "off" {
@@ -3164,7 +3314,8 @@ fn open_registered(id: i64, title: &str, url: &str, opts: &WindowOptions) -> Res
         if url.starts_with("ray://") && !shell::has_capability(shell::CAP_SCHEME) {
             return Err("ui: this app shell was generated with raylang < 1.27.17 and does not serve ray://app: regenerate it with `ray bundle --ios` / `--android`".to_string());
         }
-        shell::set_open_background(&opts.background);
+        // El shell solo lee `#rrggbb`: el color CSS viaja ya convertido.
+        shell::set_open_background(&opaque_hex(&opts.background));
         shell::open(title, url);
         shell::set_open_background("");
         windows().lock().unwrap().insert(id, WinState { win: Win::Shell, closed: false, intercept_close: false });
@@ -3228,6 +3379,16 @@ fn shell_window_alias(id: i64) -> i64 {
     id
 }
 
+/// El JavaScript de un `eval_js` tal como sale en la traza: sin la clave del modo script
+/// (`<key>` en su lugar). Es un secreto, y la traza acaba en logs; además cambia en cada
+/// ejecución, y así una prueba puede aseverar la línea entera.
+fn traced_js(id: i64, js: &str) -> std::borrow::Cow<'_, str> {
+    match bridge_key(id) {
+        Some(key) => js.replace(&key, "<key>").into(),
+        None => js.into(),
+    }
+}
+
 pub fn eval_js(id: i64, js: &str) -> Result<(), String> {
     let id = shell_window_alias(id);
     // Su webview existe pero no se enseña: lo que cargara no se vería.
@@ -3242,7 +3403,7 @@ pub fn eval_js(id: i64, js: &str) -> Result<(), String> {
                 // M217 (ray-sublime #8): con RAY_UI_TRACE=1, cada eval_js (y por tanto cada
                 // `ui.reply`) queda en stderr — un test de CI puede afirmar QUÉ contestó la app.
                 if ui_trace() {
-                    eprintln!("[ui] eval {id} {js}");
+                    eprintln!("[ui] eval {id} {}", traced_js(id, js));
                 }
                 // ray-webos #527: con `RAY_UI_BACKEND=http`, a la página que el navegador tiene abierta.
                 drop(map);
@@ -3269,7 +3430,7 @@ pub fn eval_js(id: i64, js: &str) -> Result<(), String> {
                 };
                 drop(map);
                 if ui_trace() {
-                    eprintln!("[ui] eval {id} {js}");
+                    eprintln!("[ui] eval {id} {}", traced_js(id, js));
                 }
                 // En Windows la vista es una ventana hija con su propio contexto.
                 #[cfg(windows)]
@@ -3965,9 +4126,10 @@ fn accent_op(id: i64, arg: &str) -> Result<(), String> {
     // ray-elements #546: cualquier color CSS; al shell le llega ya como `#rrggbb`.
     let hex = match arg {
         "" => String::new(),
-        _ => crate::color::parse(arg)
-            .ok_or_else(|| format!("ui: unsupported accent color '{arg}' (expected {}, or \"\" for the app's default)", crate::color::ACCEPTED))?
-            .hex(),
+        _ if !valid_color(arg) => {
+            return Err(format!("ui: unsupported accent color '{arg}' (expected {}, or \"\" for the app's default)", crate::color::ACCEPTED));
+        }
+        _ => opaque_hex(arg),
     };
     let arg = hex.as_str();
     // La ventana `0` solo se perdona donde no hay shell: en el teléfono, sin ventana abierta
@@ -4165,6 +4327,11 @@ pub fn window_op(id: i64, op: &str, arg: &str) -> Result<(), String> {
             Win::Windows { hwnd, alive } => {
                 let (hwnd, alive) = (*hwnd, alive.clone());
                 drop(map);
+                // Aquí las sueltas las entrega un script por el canal de la página, sin firma:
+                // en modo script se descartarían todas sin avisar.
+                if on && bridge_key(id).is_some() {
+                    return Err("ui: accept_drops is not available with bridge = \"script\" on Windows".to_string());
+                }
                 win::accept_drops(hwnd, alive, on)
             }
             #[allow(unreachable_patterns)]
@@ -7009,7 +7176,8 @@ mod mac {
                 };
                 // ray-surf #529: con el puente apagado la página no mueve la ventana ni nada.
                 // ray-surf #551: y en modo script, lo que no venga firmado.
-                if found.is_some_and(|id| super::drops_page_message(id, &body)) {
+                // Sin fila (la ventana ya se cerró) tampoco se atiende nada.
+                if found.is_none_or(|id| super::drops_page_message(id, &body)) {
                     return;
                 }
                 if body == super::SHIM_DRAG || body == super::SHIM_ZOOM {
@@ -9024,8 +9192,30 @@ mod mac {
     }
 
     /// M327: `set_background` sobre una ventana abierta (en el hilo principal); solo el webview.
-    pub(super) fn set_background_async(window: usize, webview: usize, rgb: Option<(u8, u8, u8)>, window_too: bool) {
-        on_main(move || unsafe { apply_background(window as Id, webview as Id, rgb, window_too) });
+    /// `clear`: la ventana se abrió transparente y se pide «sin color»: vuelve a no pintar
+    /// nada (devolverle `drawsBackground` al webview la volvería opaca).
+    pub(super) fn set_background_async(window: usize, webview: usize, rgb: Option<(u8, u8, u8)>, window_too: bool, clear: bool) {
+        on_main(move || unsafe {
+            if clear {
+                let set_id: MsgVoidId = std::mem::transmute(msg_send());
+                if window_too {
+                    let class_item: MsgId = std::mem::transmute(msg_send());
+                    set_id(window as Id, sel(b"setBackgroundColor:\0"), class_item(cls(b"NSColor\0"), sel(b"clearColor\0")));
+                }
+                let set_value: MsgVoidIdId = std::mem::transmute(msg_send());
+                let responds: MsgBoolSel = std::mem::transmute(msg_send());
+                let id_bool: MsgIdBool = std::mem::transmute(msg_send());
+                let class_item: MsgId = std::mem::transmute(msg_send());
+                let webview = webview as Id;
+                let no = id_bool(cls(b"NSNumber\0"), sel(b"numberWithBool:\0"), 0);
+                set_value(webview, sel(b"setValue:forKey:\0"), no, nsstring("drawsBackground"));
+                if responds(webview, sel(b"respondsToSelector:\0"), sel(b"setUnderPageBackgroundColor:\0")) != 0 {
+                    set_id(webview, sel(b"setUnderPageBackgroundColor:\0"), class_item(cls(b"NSColor\0"), sel(b"clearColor\0")));
+                }
+                return;
+            }
+            apply_background(window as Id, webview as Id, rgb, window_too)
+        });
     }
 
     const NS_FLOATING_WINDOW_LEVEL: i64 = 3;
@@ -12502,15 +12692,7 @@ mod page_server {
     /// loopback, pero no leer nuestra página para aprenderlo.
     fn token() -> &'static str {
         static TOKEN: OnceLock<String> = OnceLock::new();
-        TOKEN.get_or_init(|| {
-            use std::hash::{BuildHasher, Hasher};
-            let mut out = String::new();
-            for _ in 0..2 {
-                // Dos claves aleatorias de la std (SipHash con semilla del sistema).
-                out.push_str(&format!("{:016x}", std::collections::hash_map::RandomState::new().build_hasher().finish()));
-            }
-            out
-        })
+        TOKEN.get_or_init(super::random_key)
     }
 
     /// Arranca el servidor la primera vez; el puerto sale de `RAY_UI_HTTP_PORT` (0 o sin
@@ -16271,7 +16453,10 @@ window.chrome.webview.postMessageWithAdditionalObjects('\u001fray-drop:'+Math.ro
                     let _ = ShowWindow(h, SW_RESTORE);
                 }
                 let _ = SetForegroundWindow(h);
-                if to_page {
+                // Solo si el teclado lo tenía una VISTA de la ventana. Si ya está en la página
+                // de la ventana, quitárselo y devolvérselo le haría llegar `blur` y `focus`:
+                // se perdería una composición del IME o se cerraría un desplegable.
+                if to_page && focused_page(h).is_some() {
                     let _ = windows::Win32::UI::Input::KeyboardAndMouse::SetFocus(Some(h));
                     let ctx_ptr = GetWindowLongPtrW(h, GWLP_USERDATA) as *mut WinCtx;
                     if !ctx_ptr.is_null()
@@ -16446,6 +16631,89 @@ window.chrome.webview.postMessageWithAdditionalObjects('\u001fray-drop:'+Math.ro
 mod private_bridge_tests {
     use super::*;
 
+    /// Una página hostil que intenta hacerse con la clave o con el `send` privado: corre código
+    /// suyo dentro de las funciones privadas (getters en `Object.prototype`) y mira
+    /// `arguments` y `caller`. Imprime `OK` si no consigue nada y los mensajes son los dos del
+    /// script del programa.
+    const HOSTILE_PAGE: &str = r#"
+const src = require('fs').readFileSync(process.argv[2], 'utf8');
+const sent = [];
+const leaked = [];
+global.window = global;
+global.webkit = { messageHandlers: { ray: { postMessage(s) { sent.push(s); } } } };
+let busy = false;
+function grab(f) {
+  if (busy) return;
+  busy = true;
+  for (let hops = 0; f && hops < 8; hops++) {
+    try { for (const a of f.arguments || []) { leaked.push(a); if (a && a.send) a.send('forged'); } } catch (e) {}
+    // La fuente de lo que se alcance: la función de fuera lleva la clave escrita.
+    try { if (Function.prototype.toString.call(f).indexOf('KEY') >= 0) leaked.push('KEY'); } catch (e) {}
+    // Llamar a lo que se alcance, salvo a la envoltura del script del programa (repetiría
+    // lo que el propio script hace, que no es falsificar).
+    try { if (String(f).indexOf('window.bait') < 0) f('forged'); } catch (e) {}
+    try { f = f.caller; } catch (e) { f = null; }
+  }
+  busy = false;
+}
+Object.defineProperty(Object.prototype, 'then', { configurable: true, get: function g() {
+  try { leaked.push(window.__ray_deliver.arguments[0]); } catch (e) {}
+  try { grab(g.caller); } catch (e) {}
+  return undefined;
+} });
+Object.defineProperty(Object.prototype, 'toJSON', { configurable: true, get: function g() {
+  try { grab(g.caller); } catch (e) {}
+  return undefined;
+} });
+Object.defineProperty(window, 'bait', { get: function g() {
+  try { grab(g.caller); } catch (e) {}
+  return 1;
+} });
+// Un elemento de la página que el script del programa lee dentro de una función suya.
+let stolen = null;
+global.el = {};
+Object.defineProperty(global.el, 'id', { get: function g() {
+  try { if (g.caller) stolen = g.caller; } catch (e) {}
+  return 'x';
+} });
+(0, eval)(src);
+try { if (stolen) stolen(true, { id: 'forged' }); } catch (e) {}
+// WebKit reinyecta el user script en el MISMO global tras `document.open()`: para entonces
+// la página ya sustituyó `Function.prototype.bind` y espera que el script le entregue lo que firma.
+const handed = [];
+const realBind = Function.prototype.bind;
+Function.prototype.bind = function () { return function (m) { handed.push(m); }; };
+try { (0, eval)(src); } catch (e) {}
+Function.prototype.bind = realBind;
+if (handed.length) leaked.push('KEY');
+const asked = /\u0001q\u0001(\d+)\u0001/.exec(sent[sent.length - 1] || '');
+const request = asked ? Number(asked[1]) : 0;
+window.__ray_deliver('KEY', request, '{"answer":1}', true);
+delete Object.prototype.then;
+delete Object.prototype.toJSON;
+setTimeout(function () {
+  const forged = sent.filter(function (m) { return m.indexOf('forged') >= 0; });
+  const key = leaked.filter(function (a) { return a === 'KEY' || (a && typeof a === 'object' && a.send); });
+  const want = ['\u0001kKEY\u0001\u0001d', '\u0001kKEY\u0001{"a":1}', '\u0001kKEY\u0001\u0001q\u0001' + request + '\u0001{"q":1}'];
+  if (request > 1000000 && forged.length === 0 && key.length === 0 && JSON.stringify(sent) === JSON.stringify(want) && window.got === 1) console.log('OK');
+  else console.log('BROKEN', JSON.stringify({ sent: sent, forged: forged.length, key: key.length, got: window.got }));
+}, 20);
+"#;
+
+    /// El script emitido resiste a esa página (con node; sin node en la máquina no se prueba).
+    #[test]
+    fn a_hostile_page_cannot_reach_the_key_or_the_private_send() {
+        let dir = std::env::temp_dir().join(format!("ray_private_bridge_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let script = "var K = 1, e = 2, n = 0, post = 3, p = 4; function report(trusted, el) { var id = el.id; if (trusted) ray.send('ok:' + id); } report(false, window.el); var x = window.bait; ray.send({a:1}); ray.request({q:1}).then(function(v){ window.got = v.answer; });";
+        std::fs::write(dir.join("page.js"), HOSTILE_PAGE).unwrap();
+        std::fs::write(dir.join("script.js"), private_script_source("KEY", script)).unwrap();
+        let out = std::process::Command::new("node").arg(dir.join("page.js")).arg(dir.join("script.js")).output();
+        let _ = std::fs::remove_dir_all(&dir);
+        let Ok(out) = out else { return };
+        assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "OK", "{}", String::from_utf8_lossy(&out.stderr));
+    }
+
     /// ray-surf #551: en modo script solo pasa lo que lleva la clave de la ventana.
     #[test]
     fn only_signed_messages_pass_in_script_mode() {
@@ -16453,6 +16721,8 @@ mod private_bridge_tests {
         let source = arm_private_bridge(id, "ray.send('x')");
         let key = bridge_key(id).expect("la clave quedó guardada");
         assert_eq!(key.len(), 32);
+        // Los NUL se quitan sin llamar a nada que la página pueda sustituir.
+        assert!(source.contains("if(c!==\"\\u0000\")o=o+c") && !source.contains(".replace("), "{source}");
         assert!(source.contains(&format!("var K=\"{key}\"")) && source.contains("ray.send('x')") && source.contains("__ray_deliver"), "{source}");
         assert!(drops_page_message(id, "forged"));
         assert!(drops_page_message(id, SHIM_DRAG));

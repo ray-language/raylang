@@ -584,7 +584,8 @@ pub fn make_temp_dir(prefix: &str) -> Result<String, String> {
     for _ in 0..64 {
         let n = COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let salt = temp_dir_salt();
-        let dir = std::env::temp_dir().join(format!("{clean}{}_{n}_{salt:08x}", std::process::id()));
+        // La misma forma que `fs.temp_dir()` (sin separadores de más): lo que devuelve empieza por ella.
+        let dir = std::env::temp_dir().components().collect::<std::path::PathBuf>().join(format!("{clean}{}_{n}_{salt:08x}", std::process::id()));
         match std::fs::create_dir(&dir) {
             Ok(()) => return Ok(dir.to_string_lossy().into_owned()),
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,

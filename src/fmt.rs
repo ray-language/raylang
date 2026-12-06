@@ -518,6 +518,20 @@ impl Cur {
         }
     }
 
+    /// ¿Hay, antes de la línea `to`, algún comentario pendiente en línea propia que NO esté
+    /// encima de un eslabón? Lo está si la primera línea con código que le sigue empieza por
+    /// `.`; si empieza por otra cosa (un argumento, el `)` de la llamada) el comentario va
+    /// dentro de unos paréntesis.
+    fn own_line_not_above_a_link(&self, to: usize) -> bool {
+        self.items[self.i..].iter().take_while(|c| c.line < to).filter(|c| !c.trailing).any(|c| {
+            let next = self.srclines.iter().skip(c.line).map(|l| l.iter().collect::<String>()).find(|l| {
+                let t = l.trim_start();
+                !t.is_empty() && !t.starts_with("//")
+            });
+            !next.is_some_and(|l| l.trim_start().starts_with('.'))
+        })
+    }
+
     /// ¿Hay algún comentario pendiente en una línea de `from..to`?
     fn pending_within(&self, from: usize, to: usize) -> bool {
         self.items[self.i..].iter().take_while(|c| c.line < to).any(|c| c.line >= from)
@@ -1878,7 +1892,10 @@ fn fmt_chain_wrapped(cur: &mut Cur, recv: &Expr, links: &[(&str, &[Expr])]) -> S
             Some(l) => cur.pending_within(*l, args.last().map(last_line_of).unwrap_or(*l)),
             None => true,
         });
-    let tidy = !multiline && !inside_arguments;
+    // El `)` de una llamada no consta: un comentario en línea propia tras el último argumento
+    // (o entre unos paréntesis vacíos) solo se reconoce mirando qué línea le sigue.
+    let inside_parens = lines.last().copied().flatten().is_some_and(|last| cur.own_line_not_above_a_link(last));
+    let tidy = !multiline && !inside_arguments && !inside_parens;
     for (k, (name, args)) in links.iter().enumerate() {
         // El comentario de fin de línea de lo anterior vuelve con ello, salvo que este eslabón
         // esté en esa misma línea (entonces es del último que haya en ella).
@@ -3596,6 +3613,11 @@ mod tests {
         let out = fmt(closures);
         assert!(out.contains("    xs.map(fn(x: int) -> int {\n        let y = x + 1;\n        y\n    }).filter("), "{out}");
         assert!(out.contains("// above filter"), "{out}");
+        assert_eq!(fmt(&out), out, "idempotente");
+        let parens = "fn p() -> string {\n    \"a\"\n        .replace(\n            \"x\",\n            \"y\"\n            // about y\n        )\n        .to_lower()\n        .trim()\n}\n";
+        let out = fmt(parens);
+        assert!(!out.contains("// about y\n        .to_lower()"), "{out}");
+        assert!(out.contains("// about y"), "{out}");
         assert_eq!(fmt(&out), out, "idempotente");
         let argument = "fn g() -> string {\n    foo(\n        1,  // one\n        2\n    ).to_upper().to_lower()\n}\n\nfn foo(a: int, b: int) -> string { \"x\" }\n";
         let out = fmt(argument);

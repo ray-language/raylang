@@ -24007,3 +24007,29 @@ como los demás; `note_fullscreen` calla si la ventana ya se cerró; el `ray` pr
 NUL (el lado nativo lee una cadena de C) carácter a carácter, sin `replace`, que la página
 podría sustituir; y SECURITY.md recoge los dos `unsafe` de §513 que faltaban en el inventario
 (`signal` en el `pre_exec` del hijo de un pty y la lectura del `GdkEventWindowState`).
+
+**Tercera tanda: la clave del modo script se podía leer.** El diseño de §515 protege la clave
+con una variable de función y una función de `window` no configurable, y daba por hecho que la
+página no puede correr código DENTRO de las funciones privadas. Puede: un getter en
+`Object.prototype.then` corre mientras `__ray_deliver` resuelve una respuesta que es un objeto,
+y uno en `Object.prototype.toJSON` mientras `send` serializa. Como esas funciones no eran
+estrictas, el getter leía la clave en `window.__ray_deliver.arguments[0]`, o subía por `caller`
+hasta el `send` privado. Con cualquiera de las dos la página firma mensajes. Se reprodujo con el
+script emitido en V8 y en JavaScriptCore. Ahora cada función privada lleva su `"use strict"`
+(ahí `arguments` y `caller` son un `TypeError`, y `caller` de quien fue llamado por una estricta
+es `null`), y `ray` ya no viaja como argumento de la función que envuelve el script del
+programa, sino como variable de la de fuera. No se puso el `"use strict"` en la función
+exterior porque haría estricto también el script del programa, que es código de la app y hoy
+corre como un script cualquiera. La prueba ejecuta el script emitido en node, cuando lo hay,
+contra una página que intenta las dos rutas y una tercera por los argumentos de la envoltura.
+Lo que sigue siendo cierto y está documentado: el script comparte mundo con la página, y lo que
+ÉL haga con funciones suyas no estrictas a las que pase `ray` queda a su cargo.
+
+Lo demás de la tanda: los NUL solo reconstruyen el mensaje si hay alguno (antes, carácter a
+carácter siempre: medio segundo para 16 MB); una ventana ya cerrada no acepta mensajes de
+control de su página (al olvidar su fila se olvidaba también su clave, y el arrastre o el zoom
+pasaban); el hijo de un pty arranca con la máscara de señales vacía; y el formateador reconoce
+el comentario en línea propia que va entre el último argumento y el `)` mirando qué línea le
+sigue, porque el AST no guarda dónde cierra una llamada. Una cadena cuyo receptor va entre
+paréntesis (`(a.b()).c()`) sigue sin recolocar sus comentarios: el parser guarda sus eslabones
+bajo la posición del paréntesis, y es el comportamiento de la 1.27.124.

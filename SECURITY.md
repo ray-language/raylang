@@ -475,8 +475,10 @@ documentada:
   no toca memoria del padre); el hijo queda FUERA de la cancelación estructural a propósito (es la
   única vía por la que un hijo sobrevive al padre, y se llama así para que se vea).
 - **`crates/ray-runtime/src/process.rs`, hijo de un pty** (ray-webos #548) — el `pre_exec` del
-  hijo de `spawn_pty` llama a `signal(sig, SIG_DFL)` para las señales 1 a 31 antes de `setsid` y
-  `ioctl(TIOCSCTTY)`: las tres son async-signal-safe, no asignan ni toman locks, y corren en el
+  hijo de `spawn_pty` llama a `signal(sig, SIG_DFL)` para las señales 1 a 31 y a
+  `sigprocmask(SIG_SETMASK, vacío)` (un búfer de ceros de 128 bytes, mayor que cualquier
+  `sigset_t` soportado; solo se lee) antes de `setsid` y `ioctl(TIOCSCTTY)`: las cuatro son
+  async-signal-safe, no asignan ni toman locks, y corren en el
   hijo entre `fork` y `exec` sin tocar memoria del padre. `signal` se declara con el manejador
   como entero (`SIG_DFL` es 0); sobre `SIGKILL` y `SIGSTOP` falla sin efecto.
 - **`crates/ray-runtime/src/ui.rs`, pantalla completa en Linux** (ray-webos #542) — el manejador

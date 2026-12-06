@@ -693,17 +693,27 @@ fn random_key() -> String {
 /// - las respuestas llegan por una función no configurable ni escribible de `window`, que
 ///   compara la clave: la página no puede cambiarla por otra que la lea, ni falsificar una
 ///   respuesta.
-/// El script del programa corre dentro de una función y recibe `ray` como parámetro: nada
-/// suyo queda en `window` salvo que él lo ponga.
+/// - las funciones privadas son de modo estricto, cada una con su `"use strict"`: la página
+///   consigue que corra código suyo DENTRO de ellas (un getter en `Object.prototype.toJSON`
+///   mientras se serializa un mensaje, o en `Object.prototype.then` mientras se resuelve una
+///   respuesta), y en una función no estricta ese código leería la clave por
+///   `window.__ray_deliver.arguments` o alcanzaría `send` por `caller`. En modo estricto ambas
+///   cosas son un `TypeError` o `null`;
+/// - `ray` llega al script del programa como variable de la función que lo envuelve, no como
+///   argumento suyo: los argumentos de una función no estricta se leen desde fuera
+///   (`f.arguments`) en cuanto la página consigue una referencia a ella.
+/// El script del programa corre dentro de una función propia, no estricta (como un script
+/// cualquiera): nada suyo queda en `window` salvo que él lo ponga.
 fn private_script_source(key: &str, script: &str) -> String {
     format!(
         "(function(){{var K=\"{key}\",w=window,h=(w.webkit&&w.webkit.messageHandlers&&w.webkit.messageHandlers.ray)||(w.chrome&&w.chrome.webview);if(!h)return;\
 var post=h.postMessage.bind(h),S=JSON.stringify,P=JSON.parse,Pr=Promise,p=Object.create(null),n=0;\
-function z(s){{s=\"\"+s;var o=\"\",i=0,c;for(;i<s.length;i=i+1){{c=s[i];if(c!==\"\\u0000\")o=o+c}}return o}}\
-function e(t){{return z(typeof t===\"string\"?t:S(t))}}function q(s){{post(\"\\u0001k\"+K+\"\\u0001\"+s)}}\
-var ray={{send:function(t){{q(e(t))}},request:function(t){{n=n+1;var i=n;return new Pr(function(r){{p[i]=r;q(\"\\u0001q\\u0001\"+i+\"\\u0001\"+e(t))}})}}}};\
-try{{Object.defineProperty(w,\"{hook}\",{{value:function(k,i,v,j){{if(k!==K)return;var r=p[i];if(r){{delete p[i];r(j?P(v):v)}}}}}})}}catch(x){{}}\
-(function(ray){{\n{script}\n}})(ray)}})();",
+function z(s){{\"use strict\";s=\"\"+s;var i=0,o,c;for(;i<s.length;i=i+1)if(s[i]===\"\\u0000\")break;if(i===s.length)return s;\
+o=\"\";for(i=0;i<s.length;i=i+1){{c=s[i];if(c!==\"\\u0000\")o=o+c}}return o}}\
+function e(t){{\"use strict\";return z(typeof t===\"string\"?t:S(t))}}function q(s){{\"use strict\";post(\"\\u0001k\"+K+\"\\u0001\"+s)}}\
+var ray={{send:function(t){{\"use strict\";q(e(t))}},request:function(t){{\"use strict\";n=n+1;var i=n;return new Pr(function(r){{\"use strict\";p[i]=r;q(\"\\u0001q\\u0001\"+i+\"\\u0001\"+e(t))}})}}}};\
+try{{Object.defineProperty(w,\"{hook}\",{{value:function(k,i,v,j){{\"use strict\";if(k!==K)return;var r=p[i];if(r){{delete p[i];r(j?P(v):v)}}}}}})}}catch(x){{}}\
+(function(){{\n{script}\n}})()}})();",
         hook = PRIVATE_DELIVER,
     )
 }
@@ -730,7 +740,9 @@ fn drops_page_message(id: i64, body: &str) -> bool {
 /// puente apagado; en modo script, solo lo firmado, ya sin su firma; si no, todo. No copia la
 /// clave ni compone el prefijo.
 fn accepted_page_message(id: i64, body: &str) -> Option<&str> {
-    if bridge_is_off(id) {
+    // Una ventana ya cerrada tampoco: su página sigue viva hasta que muere la ventana nativa,
+    // y para entonces ya se olvidó si tenía el puente apagado o una clave.
+    if window_gone(id) || bridge_is_off(id) {
         return None;
     }
     match bridge_keys().lock().unwrap().get(&id) {
@@ -778,9 +790,6 @@ fn bridge_is_off(id: i64) -> bool {
 /// tenga el puente apagado.
 fn push_page_message(id: i64, body: &str) {
     // Una ventana ya cerrada tampoco habla: su página sigue viva hasta que muere la ventana nativa.
-    if window_gone(id) {
-        return;
-    }
     // ray-surf #551: en modo script solo cuenta lo que firma el `ray` privado del user script.
     if let Some(accepted) = accepted_page_message(id, body) {
         push_event("message", id, accepted);
@@ -7052,7 +7061,8 @@ mod mac {
                 };
                 // ray-surf #529: con el puente apagado la página no mueve la ventana ni nada.
                 // ray-surf #551: y en modo script, lo que no venga firmado.
-                if found.is_some_and(|id| super::drops_page_message(id, &body)) {
+                // Sin fila (la ventana ya se cerró) tampoco se atiende nada.
+                if found.is_none_or(|id| super::drops_page_message(id, &body)) {
                     return;
                 }
                 if body == super::SHIM_DRAG || body == super::SHIM_ZOOM {
@@ -16480,6 +16490,69 @@ window.chrome.webview.postMessageWithAdditionalObjects('\u001fray-drop:'+Math.ro
 #[cfg(test)]
 mod private_bridge_tests {
     use super::*;
+
+    /// Una página hostil que intenta hacerse con la clave o con el `send` privado: corre código
+    /// suyo dentro de las funciones privadas (getters en `Object.prototype`) y mira
+    /// `arguments` y `caller`. Imprime `OK` si no consigue nada y los mensajes son los dos del
+    /// script del programa.
+    const HOSTILE_PAGE: &str = r#"
+const src = require('fs').readFileSync(process.argv[2], 'utf8');
+const sent = [];
+const leaked = [];
+global.window = global;
+global.webkit = { messageHandlers: { ray: { postMessage(s) { sent.push(s); } } } };
+let busy = false;
+function grab(f) {
+  if (busy) return;
+  busy = true;
+  for (let hops = 0; f && hops < 8; hops++) {
+    try { for (const a of f.arguments || []) { leaked.push(a); if (a && a.send) a.send('forged'); } } catch (e) {}
+    // Llamar a lo que se alcance, salvo a la envoltura del script del programa (repetiría
+    // lo que el propio script hace, que no es falsificar).
+    try { if (String(f).indexOf('window.bait') < 0) f('forged'); } catch (e) {}
+    try { f = f.caller; } catch (e) { f = null; }
+  }
+  busy = false;
+}
+Object.defineProperty(Object.prototype, 'then', { configurable: true, get: function g() {
+  try { leaked.push(window.__ray_deliver.arguments[0]); } catch (e) {}
+  try { grab(g.caller); } catch (e) {}
+  return undefined;
+} });
+Object.defineProperty(Object.prototype, 'toJSON', { configurable: true, get: function g() {
+  try { grab(g.caller); } catch (e) {}
+  return undefined;
+} });
+Object.defineProperty(window, 'bait', { get: function g() {
+  try { grab(g.caller); } catch (e) {}
+  return 1;
+} });
+(0, eval)(src);
+window.__ray_deliver('KEY', 1, '{"answer":1}', true);
+delete Object.prototype.then;
+delete Object.prototype.toJSON;
+setTimeout(function () {
+  const forged = sent.filter(function (m) { return m.indexOf('forged') >= 0; });
+  const key = leaked.filter(function (a) { return a === 'KEY' || (a && typeof a === 'object' && a.send); });
+  const want = ['\u0001kKEY\u0001{"a":1}', '\u0001kKEY\u0001\u0001q\u00011\u0001{"q":1}'];
+  if (forged.length === 0 && key.length === 0 && JSON.stringify(sent) === JSON.stringify(want) && window.got === 1) console.log('OK');
+  else console.log('BROKEN', JSON.stringify({ sent: sent, forged: forged.length, key: key.length, got: window.got }));
+}, 20);
+"#;
+
+    /// El script emitido resiste a esa página (con node; sin node en la máquina no se prueba).
+    #[test]
+    fn a_hostile_page_cannot_reach_the_key_or_the_private_send() {
+        let dir = std::env::temp_dir().join(format!("ray_private_bridge_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let script = "var x = window.bait; ray.send({a:1}); ray.request({q:1}).then(function(v){ window.got = v.answer; });";
+        std::fs::write(dir.join("page.js"), HOSTILE_PAGE).unwrap();
+        std::fs::write(dir.join("script.js"), private_script_source("KEY", script)).unwrap();
+        let out = std::process::Command::new("node").arg(dir.join("page.js")).arg(dir.join("script.js")).output();
+        let _ = std::fs::remove_dir_all(&dir);
+        let Ok(out) = out else { return };
+        assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "OK", "{}", String::from_utf8_lossy(&out.stderr));
+    }
 
     /// ray-surf #551: en modo script solo pasa lo que lleva la clave de la ventana.
     #[test]

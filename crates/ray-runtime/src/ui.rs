@@ -701,7 +701,11 @@ fn random_key() -> String {
 ///   cosas son un `TypeError` o `null`;
 /// - `ray` llega al script del programa como variable de la función que lo envuelve, no como
 ///   argumento suyo: los argumentos de una función no estricta se leen desde fuera
-///   (`f.arguments`) en cuanto la página consigue una referencia a ella.
+///   (`f.arguments`) en cuanto la página consigue una referencia a ella;
+/// - a la envoltura del script del programa (no estricta, y que la página alcanza por
+///   `caller` si el script lee algo suyo) la llama un trampolín estricto, no la función de
+///   fuera: así su `caller` es `null` y la página no llega a la función que tiene la clave
+///   escrita en su fuente (`Function.prototype.toString` se la daría).
 /// El script del programa corre dentro de una función propia, no estricta (como un script
 /// cualquiera): nada suyo queda en `window` salvo que él lo ponga.
 fn private_script_source(key: &str, script: &str) -> String {
@@ -713,7 +717,7 @@ o=\"\";for(i=0;i<s.length;i=i+1){{c=s[i];if(c!==\"\\u0000\")o=o+c}}return o}}\
 function e(t){{\"use strict\";return z(typeof t===\"string\"?t:S(t))}}function q(s){{\"use strict\";post(\"\\u0001k\"+K+\"\\u0001\"+s)}}\
 var ray={{send:function(t){{\"use strict\";q(e(t))}},request:function(t){{\"use strict\";n=n+1;var i=n;return new Pr(function(r){{\"use strict\";p[i]=r;q(\"\\u0001q\\u0001\"+i+\"\\u0001\"+e(t))}})}}}};\
 try{{Object.defineProperty(w,\"{hook}\",{{value:function(k,i,v,j){{\"use strict\";if(k!==K)return;var r=p[i];if(r){{delete p[i];r(j?P(v):v)}}}}}})}}catch(x){{}}\
-(function(){{\n{script}\n}})()}})();",
+(function(f){{\"use strict\";f()}})(function(){{\n{script}\n}})}})();",
         hook = PRIVATE_DELIVER,
     )
 }
@@ -2474,6 +2478,13 @@ fn parse_rgb(color: &str) -> Option<(u8, u8, u8)> {
     crate::color::parse(color).filter(|c| c.alpha > 0.0).map(|c| c.rgb8())
 }
 
+/// El color como `#rrggbb`, la forma que leen los shells del teléfono; `""` si no hay color
+/// (no se entiende, o es del todo transparente).
+#[allow(dead_code)] // el fondo de apertura solo viaja así en los shells
+fn opaque_hex(color: &str) -> String {
+    parse_rgb(color).map(|(r, g, b)| format!("#{r:02x}{g:02x}{b:02x}")).unwrap_or_default()
+}
+
 /// ¿Se entiende este color? (`""` no es un color: quien lo acepta lo mira antes.)
 fn valid_color(color: &str) -> bool {
     crate::color::parse(color).is_some()
@@ -3213,7 +3224,7 @@ fn open_registered(id: i64, title: &str, url: &str, opts: &WindowOptions) -> Res
             return Err("ui: this app shell was generated with raylang < 1.27.17 and does not serve ray://app: regenerate it with `ray bundle --ios` / `--android`".to_string());
         }
         // El shell solo lee `#rrggbb`: el color CSS viaja ya convertido.
-        shell::set_open_background(&crate::color::parse(&opts.background).filter(|c| c.alpha > 0.0).map(|c| c.hex()).unwrap_or_default());
+        shell::set_open_background(&opaque_hex(&opts.background));
         shell::open(title, url);
         shell::set_open_background("");
         windows().lock().unwrap().insert(id, WinState { win: Win::Shell, closed: false, intercept_close: false });
@@ -4014,12 +4025,10 @@ fn accent_op(id: i64, arg: &str) -> Result<(), String> {
     // ray-elements #546: cualquier color CSS; al shell le llega ya como `#rrggbb`.
     let hex = match arg {
         "" => String::new(),
-        _ => {
-            let color = crate::color::parse(arg)
-                .ok_or_else(|| format!("ui: unsupported accent color '{arg}' (expected {}, or \"\" for the app's default)", crate::color::ACCEPTED))?;
-            // Del todo transparente = «sin color», como en `parse_rgb`.
-            if color.alpha > 0.0 { color.hex() } else { String::new() }
+        _ if !valid_color(arg) => {
+            return Err(format!("ui: unsupported accent color '{arg}' (expected {}, or \"\" for the app's default)", crate::color::ACCEPTED));
         }
+        _ => opaque_hex(arg),
     };
     let arg = hex.as_str();
     // La ventana `0` solo se perdona donde no hay shell: en el teléfono, sin ventana abierta
@@ -16507,6 +16516,8 @@ function grab(f) {
   busy = true;
   for (let hops = 0; f && hops < 8; hops++) {
     try { for (const a of f.arguments || []) { leaked.push(a); if (a && a.send) a.send('forged'); } } catch (e) {}
+    // La fuente de lo que se alcance: la función de fuera lleva la clave escrita.
+    try { if (Function.prototype.toString.call(f).indexOf('KEY') >= 0) leaked.push('KEY'); } catch (e) {}
     // Llamar a lo que se alcance, salvo a la envoltura del script del programa (repetiría
     // lo que el propio script hace, que no es falsificar).
     try { if (String(f).indexOf('window.bait') < 0) f('forged'); } catch (e) {}

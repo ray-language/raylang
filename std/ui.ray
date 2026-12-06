@@ -1574,8 +1574,10 @@ pub fn set_fullscreen(h: int, on: bool) -> Result<int, string> {
 
 /// Whether an OPEN window is in full screen right now, however it got there: `set_fullscreen`,
 /// the green button or ⌃⌘F on macOS, the window manager's shortcut on Linux. The same change
-/// arrives as a `"fullscreen"` event. On macOS the answer flips when the transition ends, with
-/// the event. On Windows only `set_fullscreen` counts (the system has no full screen of its
+/// arrives as a `"fullscreen"` event. The answer flips WITH the event, not when
+/// `set_fullscreen` returns: on a real window the system makes the change a moment later (on
+/// macOS when the transition ends), so wait for the event before asking; only the headless
+/// backend flips at once. On Windows only `set_fullscreen` counts (the system has no full screen of its
 /// own). `Err` for a closed or unknown window, and for a view.
 pub fn is_fullscreen(h: int) -> Result<bool, string> {
     let r = __ui_window(h, "is_fullscreen", "");

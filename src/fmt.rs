@@ -1847,14 +1847,23 @@ fn fmt_chain_wrapped(cur: &mut Cur, recv: &Expr, links: &[(&str, &[Expr])]) -> S
     // del receptor.
     let mut seen: std::collections::HashMap<&str, usize> = std::collections::HashMap::new();
     let mut node = recv;
+    // Hasta qué línea llega el receptor: la de sus argumentos e índices, y (más abajo) la de
+    // sus campos. `last_line_of` no basta: de una cadena sin argumentos da la línea del inicio.
+    let mut head_end = last_line_of(recv).max(recv.line);
     loop {
         node = match &node.kind {
             ExprKind::Field { object, name } => {
                 *seen.entry(name.as_str()).or_default() += 1;
                 object
             }
-            ExprKind::Call { callee, .. } => callee,
-            ExprKind::Index { array, .. } => array,
+            ExprKind::Call { callee, args } => {
+                head_end = head_end.max(args_end(cur, args, head_end));
+                callee
+            }
+            ExprKind::Index { array, index } => {
+                head_end = head_end.max(cur.end_line(index));
+                array
+            }
             ExprKind::Try(inner) => inner,
             _ => break,
         };
@@ -1863,8 +1872,14 @@ fn fmt_chain_wrapped(cur: &mut Cur, recv: &Expr, links: &[(&str, &[Expr])]) -> S
         }
     }
     let skipped = all_links.len() - links.len(); // el eslabón que se quedó con su módulo
-    for (name, _) in &all_links[..skipped] {
+    for (name, args) in &all_links[..skipped] {
         *seen.entry(*name).or_default() += 1;
+        head_end = head_end.max(args_end(cur, args, head_end));
+    }
+    for (name, count) in &seen {
+        if let Some(positions) = cur.field_pos.get(&(recv.line, recv.col, name.to_string())) {
+            head_end = positions.iter().take(*count).map(|p| p.0).fold(head_end, usize::max);
+        }
     }
     let lines: Vec<Option<usize>> = links
         .iter()
@@ -1876,10 +1891,7 @@ fn fmt_chain_wrapped(cur: &mut Cur, recv: &Expr, links: &[(&str, &[Expr])]) -> S
         })
         .collect();
     // Dónde termina lo ya emitido: ahí está su comentario de fin de línea.
-    let mut end = last_line_of(recv).max(recv.line);
-    for (_, args) in &all_links[..skipped] {
-        end = end.max(args.last().map(last_line_of).unwrap_or(end));
-    }
+    let mut end = head_end;
     // Los comentarios solo se recolocan en una cadena «limpia». No lo es la que lleva una forma
     // de varias líneas (una closure con cuerpo, un bloque) en el receptor o en un argumento: el
     // reparto por eslabones la sangra mal, y un comentario no debe forzarlo. Tampoco la que
@@ -1889,7 +1901,7 @@ fn fmt_chain_wrapped(cur: &mut Cur, recv: &Expr, links: &[(&str, &[Expr])]) -> S
     let multiline = std::iter::once(recv).chain(all_links.iter().flat_map(|(_, args)| args.iter())).any(|a| is_multiline_form(a) && !is_compact_fn(a));
     let inside_arguments = cur.pending_within(0, end)
         || links.iter().zip(&lines).any(|((_, args), l)| match l {
-            Some(l) => cur.pending_within(*l, args.last().map(last_line_of).unwrap_or(*l)),
+            Some(l) => cur.pending_within(*l, args_end(cur, args, *l)),
             None => true,
         });
     // El `)` de una llamada no consta: un comentario en línea propia tras el último argumento
@@ -1908,7 +1920,7 @@ fn fmt_chain_wrapped(cur: &mut Cur, recv: &Expr, links: &[(&str, &[Expr])]) -> S
         // Los comentarios en línea propia de encima del eslabón se quedan encima de él.
         if let Some(l) = lines[k].filter(|_| tidy) {
             s.push_str(&cur.flush_before(l, &pad));
-            end = args.last().map(last_line_of).unwrap_or(l).max(l);
+            end = args_end(cur, args, l);
         }
         s.push_str(&pad);
         s.push('.');
@@ -1924,6 +1936,14 @@ fn fmt_chain_wrapped(cur: &mut Cur, recv: &Expr, links: &[(&str, &[Expr])]) -> S
         s.push(')');
     }
     s
+}
+
+/// La línea en que termina el último argumento de una llamada (`from` si no tiene). Por
+/// `expr_spans`, que para un argumento es fiable (nada de fuera empieza donde él), y no solo por
+/// su hoja derecha: una cadena sin argumentos (`t.trim()` + `.to_upper()` en la línea siguiente)
+/// acaba más abajo de donde empieza.
+fn args_end(cur: &Cur, args: &[Expr], from: usize) -> usize {
+    args.last().map(|a| cur.end_line(a).max(last_line_of(a))).unwrap_or(from).max(from)
 }
 
 /// ¿La expresión produce por sí misma varias líneas (una forma con bloque o una función anónima)?
@@ -3618,6 +3638,18 @@ mod tests {
         let out = fmt(parens);
         assert!(!out.contains("// about y\n        .to_lower()"), "{out}");
         assert!(out.contains("// about y"), "{out}");
+        assert_eq!(fmt(&out), out, "idempotente");
+        // Un comentario encima de un eslabón de una cadena ANIDADA en un argumento, o encima
+        // de un campo del receptor, no es de ningún eslabón de esta cadena.
+        let nested = "fn n(s: string, t: string) -> string {\n    s\n        .replace(\"a\", t.trim()\n            // about upper\n            .to_upper())\n        .to_lower()\n        .trim()\n}\n";
+        let out = fmt(nested);
+        assert!(!out.contains("// about upper\n        .to_lower()"), "{out}");
+        assert!(out.contains("// about upper"), "{out}");
+        assert_eq!(fmt(&out), out, "idempotente");
+        let field = "struct P { a: Q }\nstruct Q { b: string }\n\nfn q(p: P) -> string {\n    p\n        // about a\n        .a\n        .b\n        .trim()\n        .to_upper()\n}\n";
+        let out = fmt(field);
+        assert!(!out.contains("// about a\n        .trim()"), "{out}");
+        assert!(out.contains("// about a"), "{out}");
         assert_eq!(fmt(&out), out, "idempotente");
         let argument = "fn g() -> string {\n    foo(\n        1,  // one\n        2\n    ).to_upper().to_lower()\n}\n\nfn foo(a: int, b: int) -> string { \"x\" }\n";
         let out = fmt(argument);

@@ -24033,3 +24033,27 @@ el comentario en línea propia que va entre el último argumento y el `)` mirand
 sigue, porque el AST no guarda dónde cierra una llamada. Una cadena cuyo receptor va entre
 paréntesis (`(a.b()).c()`) sigue sin recolocar sus comentarios: el parser guarda sus eslabones
 bajo la posición del paréntesis, y es el comportamiento de la 1.27.124.
+
+**Cuarta tanda: la clave, otra vez, por la fuente de la función.** Con las funciones privadas
+ya estrictas quedaba una ruta: la envoltura del script del programa no es estricta, la página
+la alcanza por `caller` si el script lee algo suyo mientras corre su nivel superior, y el
+`caller` de la envoltura era la función de fuera, cuya fuente lleva la clave escrita
+(`Function.prototype.toString`). Ahora a la envoltura la llama un trampolín estricto y su
+`caller` es `null`. La prueba con node mira también la fuente de todo lo que alcanza, y falla
+sin el trampolín. En la práctica la ruta pedía código de la página corriendo durante el nivel
+superior del script, que se inyecta antes que cualquier script de la página; se cierra igual
+porque la garantía no debe depender de eso.
+
+El formateador volvió a fallar en el mismo sitio: saber hasta dónde llegan los argumentos de
+una llamada. `last_line_of` da la línea de la hoja derecha, y de una cadena sin argumentos
+anidada en un argumento da la del inicio; un comentario encima de un eslabón de esa cadena
+anidada, o encima de un campo del receptor, se tomaba por uno de la cadena de fuera. Ahora el
+fin de un argumento sale de `expr_spans` (fiable para un argumento: nada de fuera empieza donde
+él) y el del receptor cuenta sus campos, sus índices y sus argumentos.
+
+`is_fullscreen` cambia con el evento, no al volver `set_fullscreen`: en Windows y GTK el
+cambio lo hace el sistema un momento después, como en macOS. La doc lo decía solo de macOS.
+
+Lo que sigue sin cambiarse: los manejadores nativos siguen preguntando dos veces por cada
+mensaje de página (`drops_page_message` y luego `push_page_message`); unificarlo toca los tres
+backends por una ganancia que nadie ha medido.

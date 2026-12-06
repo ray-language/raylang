@@ -5077,7 +5077,7 @@ que ese script hable con el programa sin que la página pueda hacerse pasar por 
 versión (DESIGN §515) firmaba los mensajes del script con una clave guardada en una función,
 dentro del mundo JavaScript de la página. La revisión previa a la 1.27.125 le encontró una
 fuga distinta en seis tandas seguidas (DESIGN §517) y se retiró: la opción es `Err`. El código
-sigue detrás de `RAY_UI_EXPERIMENTAL_SCRIPT_BRIDGE=1`.
+sigue en el árbol con sus pruebas unitarias; nada lo enciende fuera de ellas.
 
 **Impacto: aditivo.** Hoy `bridge = "script"` es un `Err`; hacerlo funcionar no rompe nada.
 

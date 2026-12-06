@@ -677,10 +677,11 @@ fn transparent_ids() -> &'static Mutex<std::collections::HashSet<i64>> {
 /// la página, y la revisión previa a la 1.27.125 encontró una forma nueva de sacarle la clave
 /// en seis tandas seguidas; la última, reproducida en un WKWebView real (WebKit reinyecta el
 /// user script en el mismo global tras `document.open()`, con los built-ins ya sustituidos por
-/// la página). Volverá sobre mundos aislados. El código se queda, detrás de esta variable de
-/// entorno, para sus pruebas y para quien quiera experimentar sabiendo lo que hay.
+/// la página). Volverá sobre mundos aislados. El código se queda, con sus pruebas unitarias,
+/// pero nada lo enciende fuera de ellas: ni una opción ni el entorno (una variable lo
+/// reactivaría también en el binario de una app, en la máquina de su usuario).
 fn script_bridge_enabled() -> bool {
-    std::env::var("RAY_UI_EXPERIMENTAL_SCRIPT_BRIDGE").is_ok_and(|v| v == "1")
+    cfg!(test)
 }
 
 const SCRIPT_BRIDGE_WITHDRAWN: &str = "ui: bridge = \"script\" is not available yet (use \"off\" for a window with foreign web)";

@@ -2794,71 +2794,32 @@ fn main() {
     }
 }
 
-/// El modo script está retirado (DESIGN §517) y solo se abre con la variable experimental.
-/// ray-surf #551: `bridge = "script"` — lo que llega por el canal nativo sin la firma del user
-/// script se descarta (headless inyecta un mensaje sin firmar con RAY_UI_MSG, uno por ventana;
-/// y uno del user script, firmado, con RAY_UI_SCRIPT_MSG); `reply` solo contesta lo pendiente;
-/// vale para ventanas y para vistas; con `RAY_UI_BACKEND=http` es `Err`. En VM e intérprete.
+/// ray-surf #551: `bridge = "script"` está retirado (DESIGN §517): abrir una ventana o crear
+/// una vista con él es `Err`, y ninguna variable de entorno lo enciende. En VM e intérprete.
 #[test]
-fn a_window_in_script_mode_drops_what_its_page_sends_unsigned() {
+fn the_script_bridge_is_not_available() {
     let base = tmp("bridge_script");
     std::fs::write(
         base.join("prog.ray"),
         r##"import std/ui;
+fn show(r: Result<int, string>) { match (r) { Result.Ok(_) => print("opened"), Result.Err(e) => print(e) } }
 fn main() {
     var o = ui.options(300, 200);
     o.bridge = "script";
     o.user_script = "ray.send('hello')";
-    let guarded = ui.open_with("foreign", "about:blank", o).unwrap();
+    show(ui.open_with("foreign", "about:blank", o));
     let own = ui.open("own", "about:blank", 300, 200).unwrap();
     var v = ui.view_options(0, 0, 10, 10);
     v.url = "about:blank";
     v.bridge = "script";
-    v.transparent = true;
-    print(ui.add_view(own, v).is_ok());
-    var go = true;
-    while (go) {
-        match (ui.next_event_timeout(200)) {
-            Result.Ok(Option.Some(e)) => print("${e.kind} ${e.window == own} ${e.window == guarded} ${e.tag}"),
-            _ => { go = false; }
-        }
-    }
-    print(ui.reply(guarded, 1, "answer"));
-    print(ui.reply(guarded, 1, "again"));
-    print(ui.reply(guarded, 2, "never asked"));
+    show(ui.add_view(own, v));
 }
 "##,
     )
     .unwrap();
+    let gone = "ui: bridge = \"script\" is not available yet (use \"off\" for a window with foreign web)\n";
     for engine in [&["run", "prog.ray"][..], &["run", "--interp", "prog.ray"][..]] {
-        let out = Command::new(env!("CARGO_BIN_EXE_ray")).args(engine).current_dir(&base).env("RAY_UI_BACKEND", "headless").env("RAY_UI_TRACE", "1").env("RAY_UI_MSG", "hello").env("RAY_UI_SCRIPT_MSG", "\u{1}q\u{1}1\u{1}ping").env("RAY_UI_EXPERIMENTAL_SCRIPT_BRIDGE", "1").output().unwrap();
-        let err = String::from_utf8_lossy(&out.stderr);
-        // `RAY_UI_MSG` es de la página (sin firma: la ventana en modo script lo descarta);
-        // `RAY_UI_SCRIPT_MSG` es de su user script, y aquí una petición: se contesta una vez.
-        assert_eq!(
-            String::from_utf8_lossy(&out.stdout),
-            "true\nmessage false true \u{1}q\u{1}1\u{1}ping\nmessage true false hello\nResult.Ok(0)\nResult.Err(ui: no pending request 1 from the script of this window)\nResult.Err(ui: no pending request 2 from the script of this window)\n",
-            "{engine:?}\n{err}"
-        );
-        assert!(err.contains("[ui] bridge ") && err.contains(" script"), "{engine:?}\n{err}");
-        // La respuesta va por la función privada, con la clave: nunca por `window.ray`.
-        // La traza lleva `<key>` en su lugar: la clave cambia en cada ejecución.
-        assert!(err.contains("window.__ray_deliver(\"<key>\",1,\"answer\",false)") && !err.contains("window.ray._deliver(1"), "{engine:?}\n{err}");
+        let out = Command::new(env!("CARGO_BIN_EXE_ray")).args(engine).current_dir(&base).env("RAY_UI_BACKEND", "headless").env("RAY_UI_EXPERIMENTAL_SCRIPT_BRIDGE", "1").output().unwrap();
+        assert_eq!(String::from_utf8_lossy(&out.stdout), format!("{gone}{gone}"), "{engine:?}\n{}", String::from_utf8_lossy(&out.stderr));
     }
-    std::fs::write(
-        base.join("http.ray"),
-        r##"import std/ui;
-fn main() {
-    var o = ui.options(300, 200);
-    o.bridge = "script";
-    match (ui.open_with("foreign", "ray://app/index.html", o)) { Result.Ok(_) => print("opened"), Result.Err(e) => print(e) }
-}
-"##,
-    )
-    .unwrap();
-    let out = Command::new(env!("CARGO_BIN_EXE_ray")).args(["run", "http.ray"]).current_dir(&base).env("RAY_UI_BACKEND", "http").env("RAY_UI_HTTP_PORT", "0").env("RAY_UI_EXPERIMENTAL_SCRIPT_BRIDGE", "1").output().unwrap();
-    assert_eq!(String::from_utf8_lossy(&out.stdout), "ui: RAY_UI_BACKEND=http has no bridge = \"script\" (its pages talk over HTTP)\n", "{}", String::from_utf8_lossy(&out.stderr));
-    // Sin la variable experimental el modo script no está: abrir con él es `Err`.
-    let out = Command::new(env!("CARGO_BIN_EXE_ray")).args(["run", "http.ray"]).current_dir(&base).env("RAY_UI_BACKEND", "headless").output().unwrap();
-    assert_eq!(String::from_utf8_lossy(&out.stdout), "ui: bridge = \"script\" is not available yet (use \"off\" for a window with foreign web)\n", "{}", String::from_utf8_lossy(&out.stderr));
 }

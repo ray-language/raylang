@@ -53,7 +53,7 @@ from std/json import Json;
 /// transition ends; there the traffic lights are gone while in full screen, so a page that
 /// reserves room for them can take it back.
 /// In headless mode opening a window produces no event; `focus(h)` emits "focused", the
-/// env var RAY_UI_MSG injects one "message" per opened window , and RAY_UI_OPEN (paths
+/// env var RAY_UI_MSG injects one "message" per opened window, and RAY_UI_OPEN (paths
 /// separated by `:`) injects the "open" events once per process (tests).
 pub struct UiEvent {
     kind: string,
@@ -329,7 +329,7 @@ fn escape_option(s: string) -> string {
 /// stretches (`"left,top,right,bottom"` fills the window minus its margins), with one it keeps
 /// its distance to that edge, and with none on an axis (`""` = no edge at all) it keeps its
 /// proportion between the two margins (a centred view stays centred); the default is
-/// `"left,top"`. `background` is `"#rrggbb"`, or `""`
+/// `"left,top"`. `background` is `"#rrggbb"` or another CSS color (see COLORS in `WindowOptions`), or `""`
 /// for the theme's default background (it follows light and dark mode on macOS and Linux; on
 /// Windows it is the system's window color, which does not change with dark mode). `transparent = true`
 /// (macOS only for now; ignored elsewhere) makes the view paint no background: wherever its
@@ -467,7 +467,7 @@ pub fn lower_view(view: int) -> Result<int, string> {
 
 /// Like `open`, with `WindowOptions`: `ui.open_with("App", url, ui.options(1024, 720))` after
 /// setting e.g. `o.min_width = 640; o.autosave = "main"; o.titlebar_color = "#1f2430";`. Errors
-/// on an invalid size, a minimum larger than the window or a color that is not `#rrggbb`.
+/// on an invalid size, a minimum larger than the window or a color it cannot read (see COLORS in `WindowOptions`).
 pub fn open_with(title: string, url: string, o: WindowOptions) -> Result<int, string> {
     mount_web_packages();
     let r = __ui_open_with(

@@ -1904,6 +1904,25 @@ fn fmt_chain_wrapped(cur: &mut Cur, recv: &Expr, links: &[(&str, &[Expr])]) -> S
     // argumento, y volcarlo encima del eslabón siguiente lo cambiaría de dueño. Sin recolocar,
     // el reparto no consume los comentarios y la sentencia se queda en su forma plana.
     let multiline = std::iter::once(recv).chain(all_links.iter().flat_map(|(_, args)| args.iter())).any(|a| is_multiline_form(a) && !is_compact_fn(a));
+    // Tampoco la que no va a salir a un eslabón por línea: si el receptor ocupa varias, o si
+    // algún eslabón no cabe y sus argumentos se van a repartir, la lista repartida se queda
+    // con el comentario de fin de línea del eslabón, y la segunda pasada (que ya lo ve dentro
+    // de los argumentos) colocaría el resto de otra manera. Se mide como en el reparto por
+    // ancho: plano, y devolviendo el cursor de comentarios.
+    let one_line_each = !s.contains('\n') && {
+        let (save, wrap, force) = (cur.i, cur.wrap, cur.force);
+        cur.wrap = false;
+        cur.force = false;
+        let fits = links.iter().all(|(name, args)| {
+            let rendered: Vec<String> = args.iter().map(|a| fmt_expr(cur, a, 0)).collect();
+            let line = format!("{pad}.{name}({})", rendered.join(", "));
+            !line.contains('\n') && line.chars().count() <= MAX_WIDTH
+        });
+        cur.i = save;
+        cur.wrap = wrap;
+        cur.force = force;
+        fits
+    };
     let inside_arguments = cur.pending_within(0, end)
         || links.iter().zip(&lines).any(|((_, args), l)| match l {
             Some(l) => cur.pending_within(*l, args_end(cur, args, *l)),
@@ -1922,7 +1941,7 @@ fn fmt_chain_wrapped(cur: &mut Cur, recv: &Expr, links: &[(&str, &[Expr])]) -> S
             from = args_end(cur, args, *l);
         }
     }
-    let tidy = !multiline && !inside_arguments && !inside_parens && !crowded;
+    let tidy = !multiline && one_line_each && !inside_arguments && !inside_parens && !crowded;
     for (k, (name, args)) in links.iter().enumerate() {
         // El comentario de fin de línea de lo anterior vuelve con ello, salvo que este eslabón
         // esté en esa misma línea (entonces es del último que haya en ella).
@@ -3680,6 +3699,14 @@ mod tests {
         let out = fmt(blank);
         assert!(out.contains("        // spaced\n        .to_upper()"), "{out}");
         assert_eq!(fmt(&out), out, "idempotente");
+        // Un eslabón que no cabe en su línea reparte sus argumentos, y esa lista se queda con
+        // el comentario de fin de línea: la cadena no recoloca nada, y formatear es punto fijo.
+        let wide = "fn w(s: string) -> string {\n    s\n        .trim()  // t1\n        // o1\n        .replace(\"a\", foo(1111111111111111, 2222222222222222, 3333333333333333, 4444444444444444, 5555555555555555, 6666666666666666))  // t2\n        // o2\n        .to_upper()\n}\n\nfn foo(a: int, b: int, c: int, d: int, e: int, f: int) -> string { \"x\" }\n";
+        let once = fmt(wide);
+        for c in ["// t1", "// o1", "// t2", "// o2"] {
+            assert!(once.contains(c), "{once}");
+        }
+        assert_eq!(fmt(&once), once, "idempotente");
         let argument = "fn g() -> string {\n    foo(\n        1,  // one\n        2\n    ).to_upper().to_lower()\n}\n\nfn foo(a: int, b: int) -> string { \"x\" }\n";
         let out = fmt(argument);
         assert!(!out.contains("// one\n        .to_upper()"), "{out}");

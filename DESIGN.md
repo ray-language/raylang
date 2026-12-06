@@ -24144,3 +24144,22 @@ poder revertirlo si se decide lo contrario.
 Lo demás de la tanda: «sin color» en una ventana transparente SIN página limpia también el
 fondo de la ventana (macOS), y el tope de peticiones pendientes purga la ventana que más
 tiene, no la que pide.
+
+**Novena tanda.** Cuatro cosas, ninguna en el modo script salvo cómo se había retirado:
+
+- La variable `RAY_UI_EXPERIMENTAL_SCRIPT_BRIDGE` reactivaba el modo retirado también en el
+  binario de una app, en la máquina de su usuario: el entorno no decide algo de seguridad (el
+  mismo criterio que devtools, M231). Se quitó; el código solo lo ejercitan sus pruebas
+  unitarias (`cfg!(test)`).
+- `ray fmt` no era idempotente con una cadena con comentarios cuyo eslabón no cabe en su
+  línea: los argumentos se repartían, la lista repartida se quedaba con el comentario de fin
+  de línea del eslabón, y la segunda pasada colocaba el resto de otra manera. La cadena solo
+  recoloca comentarios si va a salir a un eslabón por línea; se mide antes, como en el reparto
+  por ancho. Es la quinta condición de «cadena limpia», y todas existen porque el parser no
+  guarda dónde cierra una llamada: guardarlo junto a `field_name_pos` las quitaría. Queda
+  anotado; no se hace en una release de correcciones.
+- `color.rs` aceptaba listas de componentes mal escritas: un cuarto componente suelto era alfa
+  en cualquier función (`lab(50 10 10 0)` = «sin color»), y `rgb(1,,2,,3)` valía. Cada forma
+  lleva ahora exactamente lo suyo.
+- Las pruebas de `ray-runtime` no corrían en CI (`cargo test` sin `-p`): ni las de `color.rs`
+  ni la de la página hostil. Hay un paso para ellas.

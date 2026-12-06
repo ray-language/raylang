@@ -212,9 +212,9 @@ user script en el MISMO global tras `document.open()` + `document.write()`, cuan
 ha sustituido `Function.prototype.bind`, y el script le entrega lo que firma. Cada una se
 cerró, pero un mecanismo que protege un secreto dentro del mundo de la página no converge. La
 pieza volverá sobre mundos aislados (`WKContentWorld`, los mundos de script de WebKitGTK), con
-la clave solo para WebView2; ver IDEAS. El código sigue en el árbol detrás de
-`RAY_UI_EXPERIMENTAL_SCRIPT_BRIDGE=1`, sin garantía: lo que sigue describe ese código, no una
-promesa del producto.
+la clave solo para WebView2; ver IDEAS. El código sigue en el árbol con sus pruebas unitarias,
+pero nada lo enciende fuera de ellas (ni una opción ni una variable de entorno): lo que sigue
+describe ese código, no una promesa del producto.
 
 Para una ventana con web ajena en la que un `user_script` del programa tiene que hablar con él.
 El script corre en el mismo mundo JavaScript que la página (WebView2 no tiene mundos aislados, y

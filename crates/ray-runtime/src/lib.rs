@@ -23,6 +23,8 @@ pub mod media;
 #[cfg(all(feature = "ui", any(unix, windows)))]
 pub mod notify;
 #[cfg(all(feature = "ui", any(unix, windows)))]
+pub mod owner_auth;
+#[cfg(all(feature = "ui", any(unix, windows)))]
 pub mod alarm;
 pub mod deflate;
 pub mod qr;

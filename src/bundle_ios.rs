@@ -109,6 +109,7 @@ const SCENE_DELEGATE_H: &str = r#"#import <UIKit/UIKit.h>
 const SCENE_DELEGATE_M: &str = r#"#import "SceneDelegate.h"
 #import <WebKit/WebKit.h>
 #import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
+#import <LocalAuthentication/LocalAuthentication.h>
 
 extern void ray_ui_set_handlers(void (*open)(const char *, const char *),
                                 void (*eval)(const char *));
@@ -120,7 +121,7 @@ extern int ray_ui_scheme_status(long long h);
 extern const char *ray_ui_scheme_headers(long long h);
 extern long long ray_ui_scheme_read(long long h, unsigned char *buf, long long cap);
 extern void ray_ui_scheme_close(long long h);
-extern void ray_ui_shell_capabilities(int caps); // 1 = este shell sirve ray://app · 2 = barra de pestañas nativa · 4 = menú contextual nativo · 8 = diálogos de mensaje · 16 = compartir · 32 = barra de navegación · 64 = apariencia · 128 = color de acento · 256 = portapapeles
+extern void ray_ui_shell_capabilities(int caps); // 1 = este shell sirve ray://app · 2 = barra de pestañas nativa · 4 = menú contextual nativo · 8 = diálogos de mensaje · 16 = compartir · 32 = barra de navegación · 64 = apariencia · 128 = color de acento · 256 = portapapeles · 512 = autenticar al dueño
 // Peticiones del runtime con respuesta (`ui.tab_bar`; con std/alarm, también las `alarm_*`).
 extern void ray_ui_set_request_handler(void (*handler)(long long, const char *, const char *));
 extern void ray_ui_request_result(long long id, const char *value, const char *err);
@@ -999,6 +1000,59 @@ static NSString *rayShare(NSString *spec) {
     return nil;
 }
 
+// ray-giftcard #566: ui.authentication_kind — con qué se autenticaría el dueño ahora.
+static NSString *rayAuthenticationKind(void) {
+    LAContext *ctx = [LAContext new];
+    if ([ctx canEvaluatePolicy:LAPolicyDeviceOwnerAuthenticationWithBiometrics error:nil]) {
+        return ctx.biometryType == LABiometryTypeTouchID ? @"touch" : @"face";
+    }
+    return [ctx canEvaluatePolicy:LAPolicyDeviceOwnerAuthentication error:nil] ? @"passcode" : @"none";
+}
+
+// ray-giftcard #566: ui.authenticate — el dueño del teléfono, con Face ID o Touch ID y, si
+// fallan o no hay, el código. Contesta "1" (se autenticó), "0" (canceló o falló) o un error
+// (no se pudo preguntar). El sistema pone su propio diálogo: no hace falta ventana.
+static void rayAuthenticate(long long id, NSString *reason) {
+    LAContext *ctx = [LAContext new];
+    NSError *why = nil;
+    if (![ctx canEvaluatePolicy:LAPolicyDeviceOwnerAuthentication error:&why]) {
+        // Sin código o sin biometría es «no hay con qué»; lo demás (una restricción de la
+        // organización) se dice tal cual, para no mandar a nadie a poner un código que ya tiene.
+        if (why == nil || why.code == LAErrorPasscodeNotSet || why.code == LAErrorBiometryNotAvailable || why.code == LAErrorBiometryNotEnrolled) {
+            ray_ui_request_result(id, NULL, "ui: this device has no way to authenticate its owner (no passcode, password or biometrics set up)");
+        } else {
+            NSString *text = [NSString stringWithFormat:@"ui: the system could not authenticate the owner: %@ (LAError %ld)", why.localizedDescription, (long)why.code];
+            ray_ui_request_result(id, NULL, text.UTF8String);
+        }
+        return;
+    }
+    [ctx evaluatePolicy:LAPolicyDeviceOwnerAuthentication localizedReason:reason reply:^(BOOL ok, NSError *error) {
+      // El bloque retiene el contexto hasta que el sistema contesta: soltarlo antes lo
+      // invalida y la evaluación acabaría sola, como cancelada.
+      (void)ctx;
+      if (ok) {
+          ray_ui_request_result(id, "1", NULL);
+          return;
+      }
+      switch (error.code) {
+          case LAErrorAuthenticationFailed:
+          case LAErrorUserCancel:
+          case LAErrorUserFallback:
+          case LAErrorSystemCancel:
+          case LAErrorAppCancel:
+              ray_ui_request_result(id, "0", NULL);
+              return;
+          case LAErrorPasscodeNotSet:
+              ray_ui_request_result(id, NULL, "ui: this device has no way to authenticate its owner (no passcode, password or biometrics set up)");
+              return;
+          default: {
+              NSString *text = [NSString stringWithFormat:@"ui: the system could not authenticate the owner: %@ (LAError %ld)", error.localizedDescription, (long)error.code];
+              ray_ui_request_result(id, NULL, text.UTF8String);
+          }
+      }
+    }];
+}
+
 // Las peticiones del runtime con respuesta (`ray_ui_set_request_handler`): llegan desde el hilo
 // del programa, con strings válidos solo durante la llamada.
 static void ray_request(long long id, const char *op, const char *arg) {
@@ -1010,6 +1064,14 @@ static void ray_request(long long id, const char *op, const char *arg) {
           if ([o isEqualToString:@"tab_bar"]) { rayApplyTabBar(a); } else { raySetTabBarHidden([a isEqualToString:@"1"]); }
           ray_ui_request_result(id, "", NULL);
         });
+        return;
+    }
+    if ([o isEqualToString:@"authenticate"]) { // contesta cuando el usuario termina
+        dispatch_async(dispatch_get_main_queue(), ^{ rayAuthenticate(id, a); });
+        return;
+    }
+    if ([o isEqualToString:@"authentication_kind"]) {
+        ray_ui_request_result(id, rayAuthenticationKind().UTF8String, NULL);
         return;
     }
     if ([o isEqualToString:@"message"]) { // contesta cuando el usuario pulsa un botón
@@ -1168,7 +1230,7 @@ static void ray_request(long long id, const char *op, const char *arg) {
       ray_ui_set_handlers(ray_open, ray_eval);
       ray_ui_set_pick_handler(ray_pick); // M382
       ray_ui_set_request_handler(ray_request);
-      ray_ui_shell_capabilities(511);
+      ray_ui_shell_capabilities(1023);
       ray_start(); /*RAY_ALARM_STARTED*/
     });
     /*RAY_DEV_LINK_CONNECT*/
@@ -1898,7 +1960,7 @@ fn xcconfig(name: &str, bundle_id: &str, version: &str, signing: &Signing, opts:
          // (dispositivo y simulador son ambos arm64 — jamás un lipo).\n\
          LIBRARY_SEARCH_PATHS[sdk=iphoneos*] = $(PROJECT_DIR)/libs\n\
          LIBRARY_SEARCH_PATHS[sdk=iphonesimulator*] = $(PROJECT_DIR)/libs-sim\n\
-         OTHER_LDFLAGS = -lray_app -framework WebKit -framework AudioToolbox -framework CoreMIDI -framework MediaPlayer -framework UserNotifications -framework Security{avf} -lobjc\n\
+         OTHER_LDFLAGS = -lray_app -framework WebKit -framework AudioToolbox -framework CoreMIDI -framework MediaPlayer -framework UserNotifications -framework Security -framework LocalAuthentication{avf} -lobjc\n\
          {sign}"
     )
 }
@@ -2273,11 +2335,11 @@ mod tests {
         assert!(SCENE_DELEGATE_M.contains("stopURLSchemeTask:"));
         // pepa #328: el viewport mide la pantalla entera; las zonas seguras son de la página.
         assert!(SCENE_DELEGATE_M.contains("rayWebView.scrollView.contentInsetAdjustmentBehavior = UIScrollViewContentInsetAdjustmentNever;"));
-        assert!(SCENE_DELEGATE_M.contains("ray_ui_shell_capabilities(511);\n      ray_start();"), "capabilities before ray_start");
+        assert!(SCENE_DELEGATE_M.contains("ray_ui_shell_capabilities(1023);\n      ray_start();"), "capabilities before ray_start");
         // ray-elements #519: la barra de pestañas del sistema — el atendedor se registra antes de
         // arrancar, el webview vive en su pantalla hija y la barra renace con la escena.
         for needle in [
-            "ray_ui_set_request_handler(ray_request);\n      ray_ui_shell_capabilities(511);",
+            "ray_ui_set_request_handler(ray_request);\n      ray_ui_shell_capabilities(1023);",
             "rayWebView.window.overrideUserInterfaceStyle = rayAppearance;",
             "rayWebView.window.tintColor = rayAccent;",
             "self.window.tintColor = rayAccent;",
@@ -2437,7 +2499,7 @@ mod tests {
         write_project(&base, "App", "org.example.app", "1.0.0", &Signing::default(), ShellOptions::default(), &[]).unwrap();
         assert!(!base.join("Shell/RayAlarm.swift").exists());
         let scene = std::fs::read_to_string(base.join("Shell/SceneDelegate.m")).unwrap();
-        assert!(!scene.contains("RayAlarm") && !scene.contains("/*RAY_ALARM") && scene.contains("ray_ui_shell_capabilities(511);\n      ray_start();\n"), "{scene}");
+        assert!(!scene.contains("RayAlarm") && !scene.contains("/*RAY_ALARM") && scene.contains("ray_ui_shell_capabilities(1023);\n      ray_start();\n"), "{scene}");
         assert!(!std::fs::read_to_string(base.join("App.xcodeproj/project.pbxproj")).unwrap().contains("swift"));
         assert!(!std::fs::read_to_string(base.join("App.xcconfig")).unwrap().contains("SWIFT_"));
         let _ = std::fs::remove_dir_all(&base);
@@ -2478,6 +2540,8 @@ mod tests {
         assert!(cfg.contains("-framework UserNotifications"), "{cfg}");
         // ray-remote #504: std/keychain usa Keychain Services también en iOS.
         assert!(cfg.contains("-framework Security"), "{cfg}");
+        // ray-giftcard #566: ui.authenticate.
+        assert!(cfg.contains("-framework LocalAuthentication"), "{cfg}");
     }
 
     #[test]

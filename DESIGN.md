@@ -24182,3 +24182,122 @@ tiene, no la que pide.
 Sin cambiar, a sabiendas: el código del modo script sigue compilado aunque nada lo alcance
 (quitarlo o esconderlo tras `cfg(test)` es tocar los tres backends en vísperas de una release;
 se hará con el rediseño), y las limpiezas de AppKit y del parseo de color.
+
+## 518. Autenticar al dueño del dispositivo: `ui.authenticate` (ray-giftcard #566, dic 2026)
+
+ray-giftcard quiere proteger sus Ajustes (datos del negocio, respaldo, estadísticas) porque el
+teléfono lo usa también quien atiende. No había nada: lo más cercano, `std/keychain`, guarda
+secretos pero no pide biometría, y lo único posible era un PIN propio de la app.
+
+**La superficie.** `ui.authenticate(reason) -> Result<bool, string>` y
+`ui.authentication_kind() -> string`. Tres resultados y no dos, porque son tres cosas que la app
+trata distinto: se autenticó (`Ok(true)`), el usuario no quiso o no pudo (`Ok(false)`: se queda
+fuera, sin mensaje de error), y no hay con qué preguntar (`Err`: la app ofrece su otra entrada).
+`authentication_kind` existe para rotular el botón («Desbloquear con Face ID»), no para decidir:
+`authenticate` usa lo que haya.
+
+**La política: biometría con el código como alternativa**, en los tres sistemas
+(`LAPolicyDeviceOwnerAuthentication`; `BIOMETRIC_WEAK | DEVICE_CREDENTIAL`). Solo biometría
+dejaría fuera al dueño con el dedo mojado o la cara tapada, y la app tendría que inventar su
+propia alternativa, que es justo lo que el hallazgo quería evitar. El coste es conocido y está
+en SECURITY.md: quien sepa el código pasa.
+
+**Por dónde viaja.** Sin builtin nuevo: es modal como un diálogo de archivo y va por
+`__ui_dialog("authenticate", reason)` (una «ruta» = se autenticó, ninguna = canceló), igual que
+`launch_paths` ya usa ese canal; `authentication_kind` es una acción más de `__ui_desktop`. Así
+la VM, el intérprete y el nativo lo tienen sin tocar ninguno de los tres.
+
+**Dónde se implementa.** macOS en el runtime (`owner_auth.rs`: `LAContext` por mensajes objc,
+el framework cargado con `dlopen` al primer uso para no enlazarlo en todo programa). iOS y
+Android en su shell, que es quien tiene el view controller o la Activity, por el mecanismo de
+peticiones con respuesta que ya usan los diálogos (capacidad 512). En Android la Activity del
+shell es una `Activity` a secas, así que no vale el `BiometricPrompt` de androidx (pide
+`FragmentActivity` y una dependencia): se usa el del framework, que existe desde Android 9 pero
+solo admite la credencial del dispositivo desde la 10; en 7 a 9 se abre la pantalla del código
+del sistema (`createConfirmDeviceCredentialIntent`).
+
+**`NSFaceIDUsageDescription`.** Sin esa clave iOS mata la app la primera vez que intenta Face
+ID. El hallazgo proponía ponerla «cuando el programa use la función»; se pone siempre, con un
+texto por defecto que `[app.plist]` sustituye. Detectar el uso desde el empaquetador falla en
+el caso que más duele (la llamada está en un paquete, o detrás de una función), y el fallo es
+una app que muere en la mano del usuario; una frase de más en el Info.plist no cuesta nada.
+
+**Headless.** Sin pantalla no hay a quién preguntar, y esto es una puerta: `authenticate` es
+`Err` (y el tipo `"none"`) salvo que `RAY_UI_AUTH` diga `ok` o `cancel`; entonces
+`RAY_UI_AUTH_KIND` da el tipo. No sigue el patrón de `RAY_UI_ANSWER` («sin variable, el primer
+botón»): la primera versión contestaba `Ok(true)` por defecto, y con `RAY_UI_BACKEND=http`, que
+es un backend real que sirve la app en un navegador, abría la sección protegida sin preguntar
+a nadie. Lo encontró la revisión previa a la release.
+
+**Lo que queda fuera (IDEAS).** Windows Hello (`UserConsentVerifier`, WinRT) y un secreto del
+llavero que exija la biometría al leerse (`keychain.set_protected`), que es la protección de
+datos de verdad. Linux no tiene un equivalente de escritorio que valga para una app sin
+privilegios.
+
+**Verificación.** macOS: `authentication_kind` contra el sistema real. iOS, en el simulador
+(iPhone 17 Pro, iOS 26.5): sin biometría sale la pantalla del código con el motivo; con Face ID
+dado de alta, la hoja de Face ID, y al reconocer la cara `Ok(true)`. Android, en el emulador
+(Android 15, API 35): sin bloqueo `"none"` y `Err`; con PIN, `"passcode"`, el `BiometricPrompt`
+del sistema, `Ok(true)` al escribirlo y `Ok(false)` al volver atrás. Sin probar: el diálogo de
+macOS (pide el dedo de alguien), un cancelar en iOS, una biometría dada de alta en Android, y
+el camino de Android 7 a 9.
+
+**Revisión previa a la 1.27.126, primera tanda.** Además del fallo abierto en headless (arriba):
+
+- Android: la pantalla del código pausa la Activity y el programa veía `lifecycle background`
+  y `foreground` alrededor de cada autenticación; una app que vuelve a cerrar su sección al
+  pasar a segundo plano se quedaba en bucle. Se suprime como ya hace el diálogo de permisos de
+  `std/notify`. Como el `BiometricPrompt` no siempre pausa la Activity, quien sube la marca la
+  baja si no hubo pausa (`rayPaused`).
+- Android: si la Activity se recrea con la pantalla del código abierta (un cambio de
+  configuración), la petición sigue pendiente y el resultado le llega a la nueva; solo se da por
+  perdida si la Activity se acaba de verdad.
+- `owner_auth` solo se compila con la feature `ui`: sin ella enlazaba Objective-C y Foundation
+  en todo binario nativo de macOS, también en uno que solo imprime.
+- El motivo se limpia de NUL antes de mirar si está vacío (un motivo vacío hace que iOS lance
+  una excepción).
+- El formateador: el eslabón `else if let` de una cadena que se expande entera se expande
+  también (quedaba medio `if` repartido y el resto en una línea que no cabe).
+
+Sin cambiar: el reparto de códigos de error y el texto de «no hay con qué» están escritos en
+Rust, Objective-C y Java (cada shell contesta en su idioma; unificarlo es hacer que los shells
+devuelvan códigos crudos, y es un cambio de protocolo), y las piezas de bloques de Objective-C
+copiadas en tres módulos del runtime.
+
+**Segunda tanda.** Sin graves; cuatro fallos reales:
+
+- Android: la supresión del ciclo de vida de la tanda anterior se comía también una ida de
+  verdad con el diálogo abierto, y podía dejar la marca puesta (si `authenticate` lanzaba, o si
+  se llamaba con la Activity ya pausada). Desde Android 11 el diálogo lo pinta el sistema por
+  encima y la Activity no se pausa: ahí ya no se calla nada. En 7 a 10, donde la pantalla del
+  código es otra Activity, se calla un par pausa/vuelta, solo si la Activity no estaba ya
+  pausada; queda como límite que irse de la app con esa pantalla abierta no se cuenta.
+- El formateador: la cadena que EMPIEZA por `if let` no se expandía (la marca de «cadena en
+  expansión» solo la ponía un `if` anterior), y esa marca se colaba en un `if let` anidado
+  dentro de la rama de un eslabón `else if` normal. Ahora el `if let` decide como el `if`: en
+  la pasada de envuelto se expande, salvo el de valor simple y suelto, que se queda en su línea
+  como siempre; la marca solo viaja a un eslabón que es otro `if let`, que la consume al entrar.
+- macOS: cualquier «no se puede evaluar» salía como «no hay código ni biometría». Se lee el
+  `NSError`: sin sesión gráfica o con una política de la organización, el error lo dice.
+- `RAY_UI_AUTH_KIND` y `RAY_UI_AUTH` en el REFERENCE, la doc de `std/ui` y el párrafo de
+  pruebas sin pantalla del handbook.
+
+**Tercera tanda.** Sin bloqueantes. Lo que se tocó:
+
+- `RAY_UI_AUTH` solo se atiende en headless. Con el backend http la app se usa de verdad desde
+  un navegador, y una variable de entorno le habría abierto la puerta a quien lanzara el
+  binario: el mismo criterio que devtools y que el puente retirado (lo decide el host, no el
+  entorno).
+- iOS: el bloque de respuesta retiene el `LAContext`. El shell lo tenía en una variable local
+  y ARC lo soltaba al volver la función; soltar un contexto lo invalida y la evaluación acaba
+  como cancelada. En el simulador funcionaba, pero no hay por qué depender de que el sistema lo
+  retenga por dentro. Y lee el `NSError` de «no se puede evaluar», como macOS.
+- El formateador: el `if let` simple y suelto que no cabe se expande, como el `if`; el
+  reconocimiento de un `if let` y de una rama simple están en una función cada uno.
+- Android: `authentication_kind` no puede tumbar la app si el sistema lanza; el código de
+  petición pasa a 7005 (7003 lo usa el permiso de notificaciones).
+
+Sin cambiar, a sabiendas: `authenticate` espera en el hilo del worker como los diálogos de
+archivo y de mensaje (mientras el diálogo del sistema está abierto, las fibras de ese worker
+no corren); y en Android 7 a 10 con audio de fondo, la pantalla del código no arranca el
+servicio en primer plano.

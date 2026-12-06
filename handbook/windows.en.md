@@ -316,6 +316,12 @@ pub fn ask_save(name: string) -> Choice {
 - `ui.alert` is the one-button version and `ui.confirm` the two-button one, which returns a
   `bool`.
 - `ui.message_styled` adds the `"warning"` or `"error"` style.
+- `ui.authenticate("Unlock the settings")` asks the **owner of the device** to authenticate
+  with Touch ID, Face ID, or the passcode or password, and returns `true` if they did. It tells
+  you who is holding the device now; it does not protect what the app stored, which stays
+  readable where it was. `ui.authentication_kind()` says which one it would be (`"face"`,
+  `"touch"`, `"passcode"` or `"none"`) for the label of the button. macOS, iOS and Android;
+  `Err` on Linux and Windows, so keep another way in (a PIN of your own).
 
 The file dialogs take a title, a starting folder, a suggested name and extension filters:
 
@@ -538,7 +544,9 @@ None of that goes through a shell, except `notify-send` on Linux.
 - **Tests without a display.** `ray test` uses a headless backend: opening windows, installing
   menus and calling dialogs work in CI. A dialog answers its first button, or the index in
   `RAY_UI_ANSWER`; `RAY_UI_PICK` gives the path for file dialogs, and `RAY_UI_MSG` injects a
-  message from the page. `RAY_UI_BACKEND=headless` turns that backend on for any run.
+  message from the page. `ui.authenticate` is an `Err` there (there is nobody to ask) unless
+  `RAY_UI_AUTH` is `ok` or `cancel`; `RAY_UI_AUTH_KIND` (`face`, `touch`) then sets what
+  `ui.authentication_kind` answers. `RAY_UI_BACKEND=headless` turns that backend on for any run.
 - **The page in a browser.** With `RAY_UI_BACKEND=http` the program runs without windows and
   serves its `ray://app` pages on `http://127.0.0.1:<port>/`, with `window.ray` working. Open
   that address in a browser, or drive it with a headless one (Playwright), and you test the page
@@ -568,4 +576,4 @@ subsystem out of a binary that opens no windows.
 
 The notes leave the device: a [**server-rendered site**](ssr.en.md).
 
-<!-- sync: sha256:7fb2bef1ca5c -->
+<!-- sync: sha256:c6852d5e5963 -->

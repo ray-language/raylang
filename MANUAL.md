@@ -1936,7 +1936,7 @@ Las ventanas, el empaquetado y todo lo que rodea a una app de escritorio o móvi
 | App para iOS y Android, `ray bundle --ios`/`--android`, recarga en caliente en el teléfono | [App móvil](handbook/mobile.md) |
 | La misma app en macOS, Linux y Windows; menús y diálogos; `ray bundle` | [App multiplataforma](handbook/cross-platform.md) |
 | Vistas dentro de una ventana (`ui.add_view`, `ui.view_options`, `set_view_frame`, `raise_view`/`lower_view`, `is_view`/`view_window`), ventanas sin página, y ventanas que muestran web ajena (`bridge`, `page_events`, `user_script`) | [Ventanas](handbook/windows.md) |
-| Controles nativos en el teléfono: `ui.tab_bar`/`hide_tab_bar`, `ui.nav_bar`/`hide_nav_bar`/`remove_nav_bar`, `ui.popup_menu_at`, `ui.share`, los diálogos de `ui.message`, `[android] material`, el color de marca con `ui.set_accent`; y `ui.reduce_transparency` (también en escritorio) | [App móvil](handbook/mobile.md) |
+| Controles nativos en el teléfono: `ui.tab_bar`/`hide_tab_bar`, `ui.nav_bar`/`hide_nav_bar`/`remove_nav_bar`, `ui.popup_menu_at`, `ui.share`, `ui.authenticate` (Face ID, Touch ID o el código), los diálogos de `ui.message`, `[android] material`, el color de marca con `ui.set_accent`; y `ui.reduce_transparency` (también en escritorio) | [App móvil](handbook/mobile.md) |
 | `std/ui` entero: el puente con la página, `ray://app`, menús, diálogos, tipos de ventana, eventos | [Ventanas a fondo](handbook/windows.md) |
 | Frontend con Vite (React, Vue, Svelte) y `ray dev` | [App móvil](handbook/mobile.md) y [Sitio con frontend React](handbook/web-react.md) |
 | Firma, notarización, tiendas y auto-actualización (`std/update`, `ray release`) | [Distribuir](handbook/shipping.md) |

@@ -493,6 +493,7 @@ The same `main` runs in all three places, but the system underneath does not beh
 | `ui.set_accent(h, "#rrggbb")` | does nothing (`Ok`) | the tint of the window: the selected tab, the buttons of alerts and the caret of the page; the buttons of the navigation bar up to iOS 18 (iOS 26 draws them in one color); shell from 1.27.122 on | the selected tab of the tab bar (icon, label and indicator), with `[android] material = true`; shell from 1.27.122 on |
 | `ui.popup_menu_at(h, x, y, items)` | opens at the pointer, like `ui.popup_menu` | the system menu (`UIMenu`, iOS 17.4+; Liquid Glass on iOS 26) anchored to a point of the page; the choice arrives as a `"menu"` event | the framework `PopupMenu` anchored to that point; same event |
 | `ui.message` / `ui.alert` / `ui.confirm` | the native dialog of each desktop | the system alert (`UIAlertController`); the last button is the cancel one; shell from 1.27.120 on | the system `AlertDialog`; back or a tap outside answers the last button |
+| `ui.authenticate(reason)` / `ui.authentication_kind()` | macOS: Touch ID or the password; `Err` on Linux and Windows | Face ID or Touch ID and, when they fail or there is none, the passcode; the shell writes `NSFaceIDUsageDescription` (`[app.plist]` replaces its text); shell from 1.27.126 on | the system `BiometricPrompt` with the PIN, pattern or password as the alternative (Android 10+; the system's credential screen on 7 to 9); shell from 1.27.126 on |
 | `ui.share(h, text, files)` | none (`Err`): offer "copy" with `ui.clipboard_write` | the system share sheet (`UIActivityViewController`), text, links and files; shell from 1.27.120 on | the system chooser (`ACTION_SEND`), text and links only for now |
 | `ui.clipboard_write(s)` / `ui.clipboard_read()` | the system clipboard | `UIPasteboard`, without the gesture `navigator.clipboard` asks for; reading text from another app makes iOS ask the user; shell from 1.27.123 on | `ClipboardManager`; reads only with the app in the foreground; shell from 1.27.123 on |
 | `ui.reduce_transparency()` | macOS "Reduce transparency"; Windows "Transparency effects" off; `false` on Linux | "Reduce Transparency" in Accessibility; the change event needs a shell from 1.27.120 on | `false`: Android has no such setting |
@@ -584,5 +585,5 @@ And what is declared in `ray.toml`:
 The same Notes, now also on the **desktop**: macOS, Linux and Windows with native menus, dialogs
 and SQLite, in the [cross-platform app](cross-platform.en.md).
 
-<!-- sync: sha256:0d832c60ce3d -->
-<!-- sync: sha256:0d832c60ce3d -->
+<!-- sync: sha256:dbc1c5e44701 -->
+<!-- sync: sha256:dbc1c5e44701 -->

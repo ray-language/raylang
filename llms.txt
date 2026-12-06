@@ -740,6 +740,10 @@ nav bar buttons up to iOS 18, alert buttons, the page's caret; Android the selec
 `has_search` + `search` placeholder; events: `"nav"` + tag, `"back"`, `"search"` + text; call again to update,
 `ui.hide_nav_bar(h, bool)`, `ui.remove_nav_bar(h)`; iOS adds its height to `env(safe-area-inset-top)`; `Err` on desktop;
 on iOS call `ui.set_appearance(h, "dark"|"light")` so native bars match a page with fixed colors),
+`ui.authenticate(reason) -> Result<bool,_>` (asks the device OWNER to authenticate: Face ID / Touch ID, falling back to
+the passcode or password; MODAL; `Ok(false)` = cancelled/failed, `Err` = cannot ask — nothing set up, or Linux/Windows;
+macOS + iOS/Android shells ≥ 1.27.126; a UI gate, NOT data protection) and `ui.authentication_kind()`
+(`"face"`|`"touch"`|`"passcode"`|`"none"`, for the button label),
 `ui.share(h, text, files: [string])` (iOS/Android: the system share sheet for a text or link — files on iOS only for
 now; `Ok` once shown, the outcome is not reported; `Err` on desktop → offer `ui.clipboard_write`),
 camera on the phone: there is no camera or code-scanner API in `std/ui`; inside the iOS shell

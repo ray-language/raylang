@@ -1335,6 +1335,38 @@ pub fn confirm(
     }
 }
 
+/// Asks the OWNER of the device to authenticate with whatever the system has: Face ID, Touch
+/// ID, or the passcode or password when there is no biometry or it fails (ray-giftcard #566).
+/// `reason` is the sentence the system shows ("Unlock the settings"); it cannot be empty.
+/// MODAL: the call parks until the user is done. `Ok(true)` = authenticated; `Ok(false)` =
+/// cancelled, or failed every attempt; `Err` = the question could not be asked (nothing is set
+/// up on the device, or the platform has none). macOS, iOS and Android; `Err` on Linux and
+/// Windows. On iOS the system needs `NSFaceIDUsageDescription` in the Info.plist: `ray bundle
+/// --ios` writes a default one and `[app.plist]` in `ray.toml` replaces it.
+///
+/// It is a gate in the interface, not protection for data: it tells you who is holding the
+/// device now, and whatever the app stored stays readable where it was. Headless (`ray test`):
+/// there is nobody to ask, so it is an `Err` unless `RAY_UI_AUTH` says `ok` or `cancel` (then
+/// `RAY_UI_AUTH_KIND` = `face` or `touch` sets what `authentication_kind` answers, `passcode`
+/// otherwise). With `RAY_UI_BACKEND=http` it is always an `Err`.
+pub fn authenticate(reason: string) -> Result<bool, string> {
+    match (dialog_result(__ui_dialog("authenticate", reason))) {
+        Result.Ok(Option.Some(_)) => Result.Ok(true),
+        Result.Ok(Option.None) => Result.Ok(false),
+        Result.Err(e) => Result.Err(e),
+    }
+}
+
+/// What `authenticate` would use right now: `"face"`, `"touch"`, `"passcode"` (only the
+/// passcode or password) or `"none"` (nothing is set up, or the platform has none: there
+/// `authenticate` is an `Err`). For the label of the button ("Unlock with Face ID"). Android
+/// does not say which biometry is enrolled: a phone with a fingerprint reader answers `"touch"`,
+/// one without it `"face"`.
+pub fn authentication_kind() -> string {
+    let r = __ui_desktop("authentication_kind", "");
+    if (r[0] == "ok") { r[1] } else { "none" }
+}
+
 /// The native "save as" dialog with `suggested` as the pre-filled file name. `Ok(Some(path))`
 /// is where the user wants the file written (writing it is your job), `Ok(None)` = cancelled.
 /// Desktop only (`Err` on mobile, see `pick_file`).

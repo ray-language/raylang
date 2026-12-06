@@ -2124,6 +2124,55 @@ fn reduce_transparency_reads_the_injected_preference() {
     }
 }
 
+/// ray-webos #553: `ui.backend()` dice con qué se abren las ventanas. En VM e intérprete.
+#[test]
+fn the_backend_can_be_asked() {
+    let base = tmp("backend_name");
+    std::fs::write(base.join("prog.ray"), "import std/ui;\nfn main() {\n    print(ui.backend());\n}\n").unwrap();
+    for engine in [&["run", "prog.ray"][..], &["run", "--interp", "prog.ray"][..]] {
+        for name in ["headless", "http"] {
+            let out = Command::new(env!("CARGO_BIN_EXE_ray")).args(engine).current_dir(&base).env("RAY_UI_BACKEND", name).env("RAY_UI_HTTP_PORT", "0").output().unwrap();
+            assert_eq!(String::from_utf8_lossy(&out.stdout), format!("{name}\n"), "{engine:?}\n{}", String::from_utf8_lossy(&out.stderr));
+        }
+    }
+}
+
+/// ray-surf #552: `ui.set_background` vale también para una vista (su fondo es el de
+/// `ViewOptions.background`): el color, la vuelta al del tema y un color mal escrito. En VM e
+/// intérprete, con el backend headless.
+#[test]
+fn a_view_background_can_change_after_it_is_created() {
+    let base = tmp("view_background");
+    std::fs::write(
+        base.join("prog.ray"),
+        r##"import std/ui;
+fn show(r: Result<int, string>) { match (r) { Result.Ok(_) => print("ok"), Result.Err(e) => print(e) } }
+fn main() {
+    let w = ui.open("t", "about:blank", 300, 200).unwrap();
+    let v = ui.add_view(w, ui.view_options(0, 0, 10, 10)).unwrap();
+    show(ui.set_background(v, "#ff0000"));
+    show(ui.set_background(v, "rgb(0 128 0)"));
+    show(ui.set_background(v, ""));
+    show(ui.set_background(v, "red"));
+    let _ = close(v);
+    show(ui.set_background(v, "#ff0000"));
+}
+"##,
+    )
+    .unwrap();
+    for engine in [&["run", "prog.ray"][..], &["run", "--interp", "prog.ray"][..]] {
+        let out = Command::new(env!("CARGO_BIN_EXE_ray")).args(engine).current_dir(&base).env("RAY_UI_BACKEND", "headless").env("RAY_UI_TRACE", "1").output().unwrap();
+        let err = String::from_utf8_lossy(&out.stderr);
+        let text = String::from_utf8_lossy(&out.stdout);
+        let lines: Vec<&str> = text.lines().collect();
+        assert_eq!(lines.len(), 5, "{engine:?}\n{text}\n{err}");
+        assert_eq!(&lines[..3], ["ok", "ok", "ok"], "{engine:?}\n{err}");
+        assert!(lines[3].starts_with("ui: unsupported background color 'red' (expected "), "{engine:?}\n{text}");
+        assert_eq!(lines[4], "ui: not an open window", "{engine:?}");
+        assert!(err.contains("[ui] view 2 background #ff0000") && err.contains("[ui] view 2 background rgb(0 128 0)") && err.contains("[ui] view 2 background system"), "{engine:?}\n{err}");
+    }
+}
+
 /// ray-elements #519: `ui.tab_bar` / `ui.hide_tab_bar` — en headless la barra deja su traza (el
 /// tag seleccionado por defecto es el primero; sin destinos se quita) y lo que el sistema no
 /// puede mostrar es un `Err`, en VM e intérprete.
@@ -2386,6 +2435,8 @@ fn main() {
     let page = page.expect("el servidor de páginas no arrancó");
     assert!(page.starts_with("HTTP/1.1 200 OK"), "{page}");
     assert!(page.contains("<head><script>(function(){var W=1,T=\"") && page.contains("window.ray={send:") && page.contains("<body>page</body>"), "{page}");
+    // ray-webos #553: la página sabe que nada nativo se ve aquí.
+    assert!(page.contains("window.ray.backend=\"http\";</script>"), "{page}");
     let token = page.split("T=\"").nth(1).and_then(|t| t.split('"').next()).expect("token").to_string();
     assert!(get("/", &format!("127.0.0.1:{port}")).unwrap().starts_with("HTTP/1.1 302 Found"));
     assert!(get("/index.html", "evil.example").unwrap().starts_with("HTTP/1.1 403"));

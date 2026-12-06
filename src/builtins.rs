@@ -634,8 +634,10 @@ pub fn fs_tagged(op: crate::bytecode::FsOp, args: &[String]) -> Vec<String> {
             _ => std::fs::remove_dir_all(&args[0]),
         },
         // M216: el temporal del sistema, total (["ok", ruta]).
+        // ray-giftcard #556: sin separador final (`$TMPDIR` de macOS e iOS y `%TEMP%` lo traen);
+        // recorrer los componentes lo quita y deja intacta una raíz (`/`, `C:\`).
         FsOp::TempDir => {
-            return vec!["ok".to_string(), std::env::temp_dir().to_string_lossy().into_owned()];
+            return vec!["ok".to_string(), std::env::temp_dir().components().collect::<std::path::PathBuf>().to_string_lossy().into_owned()];
         }
         // M216: un directorio temporal nuevo y ÚNICO — `<temp>/<prefix><pid>_<n>` con un contador
         // por proceso: dos ejecuciones en paralelo (o dos llamadas seguidas) no colisionan.

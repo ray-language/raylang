@@ -997,7 +997,8 @@ impl Transpiler {
             // mkdir (create_dir_all), remove_dir (solo vacío), rename, copy_file (std::fs::copy).
             // M216: temp_dir() -> string (total) y make_temp_dir(prefix) -> Result<string,string>.
             "temp_dir" => {
-                out.push_str("Rc::<str>::from(std::env::temp_dir().to_string_lossy().as_ref())");
+                // ray-giftcard #556: sin separador final, como la VM.
+                out.push_str("Rc::<str>::from(std::env::temp_dir().components().collect::<std::path::PathBuf>().to_string_lossy().as_ref())");
             }
             "make_temp_dir" => {
                 out.push_str("__ray_make_temp_dir(&*");

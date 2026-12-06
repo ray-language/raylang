@@ -186,7 +186,7 @@ public class MainActivity extends Activity {
             + "window.ray={send:function(t){q(e(t))},request:function(t){n=n+1;var i=n;"
             + "return new Promise(function(r){p[i]=r;q('\\u0001q\\u0001'+i+'\\u0001'+e(t))})},"
             + "_deliver:function(i,v){var r=p[i];if(r){delete p[i];r(v)}},"
-            + "_deliver_json:function(i,t){var r=p[i];if(r){delete p[i];r(JSON.parse(t))}}}})()";
+            + "_deliver_json:function(i,t){var r=p[i];if(r){delete p[i];r(JSON.parse(t))}},backend:'native'}})()";
 
     // El <input type="file"> de la página abre el selector del sistema.
     private static final int RAY_FILE_CHOOSER = 7001;

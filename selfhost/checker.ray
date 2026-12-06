@@ -1586,13 +1586,18 @@ fn check_fn_body(
     }
     // El retorno declarado es el tipo esperado del valor del cuerpo (propaga a la expr final).
     let body_ty = check_block_expected(c, body, ret)?;
-    let diverges = block_diverges(body);
+    // Que el cuerpo diverja dispensa de producir un valor, no de que la cola que sí escribe
+    // (si no diverge ella misma) sea del tipo declarado.
+    var diverges = block_diverges(body);
     var eline = line;
     var ecol = col;
     match (body.tail) {
         Option.Some(t) => {
             eline = t.line;
             ecol = t.col;
+            if (!expr_diverges(t)) {
+                diverges = false;
+            }
         },
         Option.None => { },
     }

@@ -94,3 +94,29 @@ fn remove_all_and_temp_dirs_both_engines() {
         assert_eq!(out, "true\ntrue\ntrue\ntrue\nremoved\nfalse\nerr on missing\n", "vm={vm}\n{out}");
     }
 }
+
+/// ray-giftcard #556: `fs.temp_dir()` no termina en separador aunque `$TMPDIR` lo traiga (macOS e
+/// iOS lo traen siempre). VM, intérprete y binario nativo.
+#[test]
+#[cfg(unix)]
+fn temp_dir_has_no_trailing_separator() {
+    let base = std::env::temp_dir().join(format!("ray_fs_temp_dir_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base);
+    let tmp = base.join("some tmp");
+    std::fs::create_dir_all(&tmp).unwrap();
+    std::fs::write(base.join("prog.ray"), "import std/fs;\nfn main() {\n    print(fs.temp_dir());\n}\n").unwrap();
+    let want = format!("{}\n", tmp.to_string_lossy());
+    let with_slash = format!("{}/", tmp.to_string_lossy());
+    for engine in [&["run", "prog.ray"][..], &["run", "--interp", "prog.ray"][..]] {
+        let out = Command::new(env!("CARGO_BIN_EXE_ray")).args(engine).current_dir(&base).env("TMPDIR", &with_slash).output().unwrap();
+        assert_eq!(String::from_utf8_lossy(&out.stdout), want, "{engine:?}\n{}", String::from_utf8_lossy(&out.stderr));
+    }
+    if Command::new("rustc").arg("--version").output().map(|o| o.status.success()).unwrap_or(false) {
+        let bin = base.join("prog_bin");
+        let st = Command::new(env!("CARGO_BIN_EXE_ray")).args(["build", "prog.ray", "--native", "-o", bin.to_str().unwrap()]).current_dir(&base).output().expect("build nativo");
+        assert!(st.status.success(), "build --native ok\n{}", String::from_utf8_lossy(&st.stderr));
+        let out = Command::new(&bin).current_dir(&base).env("TMPDIR", &with_slash).output().unwrap();
+        assert_eq!(String::from_utf8_lossy(&out.stdout), want, "nativo ≡ VM");
+    }
+    let _ = std::fs::remove_dir_all(&base);
+}

@@ -546,7 +546,10 @@ Nada de eso pasa por una shell, salvo `notify-send` en Linux.
   sus páginas de `ray://app` en `http://127.0.0.1:<puerto>/`, con `window.ray` funcionando. Abre
   esa dirección en un navegador, o condúcela con uno headless (Playwright), y pruebas la página
   de extremo a extremo contra el programa de verdad. La dirección sale por stderr y
-  `RAY_UI_HTTP_PORT` fija el puerto.
+  `RAY_UI_HTTP_PORT` fija el puerto. Ahí no se muestra nada nativo: un diálogo contesta
+  `RAY_UI_ANSWER` al instante y un menú no emite nunca su evento. `ui.backend()` devuelve
+  `"http"` (y la página lo lee en `window.ray.backend`), así que la página puede dibujar sus
+  propios diálogos y menús en ese caso.
 
 ## 11. Diferencias entre sistemas
 

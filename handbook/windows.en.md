@@ -546,7 +546,9 @@ None of that goes through a shell, except `notify-send` on Linux.
   serves its `ray://app` pages on `http://127.0.0.1:<port>/`, with `window.ray` working. Open
   that address in a browser, or drive it with a headless one (Playwright), and you test the page
   end to end against the real program. The address goes to stderr and `RAY_UI_HTTP_PORT` fixes
-  the port.
+  the port. Nothing native is shown there: a dialog answers `RAY_UI_ANSWER` at once and a menu
+  never emits its event. `ui.backend()` returns `"http"` (and the page reads
+  `window.ray.backend`), so the page can draw its own dialogs and menus in that case.
 
 ## 11. Differences between systems
 
@@ -569,4 +571,4 @@ subsystem out of a binary that opens no windows.
 
 The notes leave the device: a [**server-rendered site**](ssr.en.md).
 
-<!-- sync: sha256:22fccf4b05b3 -->
+<!-- sync: sha256:757557542c6c -->

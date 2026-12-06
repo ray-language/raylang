@@ -105,7 +105,7 @@ fn events() -> &'static Events {
 /// `window.ray._deliver` — TODO sobre el eval_js fire-and-forget existente: cero cambios
 /// nativos). Los NULs se eliminan; el lado nativo siempre ve un C-string completo.
 #[cfg_attr(any(target_os = "ios", target_os = "android"), allow(dead_code))] // el shell móvil lleva el shim copiado en su plantilla
-pub(crate) const RAY_JS_SHIM: &str = r#"(function(){var p={},n=0;function e(t){return typeof t==="string"?t:JSON.stringify(t)}function q(s){window.webkit.messageHandlers.ray.postMessage(String(s).replace(/\u0000/g,""))}window.ray={send:function(t){q(e(t))},request:function(t){n=n+1;var i=n;return new Promise(function(r){p[i]=r;q("\u0001q\u0001"+i+"\u0001"+e(t))})},_deliver:function(i,v){var r=p[i];if(r){delete p[i];r(v)}},_deliver_json:function(i,t){var r=p[i];if(r){delete p[i];r(JSON.parse(t))}},titlebar_height:0};document.addEventListener("mousedown",function(ev){if(ev.button!==0)return;var path=ev.composedPath?ev.composedPath():[ev.target],i,el,drag=false;for(i=0;i<path.length;i++){el=path[i];if(!(el&&el.matches))continue;if(el.matches("button,a,input,select,textarea,[data-ray-no-drag]"))return;if(el.matches("[data-ray-drag]")){drag=true;break}}if(!drag)return;ev.preventDefault();q(ev.detail>=2?"\u0001zoom":"\u0001drag")},true)})();"#;
+pub(crate) const RAY_JS_SHIM: &str = r#"(function(){var p={},n=0;function e(t){return typeof t==="string"?t:JSON.stringify(t)}function q(s){window.webkit.messageHandlers.ray.postMessage(String(s).replace(/\u0000/g,""))}window.ray={send:function(t){q(e(t))},request:function(t){n=n+1;var i=n;return new Promise(function(r){p[i]=r;q("\u0001q\u0001"+i+"\u0001"+e(t))})},_deliver:function(i,v){var r=p[i];if(r){delete p[i];r(v)}},_deliver_json:function(i,t){var r=p[i];if(r){delete p[i];r(JSON.parse(t))}},titlebar_height:0,backend:"native"};document.addEventListener("mousedown",function(ev){if(ev.button!==0)return;var path=ev.composedPath?ev.composedPath():[ev.target],i,el,drag=false;for(i=0;i<path.length;i++){el=path[i];if(!(el&&el.matches))continue;if(el.matches("button,a,input,select,textarea,[data-ray-no-drag]"))return;if(el.matches("[data-ray-drag]")){drag=true;break}}if(!drag)return;ev.preventDefault();q(ev.detail>=2?"\u0001zoom":"\u0001drag")},true)})();"#;
 
 /// M328: los mensajes de CONTROL del shim (no llegan al programa): arrastrar la ventana desde una
 /// zona `data-ray-drag` de la página y hacer zoom con doble clic — lo que hace la barra de título
@@ -1118,6 +1118,8 @@ enum ViewCmd {
     Lower,
     Visible(bool),
     Focus,
+    /// ray-surf #552: el fondo de la vista (`None` = el del tema), como `ViewOptions.background`.
+    Background(Option<(u8, u8, u8)>),
 }
 
 /// Cuánto se mueve una vista sin bordes anclados en un eje cuando el contenedor crece `delta`:
@@ -1153,6 +1155,8 @@ fn view_op(id: i64, op: &str, arg: &str) -> Option<Result<(), String>> {
         "raise" => ViewCmd::Raise,
         "lower" => ViewCmd::Lower,
         "visible" => ViewCmd::Visible(arg == "1" || arg == "true"),
+        // Solo desde `set_background`, que ya validó el color.
+        "view_background" => ViewCmd::Background(parse_rgb(arg)),
         _ => return Some(Err(format!("ui: '{op}' works on a window, not on a view"))),
     };
     #[cfg(target_os = "macos")]
@@ -1177,6 +1181,7 @@ fn view_op(id: i64, op: &str, arg: &str) -> Option<Result<(), String>> {
             ViewCmd::Raise => eprintln!("[ui] view {id} raise"),
             ViewCmd::Lower => eprintln!("[ui] view {id} lower"),
             ViewCmd::Visible(on) => eprintln!("[ui] view {id} visible {on}"),
+            ViewCmd::Background(_) => eprintln!("[ui] view {id} background {}", if arg.is_empty() { "system" } else { arg }),
             ViewCmd::Focus => {}
         }
     }
@@ -1338,6 +1343,18 @@ fn headless() -> bool {
     }
 }
 
+/// ray-webos #553: con qué se abren las ventanas de este proceso: `"http"` y `"headless"` (nada
+/// nativo se ve: ni diálogos ni menús ni notificaciones) o `"native"`.
+pub fn backend_name() -> &'static str {
+    if !headless() {
+        "native"
+    } else if std::env::var("RAY_UI_BACKEND").as_deref() == Ok("http") {
+        "http"
+    } else {
+        "headless"
+    }
+}
+
 /// M231: ¿herramientas de desarrollo del webview? Lo decide el HOST, nunca el entorno: la
 /// toolchain `ray` las enciende bajo `ray dev` o `ray run --devtools`, y un binario nativo solo
 /// si se construyó con `--devtools` (el transpilador emite la llamada a `set_devtools(true)`;
@@ -1404,6 +1421,7 @@ pub fn desktop(kind: &str, arg: &str) -> Result<String, String> {
         "open_url" => open_url(arg).map(|_| String::new()),
         "haptic" => haptic(arg).map(|_| String::new()),
         "reduce_transparency" => Ok(if reduce_transparency() { "1" } else { "0" }.to_string()),
+        "backend" => Ok(backend_name().to_string()),
         "system_sounds" => system_sounds(arg),
         "play_system_sound" => play_system_sound(arg),
         "stop_system_sound" => system_sound_request("sound_stop", ""),
@@ -1953,8 +1971,11 @@ pub fn set_background(id: i64, color: &str) -> Result<(), String> {
     match map.get(&id) {
         None => Err("ui: not an open window".to_string()),
         Some(WinState { closed: true, .. }) => Err("ui: not an open window".to_string()),
-        // ray-surf #550: esto es de una ventana.
-        Some(WinState { win: Win::View { .. }, .. }) => Err("ui: this works on a window, not on a view".to_string()),
+        // ray-surf #552: una vista también tiene fondo (el de `ViewOptions.background`).
+        Some(WinState { win: Win::View { .. }, .. }) => {
+            drop(map);
+            view_op(id, "view_background", color).unwrap_or_else(|| Err("ui: not an open view".to_string()))
+        }
         Some(WinState { win: Win::Headless { .. }, .. }) => {
             if ui_trace() {
                 eprintln!("[ui] background {id} {}", if color.is_empty() { "system" } else { color });
@@ -8374,6 +8395,24 @@ mod mac {
                         }
                     }
                     super::ViewCmd::Visible(on) => set_bool(view, sel(b"setHidden:\0"), !on as u8),
+                    super::ViewCmd::Background(rgb) => {
+                        // Una vista transparente no pinta fondo: no hay nada que cambiar (y
+                        // devolverle `drawsBackground` a su página la volvería opaca).
+                        let is: MsgBool = std::mem::transmute(msg_send());
+                        if is(view, sel(b"isTransparent\0")) == 0 {
+                            let fill = match rgb {
+                                Some(rgb) => {
+                                    let color_with: MsgIdColor = std::mem::transmute(msg_send());
+                                    color_with(cls(b"NSColor\0"), sel(b"colorWithSRGBRed:green:blue:alpha:\0"), rgb.0 as f64 / 255.0, rgb.1 as f64 / 255.0, rgb.2 as f64 / 255.0, 1.0)
+                                }
+                                None => get(cls(b"NSColor\0"), sel(b"windowBackgroundColor\0")),
+                            };
+                            set_id(view, sel(b"setFillColor:\0"), fill);
+                            if h.webview != 0 {
+                                apply_background(std::ptr::null_mut(), h.webview as Id, rgb, false);
+                            }
+                        }
+                    }
                     super::ViewCmd::Focus => {
                         let window = get(view, sel(b"window\0"));
                         if !window.is_null() {
@@ -11361,6 +11400,28 @@ mod gtk {
                             f(widget);
                         }
                     }
+                    super::ViewCmd::Background(rgb) => {
+                        if view_pages().lock().unwrap().contains(&h.widget) {
+                            // Con página, el widget es el webview: su color bajo la página.
+                            if let Ok(api) = api().as_ref()
+                                && let Some(f) = api.webview_set_background_color
+                            {
+                                f(widget, &gdk_rgba(rgb));
+                            }
+                        } else {
+                            // Sin página: el color pedido o, con NULL, el que le dé el tema (la
+                            // clase `background`, que una vista creada con color no llevaba).
+                            if let Some(f) = va.override_background {
+                                let rgba = rgb.map(|c| gdk_rgba(Some(c)));
+                                f(widget, 0, rgba.as_ref().map_or(std::ptr::null(), |c| c as *const GdkRgba));
+                            }
+                            if rgb.is_none()
+                                && let (Some(ctx), Some(add)) = (va.get_style_context, va.add_class)
+                            {
+                                add(ctx(widget), c"background".as_ptr());
+                            }
+                        }
+                    }
                     super::ViewCmd::Focus => {
                         // Como `focus` de una ventana: primero al frente, luego el teclado.
                         if let (Some(toplevel), Ok(api)) = (va.get_toplevel, api().as_ref())
@@ -12553,7 +12614,7 @@ mod page_server {
             return user;
         }
         let bridge = format!(
-            "<script>(function(){{var W={window},T=\"{token}\",chain=Promise.resolve();window.webkit=window.webkit||{{}};window.webkit.messageHandlers=window.webkit.messageHandlers||{{}};window.webkit.messageHandlers.ray={{postMessage:function(s){{chain=chain.then(function(){{return fetch(\"/__ray/send?w=\"+W+\"&t=\"+T,{{method:\"POST\",body:String(s)}})}}).catch(function(){{}})}}}};var es=new EventSource(\"/__ray/events?w=\"+W+\"&t=\"+T);es.onmessage=function(e){{try{{(0,eval)(JSON.parse(e.data))}}catch(err){{console.error(err)}}}}}})();{shim}</script>",
+            "<script>(function(){{var W={window},T=\"{token}\",chain=Promise.resolve();window.webkit=window.webkit||{{}};window.webkit.messageHandlers=window.webkit.messageHandlers||{{}};window.webkit.messageHandlers.ray={{postMessage:function(s){{chain=chain.then(function(){{return fetch(\"/__ray/send?w=\"+W+\"&t=\"+T,{{method:\"POST\",body:String(s)}})}}).catch(function(){{}})}}}};var es=new EventSource(\"/__ray/events?w=\"+W+\"&t=\"+T);es.onmessage=function(e){{try{{(0,eval)(JSON.parse(e.data))}}catch(err){{console.error(err)}}}}}})();{shim}window.ray.backend=\"http\";</script>",
             token = token(),
             shim = super::RAY_JS_SHIM,
         );
@@ -15550,6 +15611,9 @@ mod win {
                     super::ViewCmd::Visible(on) => {
                         let _ = ShowWindow(hwnd, if on { SW_SHOWNA } else { SW_HIDE });
                     }
+                    // Una vista siempre borra su HWND de un color (el pedido o el del sistema),
+                    // como una ventana sin página: el mismo camino.
+                    super::ViewCmd::Background(rgb) => set_background_async(h.hwnd, h.alive.clone(), rgb, true),
                     super::ViewCmd::Focus => {
                         // Como `focus` de una ventana: restaurada y al frente, y luego el teclado.
                         let root = GetAncestor(hwnd, GA_ROOT);

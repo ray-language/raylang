@@ -148,9 +148,12 @@ jobs:
       # de ~9 min por eslabón, porque cada fallo abortaba la suite y escondía el resto.
       - name: Tests (incluye el fuzzer del front-end)
         run: cargo test --no-fail-fast
-      # `cargo test` a secas solo corre el paquete raíz: las pruebas unitarias del runtime
-      # (los colores CSS de `color.rs`, el puente de `std/ui`) no corrían en ningún sitio.
+      # `cargo test` a secas solo corre el paquete raíz: las pruebas unitarias de `std/ui` en el
+      # runtime (los colores CSS de `color.rs`, el puente, el esquema `ray://`) no corrían en
+      # ningún sitio. Las de los módulos tras otras features (fibras, procesos, cripto) siguen
+      # sin correr aquí. Corre aunque el paso anterior falle, para que un rojo no tape al otro.
       - name: Tests del runtime (ray-runtime, con la feature ui)
+        if: ${{ !cancelled() }}
         run: cargo test -p ray-runtime --features ui --lib --no-fail-fast
 
   # El agregador: el nombre que exige la protección de main (y que ci-docs.yml replica como

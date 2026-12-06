@@ -1909,7 +1909,11 @@ fn fmt_chain_wrapped(cur: &mut Cur, recv: &Expr, links: &[(&str, &[Expr])]) -> S
     // con el comentario de fin de línea del eslabón, y la segunda pasada (que ya lo ve dentro
     // de los argumentos) colocaría el resto de otra manera. Se mide como en el reparto por
     // ancho: plano, y devolviendo el cursor de comentarios.
-    let one_line_each = !s.contains('\n') && {
+    // Solo se mide si hay comentarios que recolocar y nada lo ha descartado ya: sin ellos el
+    // resultado no cambia, y medir vuelve a formatear cada argumento (una closure anidada, su
+    // cuerpo entero).
+    let has_comments = lines.last().copied().flatten().is_some_and(|last| cur.pending_within(0, last));
+    let one_line_each = !multiline && has_comments && !s.contains('\n') && {
         let (save, wrap, force) = (cur.i, cur.wrap, cur.force);
         cur.wrap = false;
         cur.force = false;

@@ -3301,15 +3301,6 @@ fn open_registered(id: i64, title: &str, url: &str, opts: &WindowOptions) -> Res
         {
             push_page_message(id, &msg);
         }
-        // Y lo que mandaría el `ray` privado del user script de una ventana en modo script
-        // (`RAY_UI_MSG` es de la PÁGINA, y ahí se descarta): entra firmado, por el mismo
-        // camino que en una ventana real, para poder probar quien lo recibe y contesta.
-        if let Ok(msg) = std::env::var("RAY_UI_SCRIPT_MSG")
-            && !msg.is_empty()
-            && let Some(key) = bridge_key(id)
-        {
-            push_page_message(id, &format!("\u{1}k{key}\u{1}{msg}"));
-        }
         headless_inject_open_once();
         return Ok(());
     }
@@ -16462,7 +16453,10 @@ window.chrome.webview.postMessageWithAdditionalObjects('\u001fray-drop:'+Math.ro
                     let _ = ShowWindow(h, SW_RESTORE);
                 }
                 let _ = SetForegroundWindow(h);
-                if to_page {
+                // Solo si el teclado lo tenía una VISTA de la ventana. Si ya está en la página
+                // de la ventana, quitárselo y devolvérselo le haría llegar `blur` y `focus`:
+                // se perdería una composición del IME o se cerraría un desplegable.
+                if to_page && focused_page(h).is_some() {
                     let _ = windows::Win32::UI::Input::KeyboardAndMouse::SetFocus(Some(h));
                     let ctx_ptr = GetWindowLongPtrW(h, GWLP_USERDATA) as *mut WinCtx;
                     if !ctx_ptr.is_null()

@@ -347,11 +347,11 @@ const O_NOCTTY_P: i32 = 0o400;
 #[cfg(all(unix, not(target_os = "macos"), not(target_arch = "wasm32")))]
 const O_CLOEXEC_P: i32 = 0o2000000;
 
-/// `SIG_SETMASK` de `sigprocmask`: 3 en Darwin, 2 en Linux y Android.
-#[cfg(all(any(target_os = "macos", target_os = "ios"), not(target_arch = "wasm32")))]
-const SIG_SETMASK: i32 = 3;
-#[cfg(all(unix, not(any(target_os = "macos", target_os = "ios")), not(target_arch = "wasm32")))]
+/// `SIG_SETMASK` de `sigprocmask`: 2 en Linux y Android, 3 en Darwin y en los BSD.
+#[cfg(all(any(target_os = "linux", target_os = "android"), not(target_arch = "wasm32")))]
 const SIG_SETMASK: i32 = 2;
+#[cfg(all(unix, not(any(target_os = "linux", target_os = "android")), not(target_arch = "wasm32")))]
+const SIG_SETMASK: i32 = 3;
 #[cfg(all(unix, not(target_arch = "wasm32")))]
 unsafe extern "C" {
     fn setsid() -> i32;

@@ -24163,3 +24163,22 @@ tiene, no la que pide.
   lleva ahora exactamente lo suyo.
 - Las pruebas de `ray-runtime` no corrían en CI (`cargo test` sin `-p`): ni las de `color.rs`
   ni la de la página hostil. Hay un paso para ellas.
+
+**Décima tanda.** Sin graves. Lo que se tocó:
+
+- Windows: `ui.focus(ventana)` mueve el teclado a la página de la ventana solo si lo tenía una
+  de sus vistas (el caso de §515). Hacerlo siempre le quitaba y devolvía el foco a una página
+  que ya lo tenía: `blur` y `focus`, y con ellos una composición del IME o un desplegable.
+- `fs.make_temp_dir` construye sobre la misma forma que devuelve `fs.temp_dir()`, en la VM y
+  en el nativo: con un `TMPDIR` con separadores de más, una ruta no empezaba por la otra.
+- El formateador mide «un eslabón por línea» solo si hay comentarios que recolocar: medir
+  vuelve a formatear cada argumento, y con closures anidadas el coste se multiplicaba por
+  nivel.
+- `SIG_SETMASK` vale 2 solo en Linux y Android; en el resto de Unix, 3.
+- Fuera el inyector `RAY_UI_SCRIPT_MSG`: sin modo script no lo usa nadie.
+- REFERENCE recoge `ViewOptions.transparent`; el paso nuevo del CI corre aunque falle el
+  anterior y su comentario dice lo que cubre.
+
+Sin cambiar, a sabiendas: el código del modo script sigue compilado aunque nada lo alcance
+(quitarlo o esconderlo tras `cfg(test)` es tocar los tres backends en vísperas de una release;
+se hará con el rediseño), y las limpiezas de AppKit y del parseo de color.

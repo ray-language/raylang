@@ -104,9 +104,15 @@ fn temp_dir_has_no_trailing_separator() {
     let _ = std::fs::remove_dir_all(&base);
     let tmp = base.join("some tmp");
     std::fs::create_dir_all(&tmp).unwrap();
-    std::fs::write(base.join("prog.ray"), "import std/fs;\nfn main() {\n    print(fs.temp_dir());\n}\n").unwrap();
-    let want = format!("{}\n", tmp.to_string_lossy());
-    let with_slash = format!("{}/", tmp.to_string_lossy());
+    // `make_temp_dir` construye sobre la misma forma: lo que devuelve empieza por `temp_dir()`.
+    std::fs::write(
+        base.join("prog.ray"),
+        "import std/fs;\nfn main() {\n    print(fs.temp_dir());\n    match (fs.make_temp_dir(\"probe\")) {\n        Result.Ok(d) => print(d.starts_with(fs.temp_dir() + \"/probe\")),\n        Result.Err(e) => print(e),\n    }\n}\n",
+    )
+    .unwrap();
+    let want = format!("{}\ntrue\n", tmp.to_string_lossy());
+    // Con separadores de más por en medio y al final.
+    let with_slash = format!("{}//some tmp/", base.to_string_lossy());
     for engine in [&["run", "prog.ray"][..], &["run", "--interp", "prog.ray"][..]] {
         let out = Command::new(env!("CARGO_BIN_EXE_ray")).args(engine).current_dir(&base).env("TMPDIR", &with_slash).output().unwrap();
         assert_eq!(String::from_utf8_lossy(&out.stdout), want, "{engine:?}\n{}", String::from_utf8_lossy(&out.stderr));

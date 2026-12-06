@@ -5049,7 +5049,8 @@ sitio. No empezarla sin un consumidor que la pida de nuevo.
 ## La cámara y la lectura de códigos en el teléfono, de ray-giftcard #557 (dic 2026)
 
 Una app que canjea un código (giftcards, entradas, emparejar un dispositivo) tiene que leer un
-QR con la cámara. Hoy solo queda el webview: `getUserMedia` funciona en el shell de iOS con
+QR con la cámara. Hoy solo queda el webview: `getUserMedia` funciona en el shell de iOS (sin la
+pregunta repetida de WebKit desde DESIGN §519) con
 `NSCameraUsageDescription` en `[app.plist]`, y la app trae su propio decodificador y mueve los
 cuadros al programa por el puente (230 KB en base64 por cuadro).
 

@@ -24301,3 +24301,36 @@ Sin cambiar, a sabiendas: `authenticate` espera en el hilo del worker como los d
 archivo y de mensaje (mientras el diálogo del sistema está abierto, las fibras de ese worker
 no corren); y en Android 7 a 10 con audio de fondo, la pantalla del código no arranca el
 servicio en primer plano.
+
+## 519. La cámara en iOS sin la pregunta repetida de WebKit (ray-giftcard #567, dic 2026)
+
+ray-giftcard abre la cámara con `getUserMedia` para leer un QR y la apaga al salir de la
+pestaña. Con el permiso de iOS ya concedido, cada vez que volvía a abrirla salía otro diálogo
+(«¿Permitir que "Giftcards" use la cámara?»), y también tras cerrar y abrir la app.
+
+**La causa.** Ese diálogo no es de iOS: es de WebKit. Un `WKWebView` cuyo `WKUIDelegate` no
+implementa `webView:requestMediaCapturePermissionForOrigin:initiatedByFrame:type:decisionHandler:`
+(iOS 15+) pregunta él mismo en cada captura nueva y no recuerda la respuesta. El shell no tenía
+`WKUIDelegate` alguno.
+
+**Qué se hizo.** El shell tiene ahora un `RayUIDelegate` que solo implementa ese método, y
+concede (`WKPermissionDecisionGrant`) cuando la petición viene del marco principal y del mismo
+origen que la URL que el programa abrió (`ray://app`, su servidor local, o el de desarrollo en
+`ray dev --device`): esquema, host y puerto. Cualquier otro origen (web ajena a la que la
+página haya navegado, un iframe) sigue con la pregunta de WebKit. El permiso de verdad lo sigue
+dando iOS, una vez, con `NSCameraUsageDescription` o `NSMicrophoneUsageDescription`: conceder
+aquí no salta esa pregunta, solo quita la segunda.
+
+**Alternativas descartadas.** Una clave `[ios] media_capture = "grant" | "prompt"`, que
+proponía el hallazgo: no hay un caso en que la app quiera que WebKit le pregunte al usuario por
+su propia página después de que iOS ya lo hizo, y una opción sin caso es superficie que
+mantener. Conceder a cualquier origen: una página ajena dentro del webview heredaría la cámara
+de la app.
+
+**Android** sigue como en §516: su shell no concede la cámara a la página
+(`onPermissionRequest` más el permiso `CAMERA`); está en IDEAS.
+
+**Verificación.** En el simulador (iPhone 17 Pro, iOS 26.5), con el permiso de cámara de iOS
+concedido de antemano: con el shell de la 1.27.126 sale el diálogo de WebKit y `getUserMedia`
+se queda esperando; con este, dos peticiones seguidas se conceden sin diálogo. Sin probar en
+un iPhone, que es donde se vio.

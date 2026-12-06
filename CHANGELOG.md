@@ -4,7 +4,7 @@ Todas las versiones notables de raylang. El formato sigue el espíritu de
 [Keep a Changelog](https://keepachangelog.com/) y el versionado es
 [SemVer](https://semver.org/) (la versión del lenguaje y la de la stdlib van juntas; ver `SPEC.md` §12).
 
-## Sin publicar
+## 1.27.126 — 2026-12-06
 
 - **`ui.authenticate(reason)` y `ui.authentication_kind()`** (ray-giftcard #566). Piden al dueño
   del dispositivo que se autentique con lo que el sistema tenga: Face ID o Touch ID y, si
@@ -14,7 +14,9 @@ Todas las versiones notables de raylang. El formato sigue el espíritu de
   datos guardados. En iOS y Android hay que regenerar el proyecto con `ray bundle`.
 - **`ray fmt` deja `else if let …` encadenado.** Tras un `if`, lo metía en un bloque `else { … }`
   con el cuerpo un nivel a la izquierda, y al formatear otra vez el resultado cambiaba: un
-  proyecto con `ray fmt` en CI no llegaba a quedarse quieto.
+  proyecto con `ray fmt` en CI no llegaba a quedarse quieto. Y un `if let` que no cabe en su
+  línea se expande como un `if`, lleve o no `else if` detrás (antes se quedaba en una línea
+  larga).
 
 ## 1.27.125 — 2026-12-06
 

@@ -314,15 +314,12 @@ momento. La app no ve la huella, la cara ni el código: solo el sí o el no.
 ### Cámara y micrófono de la página en iOS (ray-giftcard #567)
 
 El permiso lo da iOS, una vez, a la app. Además WebKit pregunta por cada captura de la página;
-el shell contesta esa segunda pregunta por la página **propia** del programa y solo por ella:
+el shell contesta esa segunda pregunta solo por `ray://app`: los recursos que el programa
+montó, servidos por el esquema del propio shell, que ninguna otra app ni web puede servir.
+Tienen que serlo la página de arriba y el marco que pide.
 
-- `ray://app` (los recursos montados), o
-- `http` en loopback en un puerto que el programa abrió con `ui.open` (su servidor local).
-
-Tienen que serlo la página de arriba y el marco que pide. Una web remota, aunque el programa
-la haya abierto, y cualquier otro puerto de loopback (iOS no aísla `localhost` entre apps)
-siguen con la pregunta de WebKit. Queda a cargo del programa que su servidor local no sirva
-HTML ajeno: lo que sirva en ese puerto hereda la cámara de la app.
+Una web remota, aunque el programa la haya abierto, y cualquier `http` en loopback (iOS no
+aísla `localhost` entre apps) siguen con la pregunta de WebKit.
 
 ### Política de dependencias
 

@@ -24315,8 +24315,7 @@ implementa `webView:requestMediaCapturePermissionForOrigin:initiatedByFrame:type
 
 **Qué se hizo.** El shell tiene ahora un `RayUIDelegate` que solo implementa ese método, y
 concede (`WKPermissionDecisionGrant`) cuando la página de arriba y el marco que pide son
-«propios»: `ray://app` (los recursos montados) o `http` en loopback en un puerto que el
-programa abrió con `ui.open` (su servidor local). Cualquier otro
+`ray://app` (los recursos montados, servidos por el esquema del shell). Cualquier otro
 origen (una web remota, un iframe ajeno) sigue con la pregunta de WebKit. El permiso de verdad lo sigue
 dando iOS, una vez, con `NSCameraUsageDescription` o `NSMicrophoneUsageDescription`: conceder
 aquí no salta esa pregunta, solo quita la segunda.
@@ -24361,3 +24360,16 @@ WebKit trata como contexto seguro) concede sin diálogo; y la misma página serv
 puerto de loopback del mismo programa, al que la primera navega, se queda en «Allow
 "127.0.0.1" to use your camera?». Sigue sin probar en un iPhone.
 
+**Tercera tanda: loopback retirado.** La regla del puerto volvió con cuatro huecos más: el
+puerto se hacía propio por pasar por `ui.open`, no por ser del programa (una URL de fuera lo
+blanqueaba); valía para cualquier alias de loopback, no para el host abierto; el conjunto solo
+crecía; y `RAY_DEV_FRONTEND_URL` en el simulador (`localhost`) sí quedaba concedido, al revés
+de lo escrito arriba. Tres tandas seguidas con graves en la misma pieza: se retira. La
+concesión es solo para `ray://app`, que no puede servir nadie más que el shell; es lo que usa
+ray-giftcard y lo que no recibió hallazgos en dos tandas. Un servidor local en loopback y el
+frontend de desarrollo siguen con la pregunta de WebKit, como antes de este arreglo. Si hace
+falta loopback, la base correcta es que el runtime diga qué sockets escucha el programa (host
+y puerto exactos, retirados al cerrar), no lo que pasó por `ui.open`: anotado en IDEAS. Lo
+dicho arriba sobre loopback y sobre el test por igualdad queda como historia. Verificado en el
+simulador con la regla final: `ray://app` concede dos veces sin diálogo, y un servidor local
+en `http://127.0.0.1:<puerto>` abierto con `ui.open` se queda en la pregunta de WebKit.

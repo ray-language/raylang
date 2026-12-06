@@ -280,33 +280,13 @@ static UIColor *rayLastBackground = nil; // M447: el WindowOptions.background de
 // programa recibe el permiso sin esa pregunta: el permiso de verdad lo da iOS, una vez, con
 // `NSCameraUsageDescription` / `NSMicrophoneUsageDescription`.
 //
-// «Propia» es lo que el programa sirve DESDE el dispositivo: `ray://app` (sus recursos
-// montados) o su servidor local, que es `http` en loopback Y en un puerto que el programa abrió
-// con `ui.open` (iOS no aísla loopback entre apps: otro puerto puede ser de cualquiera). No es
-// «la URL que abrió»: un programa que abre una web ajena (un login, un navegador) no le regala
-// la cámara. Todo lo demás, y cualquier componente que falte, sigue con la pregunta de WebKit.
-static NSMutableSet<NSNumber *> *rayOwnPorts = nil; // solo en el hilo principal
-
-static BOOL rayLoopbackHost(NSString *host) {
-    return [host isEqualToString:@"127.0.0.1"] || [host isEqualToString:@"localhost"]
-        || [host isEqualToString:@"[::1]"] || [host isEqualToString:@"::1"];
-}
-
-// `ui.open` de una URL del servidor local del programa: su puerto pasa a ser propio.
-static void rayNoteOwnPort(NSURL *url) {
-    NSString *host = url.host.lowercaseString;
-    if (host.length == 0 || ![url.scheme.lowercaseString isEqualToString:@"http"] || !rayLoopbackHost(host)) { return; }
-    if (rayOwnPorts == nil) { rayOwnPorts = [NSMutableSet new]; }
-    [rayOwnPorts addObject:@(url.port != nil ? url.port.integerValue : 80)];
-}
-
+// «Propia» es SOLO `ray://app`: los recursos que el programa montó, servidos por el esquema del
+// shell, que nadie más puede servir. No es «la URL que abrió» (una web ajena heredaría la
+// cámara) ni loopback (iOS no lo aísla entre apps). Todo lo demás, y cualquier componente que
+// falte, sigue con la pregunta de WebKit.
 static BOOL rayOwnOrigin(WKSecurityOrigin *origin) {
-    NSString *scheme = origin.protocol.lowercaseString;
-    NSString *host = origin.host.lowercaseString;
-    if (scheme.length == 0 || host.length == 0) { return NO; }
-    if ([scheme isEqualToString:@"ray"]) { return [host isEqualToString:@"app"]; }
-    if (![scheme isEqualToString:@"http"] || !rayLoopbackHost(host)) { return NO; }
-    return [rayOwnPorts containsObject:@(origin.port != 0 ? origin.port : 80)];
+    return [origin.protocol.lowercaseString isEqualToString:@"ray"]
+        && [origin.host.lowercaseString isEqualToString:@"app"];
 }
 
 @interface RayUIDelegate : NSObject <WKUIDelegate>
@@ -404,7 +384,6 @@ static void ray_open(const char *title, const char *url) {
     UIColor *bg = rayColorFromHex(ray_ui_open_background()); // válido solo durante la llamada
     dispatch_async(dispatch_get_main_queue(), ^{
       rayLastURL = u;
-      rayNoteOwnPort([NSURL URLWithString:u]); // ray-giftcard #567
       if (bg != nil) { // pepa #334: lo que se ve hasta que la página pinta (y detrás de ella)
         rayLastBackground = bg;
         rayWebView.window.backgroundColor = bg;
@@ -2316,31 +2295,6 @@ pub fn write_project(
 }
 
 #[cfg(test)]
-const OWN_ORIGIN_RULE: &str = r#"static BOOL rayLoopbackHost(NSString *host) {
-    return [host isEqualToString:@"127.0.0.1"] || [host isEqualToString:@"localhost"]
-        || [host isEqualToString:@"[::1]"] || [host isEqualToString:@"::1"];
-}
-
-// `ui.open` de una URL del servidor local del programa: su puerto pasa a ser propio.
-static void rayNoteOwnPort(NSURL *url) {
-    NSString *host = url.host.lowercaseString;
-    if (host.length == 0 || ![url.scheme.lowercaseString isEqualToString:@"http"] || !rayLoopbackHost(host)) { return; }
-    if (rayOwnPorts == nil) { rayOwnPorts = [NSMutableSet new]; }
-    [rayOwnPorts addObject:@(url.port != nil ? url.port.integerValue : 80)];
-}
-
-static BOOL rayOwnOrigin(WKSecurityOrigin *origin) {
-    NSString *scheme = origin.protocol.lowercaseString;
-    NSString *host = origin.host.lowercaseString;
-    if (scheme.length == 0 || host.length == 0) { return NO; }
-    if ([scheme isEqualToString:@"ray"]) { return [host isEqualToString:@"app"]; }
-    if (![scheme isEqualToString:@"http"] || !rayLoopbackHost(host)) { return NO; }
-    return [rayOwnPorts containsObject:@(origin.port != 0 ? origin.port : 80)];
-}
-
-"#;
-
-#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -2385,11 +2339,10 @@ mod tests {
         // ray-giftcard #567: el shell contesta la petición de cámara de su propia página.
         assert!(SCENE_DELEGATE_M.contains("rayWebView.UIDelegate = rayUIDelegate;") && SCENE_DELEGATE_M.contains("requestMediaCapturePermissionForOrigin:"));
         assert!(SCENE_DELEGATE_M.contains("decisionHandler(own ? WKPermissionDecisionGrant : WKPermissionDecisionPrompt);"));
-        // Solo lo que el programa sirve desde el dispositivo: nunca «la URL que abrió». La regla
-        // entera queda fijada: aflojarla (otro esquema, otro host, sin puerto) rompe este test.
-        let own = &SCENE_DELEGATE_M[SCENE_DELEGATE_M.find("static BOOL rayLoopbackHost").unwrap()..SCENE_DELEGATE_M.find("@interface RayUIDelegate").unwrap()];
-        assert_eq!(own, OWN_ORIGIN_RULE);
-        assert!(SCENE_DELEGATE_M.contains("rayNoteOwnPort([NSURL URLWithString:u]);"));
+        // Solo `ray://app`: ni «la URL que abrió» ni loopback ni web alguna.
+        let own = &SCENE_DELEGATE_M[SCENE_DELEGATE_M.find("static BOOL rayOwnOrigin").unwrap()..SCENE_DELEGATE_M.find("@interface RayUIDelegate").unwrap()];
+        assert!(own.contains("isEqualToString:@\"ray\"]") && own.contains("isEqualToString:@\"app\"]"));
+        assert!(!own.contains("rayLastURL") && !own.contains("http") && !own.contains("127.0.0.1") && !own.contains("localhost") && !own.contains("||"));
         assert!(SCENE_DELEGATE_M.contains("rayOwnOrigin(origin) && frame != nil && rayOwnOrigin(frame.securityOrigin)"));
         // ray-giftcard #555: la hoja de compartir no se da por fallida tras presentarla.
         assert!(!SCENE_DELEGATE_M.contains("sheet.presentingViewController == nil"));

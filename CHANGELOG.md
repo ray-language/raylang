@@ -9,9 +9,8 @@ Todas las versiones notables de raylang. El formato sigue el espíritu de
 - **iOS ya no vuelve a preguntar por la cámara en cada `getUserMedia`** (ray-giftcard #567). Con
   el permiso de iOS concedido, WebKit ponía además su propio diálogo («¿Permitir que la app use
   la cámara?») cada vez que la página abría la cámara, y otra vez tras cerrar y abrir la app. El
-  shell contesta ahora esa petición por la página del propio programa (`ray://app` o su servidor
-  local en loopback, en el puerto que abrió con `ui.open`; una web remota abierta en el webview
-  sigue con la pregunta): iOS pregunta
+  shell contesta ahora esa petición por la página del propio programa (solo `ray://app`, los recursos
+  montados; un servidor local en loopback o una web remota siguen con la pregunta): iOS pregunta
   una vez, la suya, y nada más. Lo mismo con el micrófono. Hay que regenerar el proyecto con
   `ray bundle --ios`.
 

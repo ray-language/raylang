@@ -24373,3 +24373,9 @@ y puerto exactos, retirados al cerrar), no lo que pasó por `ui.open`: anotado e
 dicho arriba sobre loopback y sobre el test por igualdad queda como historia. Verificado en el
 simulador con la regla final: `ray://app` concede dos veces sin diálogo, y un servidor local
 en `http://127.0.0.1:<puerto>` abierto con `ui.open` se queda en la pregunta de WebKit.
+
+**Cuarta tanda: sin graves.** Dos ajustes: el origen se compara exacto (`ray`, `app`, sin
+puerto), como lo resuelve el esquema, y el test cubre hasta el final del delegado. Lo demás se
+documenta en SECURITY.md como responsabilidad del programa: lo que sirva bajo `ray://app`
+(un directorio montado con contenido ajeno, scripts de terceros) hereda cámara y micrófono,
+igual que ya hereda `window.ray`.

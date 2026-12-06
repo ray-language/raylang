@@ -321,6 +321,13 @@ Tienen que serlo la página de arriba y el marco que pide.
 Una web remota, aunque el programa la haya abierto, y cualquier `http` en loopback (iOS no
 aísla `localhost` entre apps) siguen con la pregunta de WebKit.
 
+Lo que esto deja a cargo del programa: **todo lo que sirva bajo `ray://app` hereda la cámara y
+el micrófono de la app** (los dos: la concesión no distingue), igual que ya hereda el puente
+`window.ray`. Montar ahí un directorio con contenido que no es suyo (descargas, archivos del
+usuario) o cargar scripts de terceros en su página les da esa capacidad. Se mira la página de
+arriba y el marco que pide, no los intermedios: un marco `ray://app` dentro de un iframe ajeno
+que la propia página incrustó también recibe la concesión.
+
 ### Política de dependencias
 
 raylang **no** es cero-dependencias: es **dependencias escogidas, acotadas y justificadas**. La

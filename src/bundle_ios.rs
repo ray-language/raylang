@@ -285,8 +285,9 @@ static UIColor *rayLastBackground = nil; // M447: el WindowOptions.background de
 // cámara) ni loopback (iOS no lo aísla entre apps). Todo lo demás, y cualquier componente que
 // falte, sigue con la pregunta de WebKit.
 static BOOL rayOwnOrigin(WKSecurityOrigin *origin) {
-    return [origin.protocol.lowercaseString isEqualToString:@"ray"]
-        && [origin.host.lowercaseString isEqualToString:@"app"];
+    // Exacto, como el que resuelve `ray://app/…`: otro host, otras mayúsculas u otro puerto no.
+    return [origin.protocol isEqualToString:@"ray"] && [origin.host isEqualToString:@"app"]
+        && origin.port == 0;
 }
 
 @interface RayUIDelegate : NSObject <WKUIDelegate>
@@ -2340,8 +2341,12 @@ mod tests {
         assert!(SCENE_DELEGATE_M.contains("rayWebView.UIDelegate = rayUIDelegate;") && SCENE_DELEGATE_M.contains("requestMediaCapturePermissionForOrigin:"));
         assert!(SCENE_DELEGATE_M.contains("decisionHandler(own ? WKPermissionDecisionGrant : WKPermissionDecisionPrompt);"));
         // Solo `ray://app`: ni «la URL que abrió» ni loopback ni web alguna.
-        let own = &SCENE_DELEGATE_M[SCENE_DELEGATE_M.find("static BOOL rayOwnOrigin").unwrap()..SCENE_DELEGATE_M.find("@interface RayUIDelegate").unwrap()];
-        assert!(own.contains("isEqualToString:@\"ray\"]") && own.contains("isEqualToString:@\"app\"]"));
+        // La porción llega hasta el final del delegado: tampoco ahí cabe una rama más.
+        let from = SCENE_DELEGATE_M.find("static BOOL rayOwnOrigin").unwrap();
+        let body = from + SCENE_DELEGATE_M[from..].find("@implementation RayUIDelegate").unwrap();
+        let own = &SCENE_DELEGATE_M[from..body + SCENE_DELEGATE_M[body..].find("@end").unwrap()];
+        assert!(own.contains("[origin.protocol isEqualToString:@\"ray\"] && [origin.host isEqualToString:@\"app\"]") && own.contains("&& origin.port == 0;"));
+        assert!(own.contains("BOOL own = rayOwnOrigin(origin) && frame != nil && rayOwnOrigin(frame.securityOrigin);"));
         assert!(!own.contains("rayLastURL") && !own.contains("http") && !own.contains("127.0.0.1") && !own.contains("localhost") && !own.contains("||"));
         assert!(SCENE_DELEGATE_M.contains("rayOwnOrigin(origin) && frame != nil && rayOwnOrigin(frame.securityOrigin)"));
         // ray-giftcard #555: la hoja de compartir no se da por fallida tras presentarla.

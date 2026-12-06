@@ -4,6 +4,15 @@ Todas las versiones notables de raylang. El formato sigue el espíritu de
 [Keep a Changelog](https://keepachangelog.com/) y el versionado es
 [SemVer](https://semver.org/) (la versión del lenguaje y la de la stdlib van juntas; ver `SPEC.md` §12).
 
+## Sin publicar
+
+- **iOS ya no vuelve a preguntar por la cámara en cada `getUserMedia`** (ray-giftcard #567). Con
+  el permiso de iOS concedido, WebKit ponía además su propio diálogo («¿Permitir que la app use
+  la cámara?») cada vez que la página abría la cámara, y otra vez tras cerrar y abrir la app. El
+  shell contesta ahora esa petición por la página del propio programa: iOS pregunta una vez, la
+  suya, y nada más. Lo mismo con el micrófono. Hay que regenerar el proyecto con
+  `ray bundle --ios`.
+
 ## 1.27.126 — 2026-12-06
 
 - **`ui.authenticate(reason)` y `ui.authentication_kind()`** (ray-giftcard #566). Piden al dueño

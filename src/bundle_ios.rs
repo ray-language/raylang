@@ -274,6 +274,33 @@ static WKWebView *rayWebView = nil;
 static NSString *rayLastURL = nil;
 static UIColor *rayLastBackground = nil; // M447: el WindowOptions.background del programa (sobrevive a la escena)
 
+// ray-giftcard #567: la cámara y el micrófono de `getUserMedia`. Sin este delegado WebKit
+// pregunta él mismo en CADA `getUserMedia` nuevo («¿Permitir que "app" use la cámara?»), también
+// con el permiso de iOS ya concedido, y no lo recuerda entre arranques. La página del propio
+// programa (el origen de la URL que abrió: `ray://app`, su servidor local o el de desarrollo)
+// recibe el permiso sin esa pregunta: el permiso de verdad lo da iOS, una vez, con
+// `NSCameraUsageDescription` / `NSMicrophoneUsageDescription`. Cualquier otro origen (web
+// ajena a la que la página haya navegado, un iframe) sigue con la pregunta de WebKit.
+@interface RayUIDelegate : NSObject <WKUIDelegate>
+@end
+
+@implementation RayUIDelegate
+- (void)webView:(WKWebView *)webView requestMediaCapturePermissionForOrigin:(WKSecurityOrigin *)origin
+    initiatedByFrame:(WKFrameInfo *)frame
+    type:(WKMediaCaptureType)type
+    decisionHandler:(void (^)(WKPermissionDecision decision))decisionHandler {
+    NSURL *own = rayLastURL != nil ? [NSURL URLWithString:rayLastURL] : nil;
+    BOOL same = own != nil && frame.isMainFrame
+        && [origin.protocol caseInsensitiveCompare:(own.scheme ?: @"")] == NSOrderedSame
+        && [origin.host caseInsensitiveCompare:(own.host ?: @"")] == NSOrderedSame
+        && origin.port == own.port.integerValue;
+    decisionHandler(same ? WKPermissionDecisionGrant : WKPermissionDecisionPrompt);
+}
+@end
+
+// El webview no retiene su `UIDelegate`.
+static RayUIDelegate *rayUIDelegate = nil;
+
 // M382: `ui.pick_file*` → UIDocumentPickerViewController en modo COPIA (`asCopy:YES`): el
 // sistema deja una copia en el tmp de la app y las rutas que vuelven se leen con std/fs sin
 // permisos de alcance. El delegate vive en una estática mientras el picker está en pantalla.
@@ -1176,6 +1203,8 @@ static void ray_request(long long id, const char *op, const char *arg) {
                                              injectionTime:WKUserScriptInjectionTimeAtDocumentStart
                                           forMainFrameOnly:YES]];
     rayWebView = [[WKWebView alloc] initWithFrame:vc.view.bounds configuration:cfg];
+    if (rayUIDelegate == nil) { rayUIDelegate = [RayUIDelegate new]; }
+    rayWebView.UIDelegate = rayUIDelegate; // ray-giftcard #567: la cámara sin la pregunta de WebKit
     // pepa #328: UIKit ajustaba los insets del scroll por las zonas seguras y WebKit encogía el
     // viewport (759 pt en vez de 852 con la isla dinámica): la página ya reserva las zonas con
     // env(safe-area-inset-*) y viewport-fit=cover, así que el webview ocupa la pantalla entera.
@@ -2301,6 +2330,9 @@ mod tests {
         assert!(SCENE_DELEGATE_M.contains("if (!message.frameInfo.isMainFrame)"), "isMainFrame guard");
         // ray-giftcard #559: sin esto el iPhone ignora `playsinline`.
         assert!(SCENE_DELEGATE_M.contains("cfg.allowsInlineMediaPlayback = YES;"));
+        // ray-giftcard #567: el shell contesta la petición de cámara de su propia página.
+        assert!(SCENE_DELEGATE_M.contains("rayWebView.UIDelegate = rayUIDelegate;") && SCENE_DELEGATE_M.contains("requestMediaCapturePermissionForOrigin:"));
+        assert!(SCENE_DELEGATE_M.contains("decisionHandler(same ? WKPermissionDecisionGrant : WKPermissionDecisionPrompt);"));
         // ray-giftcard #555: la hoja de compartir no se da por fallida tras presentarla.
         assert!(!SCENE_DELEGATE_M.contains("sheet.presentingViewController == nil"));
         // Y la guarda va ANTES de leer el body.

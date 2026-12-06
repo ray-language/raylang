@@ -1306,7 +1306,16 @@ Tres capas (catálogo completo en [`REFERENCE.md`](REFERENCE.md#10-la-biblioteca
    `place_at`. Si la página lleva su propio tema claro/oscuro, `ui.set_appearance(h, "dark")`
    (o `"light"`/`"system"`; `h = 0` para toda la app) hace que los menús contextuales, los
    diálogos y la barra de título nativos lo sigan. `ui.rename_menu("File", "Archivo")` traduce la
-   barra de menús sin reiniciar.
+   barra de menús sin reiniciar. Los colores que piden el fondo, la barra de título y el acento
+   pueden ser los que calcula la página (`getComputedStyle(el).backgroundColor` tal cual:
+   `rgb()`, `hsl()`, `oklch()`…). Una ventana avisa con el evento `"fullscreen"` cuando entra o
+   sale de pantalla completa, y `ui.is_fullscreen(h)` lo dice en cualquier momento.
+   `ui.backend()` dice con qué se abren las ventanas (`"native"`, `"headless"` o `"http"`), y la
+   página lo lee en `window.ray.backend`: con `RAY_UI_BACKEND=http` los diálogos y menús nativos
+   no se ven en el navegador y conviene dibujarlos en la página. Para una ventana que muestra web
+   ajena con un script tuyo dentro, `bridge = "script"` en sus opciones deja a la página sin
+   `window.ray` y le da al script un `ray` privado; el detalle y sus límites, en el
+   [handbook](handbook/windows.md).
 
    Lo que un programa suele acabar escribiendo a mano ya está: `regex.escape(s)` vuelve literal
    un texto dentro de un patrón; `url.normalize(s)` deja dos grafías del mismo recurso iguales

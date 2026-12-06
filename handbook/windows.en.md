@@ -545,7 +545,8 @@ None of that goes through a shell, except `notify-send` on Linux.
 - **Tests without a display.** `ray test` uses a headless backend: opening windows, installing
   menus and calling dialogs work in CI. A dialog answers its first button, or the index in
   `RAY_UI_ANSWER`; `RAY_UI_PICK` gives the path for file dialogs, and `RAY_UI_MSG` injects a
-  message from the page. `RAY_UI_BACKEND=headless` turns that backend on for any run.
+  message from the page (`RAY_UI_SCRIPT_MSG`, one from the user script of a window with
+  `bridge = "script"`). `RAY_UI_BACKEND=headless` turns that backend on for any run.
 - **The page in a browser.** With `RAY_UI_BACKEND=http` the program runs without windows and
   serves its `ray://app` pages on `http://127.0.0.1:<port>/`, with `window.ray` working. Open
   that address in a browser, or drive it with a headless one (Playwright), and you test the page
@@ -575,4 +576,4 @@ subsystem out of a binary that opens no windows.
 
 The notes leave the device: a [**server-rendered site**](ssr.en.md).
 
-<!-- sync: sha256:1a275145beba -->
+<!-- sync: sha256:6b39a5ef9300 -->

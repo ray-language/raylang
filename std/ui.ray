@@ -53,7 +53,8 @@ from std/json import Json;
 /// transition ends; there the traffic lights are gone while in full screen, so a page that
 /// reserves room for them can take it back.
 /// In headless mode opening a window produces no event; `focus(h)` emits "focused", the
-/// env var RAY_UI_MSG injects one "message" per opened window, and RAY_UI_OPEN (paths
+/// env var RAY_UI_MSG injects one "message" per opened window (from its PAGE: a window with
+/// `bridge = "script"` drops it; RAY_UI_SCRIPT_MSG injects one from its user script), and RAY_UI_OPEN (paths
 /// separated by `:`) injects the "open" events once per process (tests).
 pub struct UiEvent {
     kind: string,
@@ -1360,7 +1361,9 @@ pub fn save_file(suggested: string) -> Result<Option<string>, string> {
 /// Brings an already open window to the front and gives it focus (M229): `makeKeyAndOrderFront`
 /// on macOS (and the app is activated), `gtk_window_present` on GTK, restore + foreground on
 /// Windows. Use it when a menu item targets a window that is open but behind another one;
-/// `eval_js(h, "window.focus()")` only focuses the document, not the native window.
+/// `eval_js(h, "window.focus()")` only focuses the document, not the native window. The
+/// keyboard goes to the window's own page: if the user was typing in a view of that window,
+/// the caret leaves the view (`focus(view)` puts it back).
 ///
 /// A process started OUTSIDE the graphical session (an ssh shell, a CI runner, an agent's
 /// terminal) cannot be activated by the window server: the window opens but stays

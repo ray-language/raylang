@@ -147,8 +147,7 @@ pub fn reply(window: i64, id: i64, value: &str, as_json: bool) -> Result<(), Str
         // (un error de sintaxis en el `user_script` tira el script entero, con la función de
         // entrega), la página puede definir la suya y recibirla. Por eso solo se contesta a una
         // petición que llegó FIRMADA de esa ventana: sin script instalado no hay ninguna.
-        // Headless no evalúa nada ni recibe peticiones firmadas: ahí no se exige.
-        if !headless() && !script_requests().lock().unwrap().remove(&(window, id)) {
+        if !script_requests().lock().unwrap().remove(&(window, id)) {
             return Err(format!("ui: no pending request {id} from the script of this window"));
         }
         js.push_str("window.");
@@ -160,7 +159,12 @@ pub fn reply(window: i64, id: i64, value: &str, as_json: bool) -> Result<(), Str
         js.push(',');
         js_string_literal(value, &mut js);
         js.push_str(if as_json { ",true)" } else { ",false)" });
-        return eval_js(window, &js);
+        let sent = eval_js(window, &js);
+        if sent.is_err() {
+            // No salió: la petición sigue pendiente.
+            script_requests().lock().unwrap().insert((window, id));
+        }
+        return sent;
     }
     js.push_str(if as_json { "window.ray._deliver_json(" } else { "window.ray._deliver(" });
     js.push_str(&id.to_string());
@@ -676,6 +680,9 @@ fn script_requests() -> &'static Mutex<std::collections::HashSet<(i64, i64)>> {
     SET.get_or_init(Default::default)
 }
 
+/// Cuántas peticiones del modo script pueden estar pendientes a la vez (todas las ventanas).
+const SCRIPT_REQUESTS_CAP: usize = 65536;
+
 fn bridge_key(id: i64) -> Option<String> {
     bridge_keys().lock().unwrap().get(&id).cloned()
 }
@@ -727,22 +734,32 @@ fn random_key() -> String {
 /// propio (la hora y un sorteo, tomados antes de que corra la página). El programa anota las
 /// peticiones pendientes por (ventana, número), y con la cuenta desde 1 la petición de un
 /// documento nuevo se confundía con la que dejó pendiente el anterior tras una navegación.
+/// Las piezas privadas (la clave, el `postMessage` guardado, las tablas) viven en una función
+/// aparte que solo devuelve `ray`; el script del programa corre en otra, hermana, y lo recibe
+/// como parámetro (en modo estricto `arguments` no se lee desde fuera). Así una variable del
+/// script que se llame como una de las privadas no las pisa ni las lee.
+/// Al instalarse en un documento, el `ray` privado avisa (`PRIVATE_DOCUMENT`, firmado): las
+/// peticiones que el documento anterior dejó pendientes ya no tienen a quién contestar.
 /// Lo que el modo estricto NO cierra, y está documentado: el script comparte mundo con la
 /// página. Una función suya que él mismo entregue a la página (un `addEventListener`, un
 /// callback) la puede llamar la página, y lo que lea del DOM es palabra de la página.
 fn private_script_source(key: &str, script: &str) -> String {
     format!(
-        "(function(){{\"use strict\";var K=\"{key}\",w=window,h=(w.webkit&&w.webkit.messageHandlers&&w.webkit.messageHandlers.ray)||(w.chrome&&w.chrome.webview);if(!h)return;\
+        "(function(){{\"use strict\";var ray=(function(){{var K=\"{key}\",w=window,h=(w.webkit&&w.webkit.messageHandlers&&w.webkit.messageHandlers.ray)||(w.chrome&&w.chrome.webview);if(!h)return;\
 var post=h.postMessage.bind(h),S=JSON.stringify,P=JSON.parse,Pr=Promise,p=Object.create(null),n=(Date.now()%1000000000)*1000000+((Math.random()*1000000)|0);\
 function z(s){{s=\"\"+s;var i=0,o,c;for(;i<s.length;i=i+1)if(s[i]===\"\\u0000\")break;if(i===s.length)return s;\
 o=\"\";for(i=0;i<s.length;i=i+1){{c=s[i];if(c!==\"\\u0000\")o=o+c}}return o}}\
 function e(t){{return z(typeof t===\"string\"?t:S(t))}}function q(s){{post(\"\\u0001k\"+K+\"\\u0001\"+s)}}\
-var ray={{send:function(t){{q(e(t))}},request:function(t){{n=n+1;var i=n;return new Pr(function(r){{p[i]=r;q(\"\\u0001q\\u0001\"+i+\"\\u0001\"+e(t))}})}}}};\
 try{{Object.defineProperty(w,\"{hook}\",{{value:function(k,i,v,j){{if(k!==K)return;var r=p[i];if(r){{delete p[i];r(j?P(v):v)}}}}}})}}catch(x){{}}\
-(function(){{\n{script}\n}})()}})();",
+q(\"\\u0001d\");\
+return {{send:function(t){{q(e(t))}},request:function(t){{n=n+1;var i=n;return new Pr(function(r){{p[i]=r;q(\"\\u0001q\\u0001\"+i+\"\\u0001\"+e(t))}})}}}}}})();if(!ray)return;\
+(function(ray){{\n{script}\n}})(ray)}})();",
         hook = PRIVATE_DELIVER,
     )
 }
+
+/// Lo primero que el `ray` privado manda en cada documento (firmado): «documento nuevo».
+const PRIVATE_DOCUMENT: &str = "\u{1}d";
 
 /// El nombre de la función de `window` por la que llegan las respuestas en modo script.
 const PRIVATE_DELIVER: &str = "__ray_deliver";
@@ -818,11 +835,23 @@ fn push_page_message(id: i64, body: &str) {
     // Una ventana ya cerrada tampoco habla: su página sigue viva hasta que muere la ventana nativa.
     // ray-surf #551: en modo script solo cuenta lo que firma el `ray` privado del user script.
     if let Some(accepted) = accepted_page_message(id, body) {
-        // Una petición firmada queda anotada: es a lo único que `reply` contesta en modo script.
-        if let Some(request) = accepted.strip_prefix("\u{1}q\u{1}").and_then(|r| r.split('\u{1}').next()).and_then(|n| n.parse::<i64>().ok())
-            && bridge_keys().lock().unwrap().contains_key(&id)
-        {
-            script_requests().lock().unwrap().insert((id, request));
+        if bridge_keys().lock().unwrap().contains_key(&id) {
+            let mut pending = script_requests().lock().unwrap();
+            // Un documento nuevo: lo que el anterior dejó pendiente ya no se contesta. No es
+            // un mensaje para el programa.
+            if accepted == PRIVATE_DOCUMENT {
+                pending.retain(|(window, _)| *window != id);
+                return;
+            }
+            // Una petición firmada queda anotada: es a lo único que `reply` contesta en modo
+            // script. Con un tope: un script que pide sin parar a un programa que no contesta
+            // no hace crecer la tabla sin límite (se olvidan las de esa ventana).
+            if let Some(request) = accepted.strip_prefix("\u{1}q\u{1}").and_then(|r| r.split('\u{1}').next()).and_then(|n| n.parse::<i64>().ok()) {
+                if pending.len() >= SCRIPT_REQUESTS_CAP {
+                    pending.retain(|(window, _)| *window != id);
+                }
+                pending.insert((id, request));
+            }
         }
         push_event("message", id, accepted);
     }
@@ -3243,6 +3272,15 @@ fn open_registered(id: i64, title: &str, url: &str, opts: &WindowOptions) -> Res
             && !msg.is_empty()
         {
             push_page_message(id, &msg);
+        }
+        // Y lo que mandaría el `ray` privado del user script de una ventana en modo script
+        // (`RAY_UI_MSG` es de la PÁGINA, y ahí se descarta): entra firmado, por el mismo
+        // camino que en una ventana real, para poder probar quien lo recibe y contesta.
+        if let Ok(msg) = std::env::var("RAY_UI_SCRIPT_MSG")
+            && !msg.is_empty()
+            && let Some(key) = bridge_key(id)
+        {
+            push_page_message(id, &format!("\u{1}k{key}\u{1}{msg}"));
         }
         headless_inject_open_once();
         return Ok(());
@@ -16622,7 +16660,7 @@ delete Object.prototype.toJSON;
 setTimeout(function () {
   const forged = sent.filter(function (m) { return m.indexOf('forged') >= 0; });
   const key = leaked.filter(function (a) { return a === 'KEY' || (a && typeof a === 'object' && a.send); });
-  const want = ['\u0001kKEY\u0001{"a":1}', '\u0001kKEY\u0001\u0001q\u0001' + request + '\u0001{"q":1}'];
+  const want = ['\u0001kKEY\u0001\u0001d', '\u0001kKEY\u0001{"a":1}', '\u0001kKEY\u0001\u0001q\u0001' + request + '\u0001{"q":1}'];
   if (request > 1000000 && forged.length === 0 && key.length === 0 && JSON.stringify(sent) === JSON.stringify(want) && window.got === 1) console.log('OK');
   else console.log('BROKEN', JSON.stringify({ sent: sent, forged: forged.length, key: key.length, got: window.got }));
 }, 20);
@@ -16633,7 +16671,7 @@ setTimeout(function () {
     fn a_hostile_page_cannot_reach_the_key_or_the_private_send() {
         let dir = std::env::temp_dir().join(format!("ray_private_bridge_{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
-        let script = "function report(trusted, el) { var id = el.id; if (trusted) ray.send('ok:' + id); } report(false, window.el); var x = window.bait; ray.send({a:1}); ray.request({q:1}).then(function(v){ window.got = v.answer; });";
+        let script = "var K = 1, e = 2, n = 0, post = 3, p = 4; function report(trusted, el) { var id = el.id; if (trusted) ray.send('ok:' + id); } report(false, window.el); var x = window.bait; ray.send({a:1}); ray.request({q:1}).then(function(v){ window.got = v.answer; });";
         std::fs::write(dir.join("page.js"), HOSTILE_PAGE).unwrap();
         std::fs::write(dir.join("script.js"), private_script_source("KEY", script)).unwrap();
         let out = std::process::Command::new("node").arg(dir.join("page.js")).arg(dir.join("script.js")).output();

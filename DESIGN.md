@@ -24100,3 +24100,24 @@ por mensaje y la validación de color repetida son limpiezas sin efecto observab
 
 Sin cambiar: el formateador fuera de las cadenas «limpias» (CHANGELOG lo dice), la doble
 comprobación por mensaje y los bloques de AppKit repetidos.
+
+**Séptima tanda.** Nada de seguridad. Tres cambios en el modo script y dos de documentación:
+
+- El script del programa estaba anidado en la función de las piezas privadas: una variable
+  suya sin declarar que se llamara `e`, `n` o `post` las pisaba en vez de dar el error del modo
+  estricto, y podía leer la clave como variable libre. Las piezas privadas viven ahora en una
+  función aparte que solo devuelve `ray`, y el script lo recibe como parámetro (lo que el modo
+  estricto ya permite sin exponerlo).
+- La tabla de peticiones pendientes solo menguaba al contestar o al cerrar la ventana. El `ray`
+  privado avisa al instalarse en cada documento y el runtime olvida las del anterior; hay un
+  tope, y una respuesta que no llegó a evaluarse deja la petición pendiente.
+- `RAY_UI_SCRIPT_MSG`. La revisión llevaba cinco tandas señalando que una app en modo script
+  no puede probar su manejador sin pantalla: `RAY_UI_MSG` es un mensaje de la página, y ahí se
+  descarta (que es lo que prueba el aislamiento, por eso no se tocó). La variable nueva inyecta
+  uno del user script, firmado, por el camino real. Con ella headless deja de ser una
+  excepción: `reply` exige también allí una petición pendiente.
+- MANUAL.md recoge la superficie de estos lotes, y la doc de `ui.focus` dice que el teclado
+  pasa a la página de la ventana.
+
+Sin cambiar: el alfa parcial (documentado), el triple estado del parseo de color, las sueltas
+de Windows en modo script, la doble comprobación por mensaje y los bloques de AppKit repetidos.

@@ -38,7 +38,9 @@ Todas las versiones notables de raylang. El formato sigue el espíritu de
   `window.ray`, pero la página seguía alcanzando el canal nativo de debajo y sus mensajes
   llegaban igual; la app tenía que firmarlos a mano. En macOS, Linux y Windows; en iOS y
   Android, cuyos shells dan siempre `window.ray` a la página, abrir así es `Err`. El script
-  corre en modo estricto, y `ui.reply` solo contesta a peticiones que ese script hizo.
+  corre en modo estricto, y `ui.reply` solo contesta a peticiones que ese script hizo. En las
+  pruebas sin pantalla, `RAY_UI_SCRIPT_MSG` inyecta un mensaje de ese script (`RAY_UI_MSG` es
+  de la página, y una ventana así lo descarta).
 - **`ui.focus(ventana)` devuelve el teclado a la página de la ventana** (ray-surf #550). Tras
   `ui.focus(vista)` o un clic en una vista, enfocar la ventana la traía al frente pero el
   teclado seguía en la vista.

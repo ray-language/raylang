@@ -23876,3 +23876,69 @@ sustituir. El foco: en macOS y Windows `document.hasFocus()` de cada página cam
 espera tras `focus(vista)` y `focus(ventana)`. En Linux no se pudo comprobar (una ventana
 lanzada por ssh no recibe la activación del escritorio). La vista transparente no se ha visto:
 la pantalla del Mac estaba bloqueada.
+
+## 516. Hallazgos de la 1.27.124: compartir y vídeo en iOS, `temp_dir`, fondo de una vista, `ui.backend()`, comentarios en cadenas y colas tras `exit` (dic 2026)
+
+Siete hallazgos de ray-giftcard, ray-surf y ray-webos sobre la 1.27.124. Ninguno abre superficie
+grande; cada uno tenía su causa a la vista.
+
+**`ui.share` en iOS (ray-giftcard #555).** `rayShare` presentaba la hoja y acto seguido miraba
+`sheet.presentingViewController`, copiando lo que se hace con una alerta. Con
+`UIActivityViewController` en un iPhone ese puntero sigue en `nil` en ese instante aunque la hoja
+salga: la app recibía `Err` en 70 ms con la hoja a la vista. Ahora lo que impide presentar (el
+controlador de arriba sin ventana o cerrándose) se comprueba ANTES, y tras `present` es `Ok`. No
+se espera al `completion`: la petición del runtime es síncrona y la respuesta «se mostró» no
+aporta nada que la app pueda usar. Android no tenía el fallo (`startActivity` lanza si no puede).
+
+**Vídeo en línea en iOS (ray-giftcard #559).** `allowsInlineMediaPlayback` es `NO` por defecto en
+el iPhone y WebKit ignora `playsinline`. Se activa siempre: un shell de app no quiere el
+reproductor del sistema por encima de su página. No se toca
+`mediaTypesRequiringUserActionForPlayback`: un vídeo mudo y el de una captura ya arrancan solos,
+y abrir el autoplay con sonido es una decisión distinta.
+
+**`fs.temp_dir()` (ray-giftcard #556).** `std::env::temp_dir()` devuelve `$TMPDIR` tal cual, y en
+macOS e iOS acaba en `/`. Se recorre por componentes (`components().collect()`), que quita el
+separador final y deja intacta una raíz; igual en la VM y en lo que emite el transpilador.
+
+**El fondo de una vista (ray-surf #552).** `set_background` rechazaba las vistas. Ahora les manda
+una orden más (`ViewCmd::Background`): en macOS el relleno de la caja y, si hay página, lo mismo
+que a una ventana; en GTK el color del webview o del `GtkEventBox`; en Windows el camino de una
+ventana sin página (el HWND de la vista siempre borra de un color). Una vista transparente no
+tiene fondo: `Ok` y no cambia nada.
+
+**`ui.backend()` (ray-webos #553).** Con `RAY_UI_BACKEND=http` los diálogos contestan al
+instante (`RAY_UI_ANSWER`) y un menú no emite nunca su evento; la página que pide lo nativo por
+el puente se quedaba esperando. Se documenta qué hace cada pieza sin pantalla y se añade la
+consulta: `ui.backend()` en el programa y `window.ray.backend` en la página (`"native"` en el
+shim de escritorio y de los shells, `"http"` en el del servidor de páginas). Se descartó hacer
+que el backend http falle esas llamadas: rompería a quien hoy conduce sus tests con
+`RAY_UI_ANSWER`.
+
+**Comentarios en una cadena de métodos (ray-webos #554).** El formateador ya repartía una
+sentencia cuando la forma plana dejaba atrás comentarios interiores, pero `fmt_chain_wrapped` no
+los recogía, así que volvía a la plana y el comentario caía tras la expresión. Faltaba saber en
+qué línea está cada eslabón: el AST da a toda la cadena la posición del receptor. Se usa
+`field_name_pos`, que el parser ya llenaba para el hover del LSP (inicio de la expresión + nombre
+→ posiciones en orden); el eslabón n-ésimo de un nombre toma la n-ésima, contando los del
+receptor. Con eso, los comentarios en línea propia van encima de su eslabón y los de fin de línea
+vuelven al suyo.
+
+**Una cola tras `exit(…);` (ray-surf #565).** Que el cuerpo diverja dispensaba de comprobar el
+tipo del cuerpo entero, también el de una expresión final que sí estaba escrita. La VM nunca la
+ejecuta; el nativo la emite y rustc la tipa. Había dos salidas: no emitir código inalcanzable o
+tiparlo. Se eligió tiparlo (como Rust): es una regla, no un caso especial del backend, y un
+valor escrito con el tipo equivocado es casi siempre un error de quien lo escribió. La dispensa
+queda para un cuerpo sin expresión final o con una que también diverge. Es más estricto que
+antes: se comprobó que nada del repo ni ninguna de las 61 apps de `ray-apps` tenía el patrón.
+En tándem en `selfhost/checker.ray`. SPEC §7.
+
+**La cámara (ray-giftcard #557), solo documentada.** `getUserMedia` funciona en el shell de iOS
+(lo midió la app en un iPhone); el de Android no concede el permiso al WebView
+(`onPermissionRequest`) y no lo declara. Un lector de códigos nativo (`ui.scan_code`) o un
+`qr.decode` quedan en IDEAS: son superficie nueva con trabajo en los dos shells.
+
+**Verificación.** `set_background` sobre dos vistas (una sin página y otra con ella) con ventanas
+reales en macOS, en el escritorio de la VM de Linux (píxeles leídos) y en la VM de Windows: rojo
+al crear, verde tras la llamada, el fondo del tema con `""`. Lo de iOS no se ha probado en un
+dispositivo: #555 y #559 se apoyan en la medición de ray-giftcard, que parchó su
+`SceneDelegate.m` con el mismo cambio para #559.

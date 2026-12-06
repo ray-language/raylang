@@ -6,6 +6,29 @@ Todas las versiones notables de raylang. El formato sigue el espíritu de
 
 ## Sin publicar
 
+- **`ui.share` ya no devuelve `Err` en iOS cuando la hoja sí se muestra** (ray-giftcard #555).
+  El shell daba la hoja por fallida justo después de presentarla, y la app no podía distinguir
+  el éxito del fallo. Hay que regenerar el proyecto con `ray bundle --ios`.
+- **Un `<video playsinline>` se queda dentro de la página en iOS** (ray-giftcard #559). El shell
+  no activaba la reproducción en línea, y la cámara de `getUserMedia` se abría en el
+  reproductor a pantalla completa. Hay que regenerar el proyecto con `ray bundle --ios`.
+- **`fs.temp_dir()` no termina en separador** (ray-giftcard #556), como dice su documentación.
+  En macOS e iOS devolvía `…/T/`, y `"${fs.temp_dir()}/x"` quedaba con dos barras.
+- **`ui.set_background` vale también para una vista** (ray-surf #552). El fondo de una vista
+  solo se podía elegir al crearla.
+- **`ui.backend()` y `window.ray.backend`** (ray-webos #553): `"native"`, `"headless"` o
+  `"http"`. Con `RAY_UI_BACKEND=http` los diálogos, menús y notificaciones nativos no se ven en
+  el navegador y la página se quedaba esperándolos; ahora puede saberlo y dibujar los suyos. La
+  documentación dice qué contesta cada pieza nativa sin pantalla.
+- **`ray fmt` deja en su sitio un comentario escrito entre los eslabones de una cadena de
+  métodos** (ray-webos #554). Antes juntaba la cadena en una línea y el comentario caía detrás
+  de la expresión.
+- **El checker rechaza una expresión final del tipo equivocado aunque vaya tras un `exit(…);`,
+  un `return` o un `panic`** (ray-surf #565). La aceptaba por inalcanzable, `ray run` iba bien
+  y `ray build --native` fallaba en rustc. Un programa con ese patrón deja de compilar: se
+  quita la expresión final o se le da el tipo de retorno.
+- **Documentado: la cámara en el teléfono** (ray-giftcard #557). `getUserMedia` funciona en el
+  shell de iOS con `NSCameraUsageDescription` en `[app.plist]`; en el de Android todavía no.
 - **`bridge = "script"`: un canal solo para el `user_script` del programa** (ray-surf #551). En
   una ventana o vista con web ajena, la página no recibe `window.ray` y el `user_script` recibe
   un `ray` privado: solo lo que ese `ray` envía llega al programa. Antes un script podía borrar

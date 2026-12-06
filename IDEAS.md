@@ -5045,3 +5045,27 @@ tres backends; no bloquea nada de lo que hay. Con ella, `corner_radius` y `set_v
 seguirían valiendo para ventanas, y el mundo aislado del script de usuario (§506) tendría su
 sitio. No empezarla sin un consumidor que la pida de nuevo.
 
+
+## La cámara y la lectura de códigos en el teléfono, de ray-giftcard #557 (dic 2026)
+
+Una app que canjea un código (giftcards, entradas, emparejar un dispositivo) tiene que leer un
+QR con la cámara. Hoy solo queda el webview: `getUserMedia` funciona en el shell de iOS con
+`NSCameraUsageDescription` en `[app.plist]`, y la app trae su propio decodificador y mueve los
+cuadros al programa por el puente (230 KB en base64 por cuadro).
+
+Tres piezas, de menor a mayor:
+
+1. **La cámara en el shell de Android**: declarar `CAMERA` cuando el `ray.toml` la pida y
+   concederla al WebView en `onPermissionRequest` (con el permiso en ejecución). Sin esto
+   `getUserMedia` no funciona allí. Pequeña y sin API nueva.
+2. **`qr.decode(image)`**, la pareja de `qr.encode`: puro, sin sistema, vale en los tres
+   escritorios y en el teléfono. Coste: un decodificador (localizar, corregir perspectiva,
+   Reed-Solomon) propio o una dependencia.
+3. **`ui.scan_code(h, kinds)`**: el lector del sistema (VisionKit `DataScannerViewController` o
+   `AVCaptureMetadataOutput` en iOS; ML Kit o CameraX en Android), que devuelve el texto y el
+   tipo. La mejor experiencia y la más cara: una pantalla nativa más en cada shell, y en
+   Android una dependencia de Google Play Services si se usa ML Kit.
+
+**Impacto**: 1 no bloquea nada y conviene hacerla cuando una app Android lo pida. 2 y 3 son
+superficie nueva; no se excluyen. Decidir cuál con un segundo consumidor (ray-elements #558 pide
+un `ray-qr-scanner` que podría apoyarse en cualquiera de las dos).

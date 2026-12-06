@@ -245,7 +245,7 @@ static NSString *const rayJsShim =
     @"window.ray={send:function(t){q(e(t))},request:function(t){n=n+1;var i=n;"
     @"return new Promise(function(r){p[i]=r;q(\"\\u0001q\\u0001\"+i+\"\\u0001\"+e(t))})},"
     @"_deliver:function(i,v){var r=p[i];if(r){delete p[i];r(v)}},"
-    @"_deliver_json:function(i,t){var r=p[i];if(r){delete p[i];r(JSON.parse(t))}}}})();";
+    @"_deliver_json:function(i,t){var r=p[i];if(r){delete p[i];r(JSON.parse(t))}},backend:\"native\"}})();";
 
 // rayround #182: sin --devtools los errores de la página no se veían en ningún sitio. Los
 // errores no capturados, los rechazos de promesas y console.error/warn llegan aquí y salen por
@@ -991,8 +991,11 @@ static NSString *rayShare(NSString *spec) {
     sheet.popoverPresentationController.sourceView = rayWebView;
     sheet.popoverPresentationController.sourceRect =
         CGRectMake(CGRectGetMidX(rayWebView.bounds), CGRectGetMaxY(rayWebView.bounds) - 1, 1, 1);
+    // ray-giftcard #555: aquí no se mira `sheet.presentingViewController` tras presentar, como se
+    // hace con una alerta: la hoja de compartir se presenta en diferido y en un iPhone sigue en
+    // nil en este punto aunque la hoja salga. Lo que impide presentarla se comprueba antes.
+    if (top.view.window == nil || top.isBeingDismissed) { return @"ui: the system could not show the share sheet"; }
     [top presentViewController:sheet animated:YES completion:nil];
-    if (sheet.presentingViewController == nil) { return @"ui: the system could not show the share sheet"; }
     return nil;
 }
 
@@ -1096,6 +1099,9 @@ static void ray_request(long long id, const char *op, const char *arg) {
     // El puente se (re)instala EN CADA conexión de escena — el webview muere y renace
     // con ella (sceneDidDisconnect lo anula), así que esto va fuera del dispatch_once.
     WKWebViewConfiguration *cfg = [[WKWebViewConfiguration alloc] init];
+    // ray-giftcard #559: en el iPhone es NO por defecto y WebKit ignora `playsinline`: un
+    // <video> (la cámara de getUserMedia) se abría en el reproductor a pantalla completa.
+    cfg.allowsInlineMediaPlayback = YES;
     [cfg setURLSchemeHandler:[RaySchemeHandler new] forURLScheme:@"ray"]; // ray://app/…
     [cfg.userContentController addScriptMessageHandler:[RayMsgHandler new] name:@"ray"];
     [cfg.userContentController
@@ -2231,6 +2237,10 @@ mod tests {
     fn the_message_handler_only_listens_to_the_main_frame() {
         // M159: la guarda de frames — un iframe no alcanza el puente ni a mano.
         assert!(SCENE_DELEGATE_M.contains("if (!message.frameInfo.isMainFrame)"), "isMainFrame guard");
+        // ray-giftcard #559: sin esto el iPhone ignora `playsinline`.
+        assert!(SCENE_DELEGATE_M.contains("cfg.allowsInlineMediaPlayback = YES;"));
+        // ray-giftcard #555: la hoja de compartir no se da por fallida tras presentarla.
+        assert!(!SCENE_DELEGATE_M.contains("sheet.presentingViewController == nil"));
         // Y la guarda va ANTES de leer el body.
         let guard = SCENE_DELEGATE_M.find("isMainFrame").unwrap();
         let body = SCENE_DELEGATE_M.find("message.body").unwrap();

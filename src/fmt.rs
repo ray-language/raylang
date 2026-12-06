@@ -243,6 +243,9 @@ struct Cur {
     /// Fin `(línea, col)` de cada expresión por su inicio (`Program::expr_spans`): para saber en qué
     /// LÍNEA termina un operando o un elemento y re-pegarle su comentario trailing (M189).
     spans: std::collections::HashMap<(usize, usize), (usize, usize)>,
+    /// Dónde está escrito cada nombre tras un `.` (`Program::field_name_pos`): la línea de cada
+    /// eslabón de una cadena, para devolverle sus comentarios (ray-webos #554).
+    field_pos: std::collections::HashMap<(usize, usize, String), Vec<(usize, usize)>>,
     /// Indentación (nivel, no columnas) del contexto en curso. `fmt_expr`/`fmt_expr_raw` no llevan la
     /// indentación como parámetro (son muchísimos sitios de llamada); en su lugar, las funciones que sí la
     /// conocen (`fmt_stmt`/`fmt_value`/`fmt_expr_indented`) la depositan aquí y la rama block-form de
@@ -295,6 +298,7 @@ impl Cur {
             if_lets: program.if_let_sites.clone(),
             return_exprs: program.return_expr_sites.clone(),
             spans: program.expr_spans.clone(),
+            field_pos: program.field_name_pos.clone(),
             base: 0,
             wrap: false,
             force: false,
@@ -1799,6 +1803,7 @@ fn chain_links<'a>(e: &'a Expr) -> Option<(&'a Expr, Vec<(&'a str, &'a [Expr])>)
 /// último eslabón (forma canónica elegida: la más compacta).
 fn fmt_chain_wrapped(cur: &mut Cur, recv: &Expr, links: &[(&str, &[Expr])]) -> String {
     let pad = INDENT.repeat(cur.base + 1);
+    let all_links = links;
     // M316 (findings #88): `json.obj()` — receptor = módulo importado → la primera llamada es una
     // función del módulo y se queda en la línea del receptor.
     let (mut s, links) = match (&recv.kind, links.split_first()) {
@@ -1808,8 +1813,54 @@ fn fmt_chain_wrapped(cur: &mut Cur, recv: &Expr, links: &[(&str, &[Expr])]) -> S
         }
         _ => (fmt_expr(cur, recv, 13), links), // el receptor liga a nivel de llamada/campo
     };
-    for (name, args) in links {
+    // ray-webos #554: la línea en que está escrito cada eslabón. El parser las guarda por el
+    // inicio de la expresión (que toda la cadena comparte) y el nombre, en orden de aparición:
+    // a cada eslabón le toca la suya contando los `.nombre` iguales que van antes, también los
+    // del receptor.
+    let mut seen: std::collections::HashMap<&str, usize> = std::collections::HashMap::new();
+    let mut node = recv;
+    loop {
+        node = match &node.kind {
+            ExprKind::Field { object, name } => {
+                *seen.entry(name.as_str()).or_default() += 1;
+                object
+            }
+            ExprKind::Call { callee, .. } => callee,
+            ExprKind::Index { array, .. } => array,
+            ExprKind::Try(inner) => inner,
+            _ => break,
+        };
+        if (node.line, node.col) != (recv.line, recv.col) {
+            break;
+        }
+    }
+    let skipped = all_links.len() - links.len(); // el eslabón que se quedó con su módulo
+    for (name, _) in &all_links[..skipped] {
+        *seen.entry(*name).or_default() += 1;
+    }
+    let lines: Vec<Option<usize>> = links
+        .iter()
+        .map(|(name, _)| {
+            let nth = seen.entry(*name).or_default();
+            let at = cur.field_pos.get(&(recv.line, recv.col, name.to_string())).and_then(|v| v.get(*nth)).map(|p| p.0);
+            *nth += 1;
+            at
+        })
+        .collect();
+    // Dónde termina lo ya emitido: ahí está su comentario de fin de línea.
+    let mut end = last_line_of(recv).max(recv.line);
+    for (k, (name, args)) in links.iter().enumerate() {
+        // El comentario de fin de línea de lo anterior vuelve con ello, salvo que este eslabón
+        // esté en esa misma línea (entonces es del último que haya en ella).
+        if lines[k].is_some_and(|l| l > end) {
+            s.push_str(&cur.trailing_on(end));
+        }
         s.push('\n');
+        // Los comentarios en línea propia de encima del eslabón se quedan encima de él.
+        if let Some(l) = lines[k] {
+            s.push_str(&cur.flush_before(l, &pad));
+            end = args.last().map(last_line_of).unwrap_or(l).max(l);
+        }
         s.push_str(&pad);
         s.push('.');
         s.push_str(name);
@@ -3480,6 +3531,19 @@ mod tests {
         let want = "fn main() -> int {\n    let a = is_rgb(1)  // dentro del primer tile\n        && is_rgb(2)  // esquina del primer tile\n        && is_rgb(3);  // segundo tile\n    if (a) { 0 } else { 1 }\n}\n\nfn is_rgb(n: int) -> bool { n > 0 }\n";
         assert_eq!(fmt(src), want);
         assert_eq!(fmt(want), want, "idempotente");
+    }
+
+    /// ray-webos #554: un comentario entre los eslabones de una cadena de métodos se queda
+    /// encima de su eslabón (antes la cadena se juntaba y el comentario caía tras la expresión).
+    #[test]
+    fn comments_between_the_links_of_a_method_chain_stay_above_their_link() {
+        let tail = "fn f() -> string {\n    \"a\"\n        .to_upper()\n        // why the next call\n        .to_lower()\n}\n";
+        assert_eq!(fmt(tail), tail);
+        // Con comentarios de fin de línea, dos eslabones del mismo nombre y un módulo delante.
+        let src = "import std/json as json;\n\nfn g() -> string {\n    let s = \"a\"\n        .to_upper()  // shout\n        // then calm down\n        // (two lines)\n        .to_lower()\n        .trim();  // done\n    s\n}\n\nfn h() -> string {\n    \"a\".to_upper().to_upper()\n        // same name twice\n        .to_upper()\n}\n\nfn j() -> string {\n    json.obj()\n        // the window\n        .field(\"window\", json.num(1))\n        .field(\"other\", json.num(2))  // last\n        .to_string()\n}\n";
+        let want = src.replace("    \"a\".to_upper().to_upper()\n", "    \"a\"\n        .to_upper()\n        .to_upper()\n");
+        assert_eq!(fmt(src), want);
+        assert_eq!(fmt(&want), want, "idempotente");
     }
 
     #[test]

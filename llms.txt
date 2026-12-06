@@ -570,7 +570,10 @@ Desktop apps (`import std/ui;`, a native window with the system webview; headles
 tests with `RAY_UI_BACKEND=headless`; `RAY_UI_BACKEND=http` also serves the `ray://app` pages on
 `http://127.0.0.1:<port>/` — printed to stderr, `RAY_UI_HTTP_PORT` fixes it — with `window.ray` working, so a
 headless browser (Playwright) tests the page end to end against the running program: do NOT write your own
-preview server): `ui.open_with(title, url, ui.options(w, h))` (the window
+preview server; there native dialogs, menus and notifications are NOT shown — `ui.message`/`ui.confirm` answer
+`RAY_UI_ANSWER` (default: the first button) at once and a menu never emits its event — so ask `ui.backend()`
+(`"native"`, `"headless"`, `"http"`; the page reads `window.ray.backend`) and draw them in the page there):
+`ui.open_with(title, url, ui.options(w, h))` (the window
 handle is an `int`; the prelude's `close(h)` closes the window — there is no `ui.close`)
 (`WindowOptions` also has `min_width min_height resizable center autosave
 titlebar_color background minimizable`; `background` (1.27.22) is what the window shows until
@@ -739,6 +742,10 @@ nav bar buttons up to iOS 18, alert buttons, the page's caret; Android the selec
 on iOS call `ui.set_appearance(h, "dark"|"light")` so native bars match a page with fixed colors),
 `ui.share(h, text, files: [string])` (iOS/Android: the system share sheet for a text or link — files on iOS only for
 now; `Ok` once shown, the outcome is not reported; `Err` on desktop → offer `ui.clipboard_write`),
+camera on the phone: there is no camera or code-scanner API in `std/ui`; inside the iOS shell
+`navigator.mediaDevices.getUserMedia` works in the page (`ray://app` is a secure context) once `[app.plist]`
+carries `NSCameraUsageDescription = "…"`, and a `<video playsinline muted autoplay>` stays inside the page (a shell
+regenerated with a raylang newer than 1.27.124); the Android shell does not grant the camera to the page yet;
 `ui.reduce_transparency() -> bool` (the system's "reduce transparency" preference on macOS, iOS and Windows, `false`
 elsewhere; WebKit has no `prefers-reduced-transparency`, so tell the page yourself; a change arrives as the event
 `"reduce_transparency"` with tag `"true"`/`"false"`), `ui.haptic(kind)`

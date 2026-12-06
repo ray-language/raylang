@@ -1036,6 +1036,23 @@ fn break_and_continue_as_expressions_diverge_in_arms() {
     err_contains("fn main() -> int { let x = match (Option.Some(1)) { Option.Some(v) => v, Option.None => continue }; x }", "'continue' outside a loop");
 }
 
+/// ray-surf #565: una cola tras una sentencia que diverge (`exit(…);`, `return`, `panic`) se
+/// comprueba contra el tipo declarado; el nativo la emite y rustc la rechazaba.
+#[test]
+fn a_tail_after_a_diverging_statement_is_still_type_checked() {
+    err_contains("fn f(n: int) -> Result<int, string> {\n    exit(n);\n    n\n}\nfn main() {}", "declares return type Result<int, string>, but its body produces int");
+    err_contains("fn f(n: int) -> string {\n    return \"a\";\n    n\n}\nfn main() {}", "declares return type string, but its body produces int");
+    err_contains("fn f(n: int) {\n    panic(\"x\");\n    n\n}\nfn main() {}", "declares no return (unit), but its body produces int");
+    // Sin cola, con una cola del tipo declarado o con una cola que también diverge, sigue valiendo.
+    for src in [
+        "fn f(n: int) -> Result<int, string> {\n    exit(n);\n}\nfn main() {}",
+        "fn f(n: int) -> Result<int, string> {\n    exit(n);\n    Result.Ok(n)\n}\nfn main() {}",
+        "fn f(n: int) -> int {\n    if (n > 0) { return 1; }\n    panic(\"x\")\n}\nfn main() {}",
+    ] {
+        assert!(check_src(src).is_ok(), "{src}: {:?}", check_src(src));
+    }
+}
+
 /// M301 (IDEAS §97 #3): `while (true)` sin `break` propio diverge (una función `-> Result` puede
 /// terminar en él); con un `break` del propio bucle, no; un `break` de un bucle anidado no cuenta.
 #[test]

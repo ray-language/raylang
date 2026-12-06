@@ -1346,8 +1346,9 @@ pub fn confirm(
 ///
 /// It is a gate in the interface, not protection for data: it tells you who is holding the
 /// device now, and whatever the app stored stays readable where it was. Headless (`ray test`):
-/// there is nobody to ask, so it is an `Err` unless `RAY_UI_AUTH` says `ok` or `cancel`; the
-/// same with `RAY_UI_BACKEND=http`.
+/// there is nobody to ask, so it is an `Err` unless `RAY_UI_AUTH` says `ok` or `cancel` (then
+/// `RAY_UI_AUTH_KIND` = `face` or `touch` sets what `authentication_kind` answers, `passcode`
+/// otherwise); the same with `RAY_UI_BACKEND=http`.
 pub fn authenticate(reason: string) -> Result<bool, string> {
     match (dialog_result(__ui_dialog("authenticate", reason))) {
         Result.Ok(Option.Some(_)) => Result.Ok(true),

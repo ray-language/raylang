@@ -2404,9 +2404,15 @@ fn fmt_expr_indented_inner(cur: &mut Cur, e: &Expr, base: usize) -> String {
         ExprKind::Match { scrutinee, arms } if cur.if_lets.contains(&(e.line, e.col)) && arms.len() == 2 => {
             // M201: un `if let` del usuario (desazucarado por el parser a `match` de dos brazos) se
             // reemite como `if let`: `if let <patrón> = <expr> { … } [else { … } | else if …]`.
-            // Dentro de una cadena que se expande entera, este eslabón también (si no, medio
-            // `if` quedaba repartido y el resto en una línea que no cabe).
-            let expand = std::mem::take(&mut cur.expand_chain);
+            // Como el `if` (M189): en la pasada de envuelto la cadena se expande ENTERA, la
+            // encabece un `if let` o lo lleve de eslabón. Un `if let` de valor simple y suelto
+            // (`if let P = e { a } else { b }`) se queda en su línea, como siempre; el mismo
+            // como eslabón de una cadena que se expande (`expand_chain`) se expande con ella.
+            let chained = std::mem::take(&mut cur.expand_chain);
+            let simple = |b: &Block| b.statements.is_empty() && b.tail.as_ref().is_some_and(|t| !is_block_form(t));
+            let compact = !chained
+                && matches!((&arms[0].body.kind, &arms[1].body.kind), (ExprKind::Block(a), ExprKind::Block(b)) if simple(a) && simple(b));
+            let expand = cur.wrap && !compact;
             let scrut = fmt_cond(cur, scrutinee, "if let  = ", cur.wrap);
             let mut s = format!("if let {} = {} ", fmt_pattern(cur, &arms[0].pattern), scrut);
             match &arms[0].body.kind {
@@ -2427,9 +2433,12 @@ fn fmt_expr_indented_inner(cur: &mut Cur, e: &Expr, base: usize) -> String {
                 // `else if …` / `else if let …`: la expresión `if` va tal cual, encadenada.
                 _ => {
                     s.push_str(" else ");
-                    cur.expand_chain = expand;
-                    s.push_str(&fmt_expr_indented(cur, &arms[1].body, base));
-                    cur.expand_chain = false;
+                    // Solo si lo que sigue es otro `if let` (quien consume la marca al entrar):
+                    // un `if` normal decide por sí mismo, y con la marca puesta se la quedaría
+                    // el primer `if let` que hubiera DENTRO de su rama.
+                    let next = &arms[1].body;
+                    cur.expand_chain = expand && matches!(&next.kind, ExprKind::Match { arms, .. } if arms.len() == 2 && cur.if_lets.contains(&(next.line, next.col)));
+                    s.push_str(&fmt_expr_indented(cur, next, base));
                 }
             }
             s
@@ -3750,6 +3759,26 @@ mod tests {
         let want = "fn pick(o: Option<int>, nnnnnnnnnnnnnnnn: int) -> int {\n    let yyyyyyyyyyyyyyyy = if (nnnnnnnnnnnnnnnn == 1111111111) {\n        1111111111111111\n    } else if let Option.Some(vvvvvvvvvvvvvvvv) = o {\n        vvvvvvvvvvvvvvvv + 100000000000\n    } else {\n        0\n    };\n    yyyyyyyyyyyyyyyy\n}\n";
         assert_eq!(fmt(wide), want);
         assert_eq!(fmt(want), want, "idempotente");
+        // También si la cadena EMPIEZA por `if let`, y si es toda de `if let`.
+        let head = "fn head(o: Option<int>, nnnnnnnnnnnnnnnn: int) -> int {\n    let yyyyyyyyyyyyyyyy = if let Option.Some(vvvvvvvvvvvvvvvv) = o { vvvvvvvvvvvvvvvv + 100000000000 } else if (nnnnnnnnnnnnnnnn == 1111111111) { 1111111111111111 } else { 0 };\n    yyyyyyyyyyyyyyyy\n}\n";
+        let want = "fn head(o: Option<int>, nnnnnnnnnnnnnnnn: int) -> int {\n    let yyyyyyyyyyyyyyyy = if let Option.Some(vvvvvvvvvvvvvvvv) = o {\n        vvvvvvvvvvvvvvvv + 100000000000\n    } else if (nnnnnnnnnnnnnnnn == 1111111111) {\n        1111111111111111\n    } else {\n        0\n    };\n    yyyyyyyyyyyyyyyy\n}\n";
+        assert_eq!(fmt(head), want);
+        assert_eq!(fmt(want), want, "idempotente");
+        let all = "fn all(o: Option<int>, pppppppppppppppp: Option<int>) -> int {\n    let yyyyyyyyyyyyyyyy = if let Option.Some(vvvvvvvvvvvvvvvv) = o { vvvvvvvvvvvvvvvv + 100000000000 } else if let Option.Some(wwwwwwwwwwwwwwww) = pppppppppppppppp { wwwwwwwwwwwwwwww } else { 0 };\n    yyyyyyyyyyyyyyyy\n}\n";
+        let want = "fn all(o: Option<int>, pppppppppppppppp: Option<int>) -> int {\n    let yyyyyyyyyyyyyyyy = if let Option.Some(vvvvvvvvvvvvvvvv) = o {\n        vvvvvvvvvvvvvvvv + 100000000000\n    } else if let Option.Some(wwwwwwwwwwwwwwww) = pppppppppppppppp {\n        wwwwwwwwwwwwwwww\n    } else {\n        0\n    };\n    yyyyyyyyyyyyyyyy\n}\n";
+        assert_eq!(fmt(all), want);
+        assert_eq!(fmt(want), want, "idempotente");
+        // La marca de la cadena no se cuela en un `if let` anidado DENTRO de una rama: uno
+        // simple se queda en su línea, igual que tras un eslabón `else if` normal.
+        let nested = "fn nest(o: Option<int>, nnnnnnnnnnnnnnnn: int) -> int {\n    let yyyyyyyyyyyyyyyy = if (nnnnnnnnnnnnnnnn == 1) { 1 } else if let Option.Some(v) = o { v + 1 } else if (nnnnnnnnnnnnnnnn == 2) { if let Option.Some(q) = o { q } else { 2 } } else { 0 };\n    yyyyyyyyyyyyyyyy\n}\n";
+        let out = fmt(nested);
+        assert!(out.contains("        if let Option.Some(q) = o { q } else { 2 }\n"), "{out}");
+        assert_eq!(fmt(&out), out, "idempotente");
+        // Un `if let` de valor simple como argumento sigue en su línea (y la llamada, como antes).
+        let value = "fn val(o: Option<int>) -> int {\n    call(1111111111111111, 2222222222222222, 3333333333333333, 4444444444444444, 5555555555555555, if let Option.Some(v) = o { v } else { 0 })\n}\n\nfn call(a: int, b: int, c: int, d: int, e: int, f: int) -> int { a + b + c + d + e + f }\n";
+        let out = fmt(value);
+        assert!(out.contains("if let Option.Some(v) = o { v } else { 0 })\n"), "{out}");
+        assert_eq!(fmt(&out), out, "idempotente");
     }
 
     #[test]

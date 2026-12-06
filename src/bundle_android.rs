@@ -1453,18 +1453,27 @@ final class RayAuth {
             }
             pending = id;
             owner = a;
-            // La pantalla del código pausa la Activity: no es el usuario yéndose de la app
-            // (el programa vería `background` y `foreground` alrededor de cada autenticación).
-            a.raySuppressLifecycle = true;
+            quiet(a);
             a.startActivityForResult(in, REQUEST);
         } catch (RuntimeException e) {
             if (pending == id) {
                 pending = 0;
                 owner = null;
-                a.raySuppressLifecycle = false;
             }
+            // No llegó a abrirse nada: si la Activity no se pausó, la marca se baja aquí.
+            if (!a.rayPaused) a.raySuppressLifecycle = false;
             RayBridge.requestResult(id, null, "ui: authenticate: " + e);
         }
+    }
+
+    // La pantalla del código del sistema es otra Activity y pausa la nuestra: no es el usuario
+    // yéndose de la app, y el programa vería `lifecycle background` y `foreground` alrededor de
+    // cada autenticación. La marca se la come el siguiente par pausa/vuelta (MainActivity). Si
+    // la Activity ya está pausada no se sube: no habría pausa que comerse, y se comería la
+    // vuelta de verdad. Límite conocido: si el usuario se va de la app con esa pantalla
+    // abierta, esa ida tampoco se cuenta.
+    private static void quiet(MainActivity a) {
+        if (!a.rayPaused) a.raySuppressLifecycle = true;
     }
 
     // La vuelta de la pantalla del código (MainActivity.onActivityResult).
@@ -1494,9 +1503,10 @@ final class RayAuth {
             b.setDeviceCredentialAllowed(true);
         }
         final MainActivity activity = a;
-        // El diálogo del sistema puede pausar la Activity (en Android 10, la alternativa del
-        // código es otra pantalla): no es el usuario yéndose de la app.
-        a.raySuppressLifecycle = true;
+        // Desde Android 11 el diálogo lo pinta el sistema por encima y la Activity no se pausa:
+        // no hay nada que callar, y una ida de verdad se sigue contando. En Android 10 la
+        // alternativa del código es otra pantalla, como en 7 a 9.
+        if (Build.VERSION.SDK_INT == 29) quiet(a);
         b.build().authenticate(new android.os.CancellationSignal(), a.getMainExecutor(),
             new android.hardware.biometrics.BiometricPrompt.AuthenticationCallback() {
                 private boolean done = false;

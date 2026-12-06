@@ -111,10 +111,58 @@ pub mod mac {
     }
 
     fn can_evaluate(context: Id, policy: i64) -> bool {
-        // SAFETY: `canEvaluatePolicy:error:` con un puntero de salida nulo (permitido).
+        why_not(context, policy).is_none()
+    }
+
+    /// `None` si la política se puede evaluar; si no, el código y el texto del `NSError`.
+    fn why_not(context: Id, policy: i64) -> Option<(i64, String)> {
+        let mut error: Id = std::ptr::null_mut();
+        // SAFETY: `canEvaluatePolicy:error:` escribe en `error` un NSError autoliberado (o lo
+        // deja nulo); se lee enseguida, en este mismo hilo.
         unsafe {
             let send: MsgCanEvaluate = std::mem::transmute(msg_send());
-            send(context, sel(b"canEvaluatePolicy:error:\0"), policy, std::ptr::null_mut()) != 0
+            if send(context, sel(b"canEvaluatePolicy:error:\0"), policy, &mut error) != 0 {
+                return None;
+            }
+            Some(error_details(error))
+        }
+    }
+
+    /// El código y el texto de un `NSError` (0 y vacío si es nulo).
+    ///
+    /// # Safety
+    /// `error` es nulo o un `NSError` vivo.
+    unsafe fn error_details(error: Id) -> (i64, String) {
+        if error.is_null() {
+            return (0, String::new());
+        }
+        // SAFETY: (del llamador) un NSError vivo; el texto se copia.
+        unsafe {
+            let get_code: MsgI64 = std::mem::transmute(msg_send());
+            let get_id: MsgId = std::mem::transmute(msg_send());
+            let get_text: MsgCStr = std::mem::transmute(msg_send());
+            let code = get_code(error, sel(b"code\0"));
+            let mut description = String::new();
+            let text = get_id(error, sel(b"localizedDescription\0"));
+            if !text.is_null() {
+                let utf8 = get_text(text, sel(b"UTF8String\0"));
+                if !utf8.is_null() {
+                    description = CStr::from_ptr(utf8).to_string_lossy().into_owned();
+                }
+            }
+            (code, description)
+        }
+    }
+
+    /// El `Err` de una autenticación que no se pudo ni intentar. «No hay código» y «no hay
+    /// biometría» (sin código tampoco) son «no hay con qué»; lo demás (sin sesión gráfica, una
+    /// política de la organización) se dice tal cual, para no mandar a nadie a configurar una
+    /// contraseña que ya tiene.
+    fn cannot_ask(code: i64, description: &str) -> String {
+        match code {
+            // PasscodeNotSet, BiometryNotAvailable, BiometryNotEnrolled.
+            -5 | -6 | -7 => NO_WAY.to_string(),
+            _ => format!("ui: the system could not authenticate the owner: {description} (LAError {code})"),
         }
     }
 
@@ -147,24 +195,8 @@ pub mod mac {
     /// El bloque de respuesta de `evaluatePolicy:localizedReason:reply:` (`void (^)(BOOL,
     /// NSError *)`). El sistema lo llama en una cola suya.
     extern "C" fn reply(_block: *const BlockLiteral, success: u8, error: Id) {
-        let mut code = 0;
-        let mut description = String::new();
-        if success == 0 && !error.is_null() {
-            // SAFETY: `error` es un NSError vivo durante la llamada; el texto se copia.
-            unsafe {
-                let get_code: MsgI64 = std::mem::transmute(msg_send());
-                let get_id: MsgId = std::mem::transmute(msg_send());
-                let get_text: MsgCStr = std::mem::transmute(msg_send());
-                code = get_code(error, sel(b"code\0"));
-                let text = get_id(error, sel(b"localizedDescription\0"));
-                if !text.is_null() {
-                    let utf8 = get_text(text, sel(b"UTF8String\0"));
-                    if !utf8.is_null() {
-                        description = CStr::from_ptr(utf8).to_string_lossy().into_owned();
-                    }
-                }
-            }
-        }
+        // SAFETY: `error` es nulo o un NSError vivo durante la llamada.
+        let (code, description) = if success == 0 { unsafe { error_details(error) } } else { (0, String::new()) };
         *ANSWER.lock().unwrap() = Some((success != 0, code, description));
         ANSWERED.notify_all();
     }
@@ -184,9 +216,9 @@ pub mod mac {
     pub fn authenticate(reason: &str) -> Result<bool, String> {
         let _one = ONE_AT_A_TIME.lock().unwrap();
         let Some(context) = new_context() else { return Err(NO_WAY.to_string()) };
-        if !can_evaluate(context, POLICY_OWNER) {
+        if let Some((code, description)) = why_not(context, POLICY_OWNER) {
             release(context);
-            return Err(NO_WAY.to_string());
+            return Err(cannot_ask(code, &description));
         }
         *ANSWER.lock().unwrap() = None;
         // SAFETY: un NSString propio (se suelta tras la llamada: el sistema copia el texto) y un
@@ -214,9 +246,7 @@ pub mod mac {
         }
         match super::outcome_of_error(code) {
             Some(outcome) => Ok(outcome),
-            // LAErrorPasscodeNotSet.
-            None if code == -5 => Err(NO_WAY.to_string()),
-            None => Err(format!("ui: the system could not authenticate the owner: {description} (LAError {code})")),
+            None => Err(cannot_ask(code, &description)),
         }
     }
 }

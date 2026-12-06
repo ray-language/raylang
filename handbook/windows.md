@@ -544,7 +544,9 @@ Nada de eso pasa por una shell, salvo `notify-send` en Linux.
 - **Tests sin pantalla.** `ray test` usa un backend sin interfaz: abrir ventanas, instalar menús
   y llamar a diálogos funciona en CI. Un diálogo responde su primer botón, o el índice de
   `RAY_UI_ANSWER`; `RAY_UI_PICK` da la ruta de los diálogos de archivo, y `RAY_UI_MSG` inyecta un
-  mensaje de la página. `RAY_UI_BACKEND=headless` activa ese backend en cualquier ejecución.
+  mensaje de la página. `ui.authenticate` es `Err` ahí (no hay a quién preguntar) salvo que
+  `RAY_UI_AUTH` sea `ok` o `cancel`; entonces `RAY_UI_AUTH_KIND` (`face`, `touch`) da lo que
+  contesta `ui.authentication_kind`. `RAY_UI_BACKEND=headless` activa ese backend en cualquier ejecución.
 - **La página en un navegador.** Con `RAY_UI_BACKEND=http` el programa corre sin ventanas y sirve
   sus páginas de `ray://app` en `http://127.0.0.1:<puerto>/`, con `window.ray` funcionando. Abre
   esa dirección en un navegador, o condúcela con uno headless (Playwright), y pruebas la página

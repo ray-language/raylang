@@ -24263,3 +24263,21 @@ Sin cambiar: el reparto de códigos de error y el texto de «no hay con qué» e
 Rust, Objective-C y Java (cada shell contesta en su idioma; unificarlo es hacer que los shells
 devuelvan códigos crudos, y es un cambio de protocolo), y las piezas de bloques de Objective-C
 copiadas en tres módulos del runtime.
+
+**Segunda tanda.** Sin graves; cuatro fallos reales:
+
+- Android: la supresión del ciclo de vida de la tanda anterior se comía también una ida de
+  verdad con el diálogo abierto, y podía dejar la marca puesta (si `authenticate` lanzaba, o si
+  se llamaba con la Activity ya pausada). Desde Android 11 el diálogo lo pinta el sistema por
+  encima y la Activity no se pausa: ahí ya no se calla nada. En 7 a 10, donde la pantalla del
+  código es otra Activity, se calla un par pausa/vuelta, solo si la Activity no estaba ya
+  pausada; queda como límite que irse de la app con esa pantalla abierta no se cuenta.
+- El formateador: la cadena que EMPIEZA por `if let` no se expandía (la marca de «cadena en
+  expansión» solo la ponía un `if` anterior), y esa marca se colaba en un `if let` anidado
+  dentro de la rama de un eslabón `else if` normal. Ahora el `if let` decide como el `if`: en
+  la pasada de envuelto se expande, salvo el de valor simple y suelto, que se queda en su línea
+  como siempre; la marca solo viaja a un eslabón que es otro `if let`, que la consume al entrar.
+- macOS: cualquier «no se puede evaluar» salía como «no hay código ni biometría». Se lee el
+  `NSError`: sin sesión gráfica o con una política de la organización, el error lo dice.
+- `RAY_UI_AUTH_KIND` y `RAY_UI_AUTH` en el REFERENCE, la doc de `std/ui` y el párrafo de
+  pruebas sin pantalla del handbook.

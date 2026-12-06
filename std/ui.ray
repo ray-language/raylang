@@ -206,7 +206,8 @@ pub fn open(title: string, url: string, width: int, height: int) -> Result<int, 
 /// `window.chrome.webview` on Windows), and whatever the page posts there arrives as a
 /// `message` of that window. In script mode each window signs its script's messages with a key
 /// the page cannot read, and unsigned ones are dropped (also the drag and zoom requests of
-/// `data-ray-drag`, and on Windows the file drops of `accept_drops`). The script runs inside a
+/// `data-ray-drag`; on Windows the file drops travel that way too, so `accept_drops` is an
+/// `Err` there in script mode). The script runs inside a
 /// function there, in strict mode (an undeclared assignment is an error; it is also what keeps
 /// the page from reaching the script's functions through `caller`), so nothing of it lands on
 /// `window` unless it puts it. A function the script hands to the page (an event listener, a

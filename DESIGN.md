@@ -24080,3 +24080,23 @@ el formateador no reparte dos comentarios de fin de línea entre un eslabón y e
 deja una línea en blanco entre un comentario y su eslabón. Sin cambiar, con su motivo: un alfa
 parcial se descarta (no hay contra qué mezclarlo; está documentado), y la doble comprobación
 por mensaje y la validación de color repetida son limpiezas sin efecto observable.
+
+**Sexta tanda.** Ya sin rutas hacia la clave desde la página. Lo que salió:
+
+- La anotación de peticiones pendientes de la tanda anterior contaba con que el número de
+  petición identifica la petición, y el `ray` privado reiniciaba su cuenta en 1 en cada
+  documento: tras una navegación, la respuesta a una petición del documento viejo resolvía la
+  primera del nuevo. Cada documento arranca ahora su cuenta en un número propio.
+- Con `RAY_UI_TRACE`, la traza de `eval_js` de una ventana real escribía la clave en stderr
+  (solo se había tapado en headless). Se tapa en la traza, no en el JavaScript.
+- En macOS el arreglo de la tanda anterior usaba `isOpaque` para saber si la ventana era
+  transparente, y una ventana sin borde con esquinas redondeadas tampoco es opaca: `""` dejaba
+  de quitarle el color. Ahora se recuerda qué ventanas se abrieron con `transparent`, y en
+  ellas «sin color» repone el estado transparente en vez de no hacer nada.
+- En Windows las sueltas de archivos las entrega un script por el canal de la página, sin
+  firma, y en modo script se descartaban todas con `accept_drops` devolviendo `Ok`. Es `Err`.
+  Firmarlas pide llevar la clave al script de sueltas, que es otro script inyectado; queda
+  para cuando alguien lo necesite.
+
+Sin cambiar: el formateador fuera de las cadenas «limpias» (CHANGELOG lo dice), la doble
+comprobación por mensaje y los bloques de AppKit repetidos.

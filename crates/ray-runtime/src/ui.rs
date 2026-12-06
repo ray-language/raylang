@@ -154,9 +154,7 @@ pub fn reply(window: i64, id: i64, value: &str, as_json: bool) -> Result<(), Str
         js.push_str("window.");
         js.push_str(PRIVATE_DELIVER);
         js.push_str("(\"");
-        // Headless no evalúa nada: la traza lleva `<key>` y no la clave, que cambia en cada
-        // ejecución, para que una prueba pueda aseverar la línea entera.
-        js.push_str(if headless() { "<key>" } else { &key });
+        js.push_str(&key);
         js.push_str("\",");
         js.push_str(&id.to_string());
         js.push(',');
@@ -664,6 +662,13 @@ fn bridge_keys() -> &'static Mutex<HashMap<i64, String>> {
     MAP.get_or_init(Default::default)
 }
 
+/// ray-surf #537: las ventanas abiertas con `transparent`. Para ellas «sin color» es no pintar
+/// nada, no el fondo del sistema (ver `set_background`).
+fn transparent_ids() -> &'static Mutex<std::collections::HashSet<i64>> {
+    static SET: OnceLock<Mutex<std::collections::HashSet<i64>>> = OnceLock::new();
+    SET.get_or_init(Default::default)
+}
+
 /// Las peticiones (`ray.request`) que llegaron firmadas de una ventana en modo script y aún no
 /// se contestaron: (ventana, nº de petición). Ver `reply`.
 fn script_requests() -> &'static Mutex<std::collections::HashSet<(i64, i64)>> {
@@ -718,13 +723,17 @@ fn random_key() -> String {
 ///   `Function.prototype.toString`), el `send` privado, y las funciones del script del
 ///   programa, que la página podía llamar con argumentos suyos. De una función estricta
 ///   `caller` no da nada y `arguments` es un `TypeError`.
+/// Los números de petición no empiezan en 1: cada documento arranca su cuenta en un número
+/// propio (la hora y un sorteo, tomados antes de que corra la página). El programa anota las
+/// peticiones pendientes por (ventana, número), y con la cuenta desde 1 la petición de un
+/// documento nuevo se confundía con la que dejó pendiente el anterior tras una navegación.
 /// Lo que el modo estricto NO cierra, y está documentado: el script comparte mundo con la
 /// página. Una función suya que él mismo entregue a la página (un `addEventListener`, un
 /// callback) la puede llamar la página, y lo que lea del DOM es palabra de la página.
 fn private_script_source(key: &str, script: &str) -> String {
     format!(
         "(function(){{\"use strict\";var K=\"{key}\",w=window,h=(w.webkit&&w.webkit.messageHandlers&&w.webkit.messageHandlers.ray)||(w.chrome&&w.chrome.webview);if(!h)return;\
-var post=h.postMessage.bind(h),S=JSON.stringify,P=JSON.parse,Pr=Promise,p=Object.create(null),n=0;\
+var post=h.postMessage.bind(h),S=JSON.stringify,P=JSON.parse,Pr=Promise,p=Object.create(null),n=(Date.now()%1000000000)*1000000+((Math.random()*1000000)|0);\
 function z(s){{s=\"\"+s;var i=0,o,c;for(;i<s.length;i=i+1)if(s[i]===\"\\u0000\")break;if(i===s.length)return s;\
 o=\"\";for(i=0;i<s.length;i=i+1){{c=s[i];if(c!==\"\\u0000\")o=o+c}}return o}}\
 function e(t){{return z(typeof t===\"string\"?t:S(t))}}function q(s){{post(\"\\u0001k\"+K+\"\\u0001\"+s)}}\
@@ -859,6 +868,7 @@ fn forget_window(id: i64) {
     page_server::close(id);
     bridge_off().lock().unwrap().remove(&id);
     bridge_keys().lock().unwrap().remove(&id);
+    transparent_ids().lock().unwrap().remove(&id);
     script_requests().lock().unwrap().retain(|(window, _)| *window != id);
     page_setups().lock().unwrap().remove(&id);
 }
@@ -2041,7 +2051,8 @@ pub fn set_background(id: i64, color: &str) -> Result<(), String> {
         Some(WinState { win: Win::Mac { window, webview, .. }, .. }) => {
             let (w, v) = (*window, *webview);
             drop(map);
-            mac::set_background_async(w, v, rgb, pageless().lock().unwrap().contains(&id));
+            let clear = rgb.is_none() && transparent_ids().lock().unwrap().contains(&id);
+            mac::set_background_async(w, v, rgb, pageless().lock().unwrap().contains(&id), clear);
             Ok(())
         }
         #[cfg(target_os = "linux")]
@@ -2502,7 +2513,7 @@ fn parse_rgb(color: &str) -> Option<(u8, u8, u8)> {
 /// (no se entiende, o es del todo transparente).
 #[allow(dead_code)] // el fondo de apertura solo viaja así en los shells
 fn opaque_hex(color: &str) -> String {
-    parse_rgb(color).map(|(r, g, b)| format!("#{r:02x}{g:02x}{b:02x}")).unwrap_or_default()
+    crate::color::parse(color).filter(|c| c.alpha > 0.0).map(|c| c.hex()).unwrap_or_default()
 }
 
 /// ¿Se entiende este color? (`""` no es un color: quien lo acepta lo mira antes.)
@@ -3172,6 +3183,9 @@ fn open_registered(id: i64, title: &str, url: &str, opts: &WindowOptions) -> Res
     if page_events || !opts.user_script.is_empty() {
         page_setups().lock().unwrap().insert(id, (page_events, opts.user_script.clone()));
     }
+    if opts.transparent {
+        transparent_ids().lock().unwrap().insert(id);
+    }
     // ray-surf #529: antes de abrir, para que el backend ya no inyecte el shim.
     if opts.bridge == "off" {
         bridge_off().lock().unwrap().insert(id);
@@ -3308,6 +3322,16 @@ fn shell_window_alias(id: i64) -> i64 {
     id
 }
 
+/// El JavaScript de un `eval_js` tal como sale en la traza: sin la clave del modo script
+/// (`<key>` en su lugar). Es un secreto, y la traza acaba en logs; además cambia en cada
+/// ejecución, y así una prueba puede aseverar la línea entera.
+fn traced_js(id: i64, js: &str) -> std::borrow::Cow<'_, str> {
+    match bridge_key(id) {
+        Some(key) => js.replace(&key, "<key>").into(),
+        None => js.into(),
+    }
+}
+
 pub fn eval_js(id: i64, js: &str) -> Result<(), String> {
     let id = shell_window_alias(id);
     // Su webview existe pero no se enseña: lo que cargara no se vería.
@@ -3322,7 +3346,7 @@ pub fn eval_js(id: i64, js: &str) -> Result<(), String> {
                 // M217 (ray-sublime #8): con RAY_UI_TRACE=1, cada eval_js (y por tanto cada
                 // `ui.reply`) queda en stderr — un test de CI puede afirmar QUÉ contestó la app.
                 if ui_trace() {
-                    eprintln!("[ui] eval {id} {js}");
+                    eprintln!("[ui] eval {id} {}", traced_js(id, js));
                 }
                 // ray-webos #527: con `RAY_UI_BACKEND=http`, a la página que el navegador tiene abierta.
                 drop(map);
@@ -3349,7 +3373,7 @@ pub fn eval_js(id: i64, js: &str) -> Result<(), String> {
                 };
                 drop(map);
                 if ui_trace() {
-                    eprintln!("[ui] eval {id} {js}");
+                    eprintln!("[ui] eval {id} {}", traced_js(id, js));
                 }
                 // En Windows la vista es una ventana hija con su propio contexto.
                 #[cfg(windows)]
@@ -4246,6 +4270,11 @@ pub fn window_op(id: i64, op: &str, arg: &str) -> Result<(), String> {
             Win::Windows { hwnd, alive } => {
                 let (hwnd, alive) = (*hwnd, alive.clone());
                 drop(map);
+                // Aquí las sueltas las entrega un script por el canal de la página, sin firma:
+                // en modo script se descartarían todas sin avisar.
+                if on && bridge_key(id).is_some() {
+                    return Err("ui: accept_drops is not available with bridge = \"script\" on Windows".to_string());
+                }
                 win::accept_drops(hwnd, alive, on)
             }
             #[allow(unreachable_patterns)]
@@ -9106,12 +9135,22 @@ mod mac {
     }
 
     /// M327: `set_background` sobre una ventana abierta (en el hilo principal); solo el webview.
-    pub(super) fn set_background_async(window: usize, webview: usize, rgb: Option<(u8, u8, u8)>, window_too: bool) {
+    /// `clear`: la ventana se abrió transparente y se pide «sin color»: vuelve a no pintar
+    /// nada (devolverle `drawsBackground` al webview la volvería opaca).
+    pub(super) fn set_background_async(window: usize, webview: usize, rgb: Option<(u8, u8, u8)>, window_too: bool, clear: bool) {
         on_main(move || unsafe {
-            // En una ventana transparente «sin color» ya es lo que hay: devolverle
-            // `drawsBackground` al webview la volvería opaca.
-            let is: MsgBool = std::mem::transmute(msg_send());
-            if rgb.is_none() && window != 0 && is(window as Id, sel(b"isOpaque\0")) == 0 {
+            if clear {
+                let set_id: MsgVoidId = std::mem::transmute(msg_send());
+                let set_value: MsgVoidIdId = std::mem::transmute(msg_send());
+                let responds: MsgBoolSel = std::mem::transmute(msg_send());
+                let id_bool: MsgIdBool = std::mem::transmute(msg_send());
+                let class_item: MsgId = std::mem::transmute(msg_send());
+                let webview = webview as Id;
+                let no = id_bool(cls(b"NSNumber\0"), sel(b"numberWithBool:\0"), 0);
+                set_value(webview, sel(b"setValue:forKey:\0"), no, nsstring("drawsBackground"));
+                if responds(webview, sel(b"respondsToSelector:\0"), sel(b"setUnderPageBackgroundColor:\0")) != 0 {
+                    set_id(webview, sel(b"setUnderPageBackgroundColor:\0"), class_item(cls(b"NSColor\0"), sel(b"clearColor\0")));
+                }
                 return;
             }
             apply_background(window as Id, webview as Id, rgb, window_too)
@@ -16575,14 +16614,16 @@ Object.defineProperty(global.el, 'id', { get: function g() {
 } });
 (0, eval)(src);
 try { if (stolen) stolen(true, { id: 'forged' }); } catch (e) {}
-window.__ray_deliver('KEY', 1, '{"answer":1}', true);
+const asked = /\u0001q\u0001(\d+)\u0001/.exec(sent[sent.length - 1] || '');
+const request = asked ? Number(asked[1]) : 0;
+window.__ray_deliver('KEY', request, '{"answer":1}', true);
 delete Object.prototype.then;
 delete Object.prototype.toJSON;
 setTimeout(function () {
   const forged = sent.filter(function (m) { return m.indexOf('forged') >= 0; });
   const key = leaked.filter(function (a) { return a === 'KEY' || (a && typeof a === 'object' && a.send); });
-  const want = ['\u0001kKEY\u0001{"a":1}', '\u0001kKEY\u0001\u0001q\u00011\u0001{"q":1}'];
-  if (forged.length === 0 && key.length === 0 && JSON.stringify(sent) === JSON.stringify(want) && window.got === 1) console.log('OK');
+  const want = ['\u0001kKEY\u0001{"a":1}', '\u0001kKEY\u0001\u0001q\u0001' + request + '\u0001{"q":1}'];
+  if (request > 1000000 && forged.length === 0 && key.length === 0 && JSON.stringify(sent) === JSON.stringify(want) && window.got === 1) console.log('OK');
   else console.log('BROKEN', JSON.stringify({ sent: sent, forged: forged.length, key: key.length, got: window.got }));
 }, 20);
 "#;

@@ -2157,7 +2157,7 @@ fn the_owner_can_be_asked_to_authenticate() {
         (&[("RAY_UI_AUTH", "cancel"), ("RAY_UI_AUTH_KIND", "face")], format!("face\nResult.Ok(false)\n{empty}\n")),
         (&[("RAY_UI_AUTH", "yes"), ("RAY_UI_AUTH_KIND", "touch")], format!("none\n{none}\n{empty}\n")),
         (&[("RAY_UI_AUTH", "ok"), ("RAY_UI_AUTH_KIND", "retina")], format!("passcode\nResult.Ok(true)\n{empty}\n")),
-        (&[("RAY_UI_BACKEND", "http"), ("RAY_UI_HTTP_PORT", "0")], format!("none\n{none}\n{empty}\n")),
+        (&[("RAY_UI_BACKEND", "http"), ("RAY_UI_HTTP_PORT", "0"), ("RAY_UI_AUTH", "ok"), ("RAY_UI_AUTH_KIND", "face")], format!("none\n{none}\n{empty}\n")),
     ];
     for engine in [&["run", "prog.ray"][..], &["run", "--interp", "prog.ray"][..]] {
         for (envs, want) in &cases {

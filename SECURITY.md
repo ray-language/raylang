@@ -307,9 +307,9 @@ momento. La app no ve la huella, la cara ni el código: solo el sí o el no.
 - **En Linux y Windows no existe** (`Err`): la app necesita otra entrada, y esa entrada es tan
   fuerte como la haga la app.
 - **Sin pantalla falla cerrado.** En headless y con `RAY_UI_BACKEND=http` no hay a quién
-  preguntar: es `Err`. Solo contesta otra cosa si quien lanza el programa pone `RAY_UI_AUTH=ok`
-  (o `cancel`), que es para las pruebas: quien controla el entorno del proceso controla la
-  respuesta.
+  preguntar: es `Err`. En headless (que no enseña nada a nadie) las pruebas pueden conducir la
+  respuesta con `RAY_UI_AUTH=ok` o `cancel`. Con el backend http, que sirve la app de verdad a
+  un navegador, la variable no se atiende: el entorno no abre la puerta.
 
 ### Política de dependencias
 

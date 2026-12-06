@@ -24281,3 +24281,23 @@ copiadas en tres módulos del runtime.
   `NSError`: sin sesión gráfica o con una política de la organización, el error lo dice.
 - `RAY_UI_AUTH_KIND` y `RAY_UI_AUTH` en el REFERENCE, la doc de `std/ui` y el párrafo de
   pruebas sin pantalla del handbook.
+
+**Tercera tanda.** Sin bloqueantes. Lo que se tocó:
+
+- `RAY_UI_AUTH` solo se atiende en headless. Con el backend http la app se usa de verdad desde
+  un navegador, y una variable de entorno le habría abierto la puerta a quien lanzara el
+  binario: el mismo criterio que devtools y que el puente retirado (lo decide el host, no el
+  entorno).
+- iOS: el bloque de respuesta retiene el `LAContext`. El shell lo tenía en una variable local
+  y ARC lo soltaba al volver la función; soltar un contexto lo invalida y la evaluación acaba
+  como cancelada. En el simulador funcionaba, pero no hay por qué depender de que el sistema lo
+  retenga por dentro. Y lee el `NSError` de «no se puede evaluar», como macOS.
+- El formateador: el `if let` simple y suelto que no cabe se expande, como el `if`; el
+  reconocimiento de un `if let` y de una rama simple están en una función cada uno.
+- Android: `authentication_kind` no puede tumbar la app si el sistema lanza; el código de
+  petición pasa a 7005 (7003 lo usa el permiso de notificaciones).
+
+Sin cambiar, a sabiendas: `authenticate` espera en el hilo del worker como los diálogos de
+archivo y de mensaje (mientras el diálogo del sistema está abierto, las fibras de ese worker
+no corren); y en Android 7 a 10 con audio de fondo, la pantalla del código no arranca el
+servicio en primer plano.

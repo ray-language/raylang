@@ -111,7 +111,12 @@ pub mod mac {
     }
 
     fn can_evaluate(context: Id, policy: i64) -> bool {
-        why_not(context, policy).is_none()
+        // SAFETY: `canEvaluatePolicy:error:` con un puntero de salida nulo (permitido): aquí
+        // solo importa el sí o el no, y así no se crea un NSError que nadie lee.
+        unsafe {
+            let send: MsgCanEvaluate = std::mem::transmute(msg_send());
+            send(context, sel(b"canEvaluatePolicy:error:\0"), policy, std::ptr::null_mut()) != 0
+        }
     }
 
     /// `None` si la política se puede evaluar; si no, el código y el texto del `NSError`.

@@ -2013,8 +2013,7 @@ fn is_multiline_form(e: &Expr) -> bool {
 fn is_compact_if(e: &Expr) -> bool {
     let ExprKind::If { then_branch, else_branch: Some(eb), .. } = &e.kind else { return false };
     let ExprKind::Block(else_block) = &eb.kind else { return false };
-    let simple = |b: &Block| b.statements.is_empty() && b.tail.as_ref().is_some_and(|t| !is_block_form(t));
-    simple(then_branch) && simple(else_block)
+    is_simple_branch(then_branch) && is_simple_branch(else_block)
 }
 
 /// Emite una **lista delimitada** repartida (M106): `head` + apertura, un elemento por línea a un
@@ -2324,7 +2323,7 @@ fn fmt_if_expr(cur: &mut Cur, cond: &Expr, then_branch: &Block, else_branch: Opt
             // se encadena igual. Antes caía al caso general, que lo metía en un bloque con la
             // sangría de fuera: el cuerpo quedaba un nivel a la izquierda y la segunda pasada
             // (que ya veía un bloque) daba otra cosa.
-            ExprKind::Match { arms, .. } if cur.if_lets.contains(&(eb.line, eb.col)) && arms.len() == 2 => {
+            ExprKind::Match { .. } if is_if_let(cur, eb) => {
                 s.push_str(" else ");
                 cur.expand_chain = expand;
                 s.push_str(&fmt_expr_indented(cur, eb, base));
@@ -2340,6 +2339,52 @@ fn fmt_if_expr(cur: &mut Cur, cond: &Expr, then_branch: &Block, else_branch: Opt
                 s.push_str(&format!(" else {{\n{}{}\n{}}}",
                     INDENT.repeat(base + 1), fmt_expr(cur, eb, 0), INDENT.repeat(base)));
             }
+        }
+    }
+    s
+}
+
+/// ¿Es `e` un `if let` del usuario? (El parser lo deja como un `match` de dos brazos y anota su
+/// posición.) Un solo sitio: quien pone la marca `expand_chain` y quien la consume tienen que
+/// reconocer lo mismo.
+fn is_if_let(cur: &Cur, e: &Expr) -> bool {
+    matches!(&e.kind, ExprKind::Match { arms, .. } if arms.len() == 2) && cur.if_lets.contains(&(e.line, e.col))
+}
+
+/// Una rama de un solo valor que no es una forma con bloque: la de un `if` o `if let` compacto.
+fn is_simple_branch(b: &Block) -> bool {
+    b.statements.is_empty() && b.tail.as_ref().is_some_and(|t| !is_block_form(t))
+}
+
+/// El `if let` de `fmt_expr_indented_inner`. Con `expand` sus ramas se expanden, y el eslabón
+/// `if let` que le siga también.
+fn fmt_if_let(cur: &mut Cur, e: &Expr, scrutinee: &Expr, arms: &[MatchArm], base: usize, expand: bool) -> String {
+    let scrut = fmt_cond(cur, scrutinee, "if let  = ", cur.wrap);
+    let mut s = format!("if let {} = {} ", fmt_pattern(cur, &arms[0].pattern), scrut);
+    match &arms[0].body.kind {
+        ExprKind::Block(b) => {
+            cur.expand_block = expand;
+            s.push_str(&fmt_block(cur, b, base));
+        }
+        _ => s.push_str(&fmt_expr(cur, &arms[0].body, 0)),
+    }
+    match &arms[1].body.kind {
+        // Sin `else`: el parser dejó un bloque vacío sintético en la posición del `if`.
+        ExprKind::Block(b) if b.statements.is_empty() && b.tail.is_none() && b.line == e.line && b.col == e.col => {}
+        ExprKind::Block(b) => {
+            s.push_str(" else ");
+            cur.expand_block = expand;
+            s.push_str(&fmt_block(cur, b, base));
+        }
+        // `else if …` / `else if let …`: la expresión `if` va tal cual, encadenada.
+        _ => {
+            s.push_str(" else ");
+            // Solo si lo que sigue es otro `if let` (quien consume la marca al entrar): un `if`
+            // normal decide por sí mismo, y con la marca puesta se la quedaría el primer
+            // `if let` que hubiera DENTRO de su rama.
+            let next = &arms[1].body;
+            cur.expand_chain = expand && is_if_let(cur, next);
+            s.push_str(&fmt_expr_indented(cur, next, base));
         }
     }
     s
@@ -2401,47 +2446,26 @@ fn fmt_expr_indented_inner(cur: &mut Cur, e: &Expr, base: usize) -> String {
             format!("{}while ({}) {}", label_prefix(label), c, fmt_block(cur, body, base))
         }
         ExprKind::Block(b) => fmt_block(cur, b, base),
-        ExprKind::Match { scrutinee, arms } if cur.if_lets.contains(&(e.line, e.col)) && arms.len() == 2 => {
+        ExprKind::Match { scrutinee, arms } if is_if_let(cur, e) => {
             // M201: un `if let` del usuario (desazucarado por el parser a `match` de dos brazos) se
             // reemite como `if let`: `if let <patrón> = <expr> { … } [else { … } | else if …]`.
-            // Como el `if` (M189): en la pasada de envuelto la cadena se expande ENTERA, la
-            // encabece un `if let` o lo lleve de eslabón. Un `if let` de valor simple y suelto
-            // (`if let P = e { a } else { b }`) se queda en su línea, como siempre; el mismo
-            // como eslabón de una cadena que se expande (`expand_chain`) se expande con ella.
+            // Como el `if` (M189, M298): uno de valor simple y suelto (`if let P = e { a } else
+            // { b }`) se intenta en UNA línea y, si en la pasada de envuelto no cabe, se
+            // expande; los demás, y el que es eslabón de una cadena que se expande
+            // (`expand_chain`), se expanden en esa pasada con la cadena ENTERA.
             let chained = std::mem::take(&mut cur.expand_chain);
-            let simple = |b: &Block| b.statements.is_empty() && b.tail.as_ref().is_some_and(|t| !is_block_form(t));
             let compact = !chained
-                && matches!((&arms[0].body.kind, &arms[1].body.kind), (ExprKind::Block(a), ExprKind::Block(b)) if simple(a) && simple(b));
-            let expand = cur.wrap && !compact;
-            let scrut = fmt_cond(cur, scrutinee, "if let  = ", cur.wrap);
-            let mut s = format!("if let {} = {} ", fmt_pattern(cur, &arms[0].pattern), scrut);
-            match &arms[0].body.kind {
-                ExprKind::Block(b) => {
-                    cur.expand_block = expand;
-                    s.push_str(&fmt_block(cur, b, base));
+                && matches!((&arms[0].body.kind, &arms[1].body.kind), (ExprKind::Block(a), ExprKind::Block(b)) if is_simple_branch(a) && is_simple_branch(b));
+            if compact {
+                let save = cur.i;
+                let s = fmt_if_let(cur, e, scrutinee, arms, base, false);
+                if !cur.wrap || (!s.contains('\n') && indent_width(cur) + s.chars().count() <= MAX_WIDTH) {
+                    return s;
                 }
-                _ => s.push_str(&fmt_expr(cur, &arms[0].body, 0)),
+                cur.i = save;
             }
-            match &arms[1].body.kind {
-                // Sin `else`: el parser dejó un bloque vacío sintético en la posición del `if`.
-                ExprKind::Block(b) if b.statements.is_empty() && b.tail.is_none() && b.line == e.line && b.col == e.col => {}
-                ExprKind::Block(b) => {
-                    s.push_str(" else ");
-                    cur.expand_block = expand;
-                    s.push_str(&fmt_block(cur, b, base));
-                }
-                // `else if …` / `else if let …`: la expresión `if` va tal cual, encadenada.
-                _ => {
-                    s.push_str(" else ");
-                    // Solo si lo que sigue es otro `if let` (quien consume la marca al entrar):
-                    // un `if` normal decide por sí mismo, y con la marca puesta se la quedaría
-                    // el primer `if let` que hubiera DENTRO de su rama.
-                    let next = &arms[1].body;
-                    cur.expand_chain = expand && matches!(&next.kind, ExprKind::Match { arms, .. } if arms.len() == 2 && cur.if_lets.contains(&(next.line, next.col)));
-                    s.push_str(&fmt_expr_indented(cur, next, base));
-                }
-            }
-            s
+            let expand = cur.wrap;
+            fmt_if_let(cur, e, scrutinee, arms, base, expand)
         }
         ExprKind::Match { scrutinee, arms } => {
             let inner = INDENT.repeat(base + 1);
@@ -3779,6 +3803,11 @@ mod tests {
         let out = fmt(value);
         assert!(out.contains("if let Option.Some(v) = o { v } else { 0 })\n"), "{out}");
         assert_eq!(fmt(&out), out, "idempotente");
+        // Uno simple y suelto que NO cabe se expande, como el `if`.
+        let lone = "fn lone(o: Option<int>, nnnnnnnnnnnnnnnn: int) -> int {\n    let yyyyyyyyyyyyyyyy = if let Option.Some(vvvvvvvvvvvvvvvv) = o { vvvvvvvvvvvvvvvv + 100000000000 } else { 1000000000000000000 + nnnnnnnnnnnnnnnn };\n    yyyyyyyyyyyyyyyy\n}\n";
+        let want = "fn lone(o: Option<int>, nnnnnnnnnnnnnnnn: int) -> int {\n    let yyyyyyyyyyyyyyyy = if let Option.Some(vvvvvvvvvvvvvvvv) = o {\n        vvvvvvvvvvvvvvvv + 100000000000\n    } else {\n        1000000000000000000 + nnnnnnnnnnnnnnnn\n    };\n    yyyyyyyyyyyyyyyy\n}\n";
+        assert_eq!(fmt(lone), want);
+        assert_eq!(fmt(want), want, "idempotente");
     }
 
     #[test]

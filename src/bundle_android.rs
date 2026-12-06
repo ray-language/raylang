@@ -1016,7 +1016,13 @@ public final class RayBridge {
                 return;
             }
             if (op.equals("authentication_kind")) { // ray-giftcard #566: ui.authentication_kind
-                requestResult(Long.parseLong(id), RayAuth.kind(c), null);
+                String kind = "none"; // lo que el runtime ya entiende si algo falla
+                try {
+                    kind = RayAuth.kind(c);
+                } catch (RuntimeException e) {
+                    android.util.Log.w("ray", "ui.authentication_kind: " + e);
+                }
+                requestResult(Long.parseLong(id), kind, null);
                 return;
             }
             if (op.startsWith("clipboard_")) { // ray-remote #522: ui.clipboard_write / clipboard_read
@@ -1398,7 +1404,7 @@ import android.content.Intent;
 import android.os.Build;
 
 final class RayAuth {
-    static final int REQUEST = 7003;
+    static final int REQUEST = 7005;
     private static final String NO_WAY = "ui: this device has no way to authenticate its owner (no passcode, password or biometrics set up)";
     // La petición que espera a la pantalla del código (Android 7 a 9): una a la vez, y la
     // Activity que la abrió.

@@ -5981,9 +5981,10 @@ pub fn authenticate(reason: &str) -> Result<bool, String> {
         if ui_trace() {
             eprintln!("[ui] authenticate '{reason}'");
         }
-        // Sin pantalla no hay a quién preguntar, y esto es una puerta: solo se abre si quien
-        // lanza el programa lo dice con todas las letras. Sin la variable (o con cualquier
-        // otra cosa) es el `Err` de «no hay con qué», también con `RAY_UI_BACKEND=http`.
+        // Sin pantalla no hay a quién preguntar, y esto es una puerta: en headless solo se abre
+        // si quien lanza la prueba lo dice con todas las letras; sin la variable (o con
+        // cualquier otra cosa) es el `Err` de «no hay con qué». Con `RAY_UI_BACKEND=http`,
+        // siempre ese `Err`.
         return match headless_auth() {
             Some(answer) => Ok(answer),
             None => Err(crate::owner_auth::NO_WAY.to_string()),
@@ -6017,7 +6018,14 @@ pub fn authenticate(reason: &str) -> Result<bool, String> {
 
 /// La respuesta que `RAY_UI_AUTH` conduce en headless: `ok` = se autenticó, `cancel` = no.
 /// Cualquier otra cosa, o nada, es «no hay con qué autenticar».
+///
+/// Solo en el backend headless de verdad, que no enseña nada a nadie (las pruebas). Con
+/// `RAY_UI_BACKEND=http` la app se usa desde un navegador: ahí una variable de entorno abriría
+/// la puerta a quien lance el binario, y no se atiende.
 fn headless_auth() -> Option<bool> {
+    if page_server::enabled() {
+        return None;
+    }
     match std::env::var("RAY_UI_AUTH").ok()?.trim() {
         "ok" => Some(true),
         "cancel" => Some(false),

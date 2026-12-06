@@ -1014,11 +1014,22 @@ static NSString *rayAuthenticationKind(void) {
 // (no se pudo preguntar). El sistema pone su propio diálogo: no hace falta ventana.
 static void rayAuthenticate(long long id, NSString *reason) {
     LAContext *ctx = [LAContext new];
-    if (![ctx canEvaluatePolicy:LAPolicyDeviceOwnerAuthentication error:nil]) {
-        ray_ui_request_result(id, NULL, "ui: this device has no way to authenticate its owner (no passcode, password or biometrics set up)");
+    NSError *why = nil;
+    if (![ctx canEvaluatePolicy:LAPolicyDeviceOwnerAuthentication error:&why]) {
+        // Sin código o sin biometría es «no hay con qué»; lo demás (una restricción de la
+        // organización) se dice tal cual, para no mandar a nadie a poner un código que ya tiene.
+        if (why == nil || why.code == LAErrorPasscodeNotSet || why.code == LAErrorBiometryNotAvailable || why.code == LAErrorBiometryNotEnrolled) {
+            ray_ui_request_result(id, NULL, "ui: this device has no way to authenticate its owner (no passcode, password or biometrics set up)");
+        } else {
+            NSString *text = [NSString stringWithFormat:@"ui: the system could not authenticate the owner: %@ (LAError %ld)", why.localizedDescription, (long)why.code];
+            ray_ui_request_result(id, NULL, text.UTF8String);
+        }
         return;
     }
     [ctx evaluatePolicy:LAPolicyDeviceOwnerAuthentication localizedReason:reason reply:^(BOOL ok, NSError *error) {
+      // El bloque retiene el contexto hasta que el sistema contesta: soltarlo antes lo
+      // invalida y la evaluación acabaría sola, como cancelada.
+      (void)ctx;
       if (ok) {
           ray_ui_request_result(id, "1", NULL);
           return;

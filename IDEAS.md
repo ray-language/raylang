@@ -5058,9 +5058,8 @@ cuadros al programa por el puente (230 KB en base64 por cuadro).
 
 Tres piezas, de menor a mayor:
 
-1. **La cámara en el shell de Android**: declarar `CAMERA` cuando el `ray.toml` la pida y
-   concederla al WebView en `onPermissionRequest` (con el permiso en ejecución). Sin esto
-   `getUserMedia` no funciona allí. Pequeña y sin API nueva.
+1. **La cámara en el shell de Android**: HECHA (DESIGN §520): `[android] camera = true`
+   declara `CAMERA` y el shell la concede a la página propia en `onPermissionRequest`.
 2. **`qr.decode(image)`**, la pareja de `qr.encode`: puro, sin sistema, vale en los tres
    escritorios y en el teléfono. Coste: un decodificador (localizar, corregir perspectiva,
    Reed-Solomon) propio o una dependencia.
@@ -5069,7 +5068,7 @@ Tres piezas, de menor a mayor:
    tipo. La mejor experiencia y la más cara: una pantalla nativa más en cada shell, y en
    Android una dependencia de Google Play Services si se usa ML Kit.
 
-**Impacto**: 1 no bloquea nada y conviene hacerla cuando una app Android lo pida. 2 y 3 son
+**Impacto**: 2 y 3 son
 superficie nueva; no se excluyen. Decidir cuál con un segundo consumidor (ray-elements #558 pide
 un `ray-qr-scanner` que podría apoyarse en cualquiera de las dos).
 

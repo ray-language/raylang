@@ -311,7 +311,7 @@ momento. La app no ve la huella, la cara ni el código: solo el sí o el no.
   respuesta con `RAY_UI_AUTH=ok` o `cancel`. Con el backend http, que sirve la app de verdad a
   un navegador, la variable no se atiende: el entorno no abre la puerta.
 
-### Cámara y micrófono de la página en iOS (ray-giftcard #567)
+### Cámara y micrófono de la página en iOS y Android (ray-giftcard #567, #557)
 
 El permiso lo da iOS, una vez, a la app. Además WebKit pregunta por cada captura de la página;
 el shell contesta esa segunda pregunta solo por `ray://app`: los recursos que el programa
@@ -327,6 +327,17 @@ el micrófono de la app** (los dos: la concesión no distingue), igual que ya he
 usuario) o cargar scripts de terceros en su página les da esa capacidad. Se mira la página de
 arriba y el marco que pide, no los intermedios: un marco `ray://app` dentro de un iframe ajeno
 que la propia página incrustó también recibe la concesión.
+
+En Android es la misma regla con otra mecánica. Un WebView niega toda captura si el shell no
+la contesta, y no tiene diálogo propio. El shell concede solo cuando el marco que pide y la
+página de arriba son el alias de `ray://app` (`https://app.ray.invalid`, sin puerto, que el
+shell intercepta y que nunca sale a la red), solo cámara y micrófono, y solo si el permiso de
+Android está declarado (`[android] camera`, `[android] record_audio`) y el usuario lo dio;
+cualquier otro origen o recurso se niega, con un aviso en logcat.
+
+La diferencia entre los dos: una web remota abierta en el webview **no recibe la concesión
+callada** en ninguno, pero en iOS WebKit le pregunta al usuario y, si acepta, la tiene; en
+Android se le niega siempre.
 
 ### Política de dependencias
 

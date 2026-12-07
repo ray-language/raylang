@@ -42,7 +42,7 @@ android.useAndroidX=true
 /// acotado por la network security config. `configChanges`: la rotación no recrea la Activity.
 /// M160: `android:icon` SOLO cuando los PNG multi-densidad se generaron de verdad — el
 /// atributo con los mipmaps ausentes rompe el build en aapt (generar-primero-decidir-después).
-fn android_manifest(icon: bool, background_audio: bool, url_scheme: Option<&str>, exact_alarms: bool, alarm: bool, record_audio: bool) -> String {
+fn android_manifest(icon: bool, background_audio: bool, url_scheme: Option<&str>, exact_alarms: bool, alarm: bool, record_audio: bool, camera: bool) -> String {
     let icon_attr = if icon { "\n      android:icon=\"@mipmap/ic_launcher\"" } else { "" };
     // M330 D5: el shell de desarrollo abre las URLs de su propio esquema (el QR del enlace);
     // `singleTask` para que un enlace con la app abierta llegue a `onNewIntent` de la actividad
@@ -71,7 +71,14 @@ fn android_manifest(icon: bool, background_audio: bool, url_scheme: Option<&str>
     // M465: `[android] record_audio = true` — el micrófono para `audio.open_input`. Es un permiso
     // «peligroso»: además de declararse aquí, el shell lo pide en un diálogo la primera vez que el
     // programa abre una entrada (RayNotify.recordPermission).
-    let record_perm = if record_audio { "\n  <uses-permission android:name=\"android.permission.RECORD_AUDIO\" />" } else { "" };
+    // `MODIFY_AUDIO_SETTINGS` (normal, sin diálogo): el WebView lo pide para el micrófono de
+    // `getUserMedia`; sin él captura «con funcionalidad reducida».
+    let record_perm = if record_audio { "\n  <uses-permission android:name=\"android.permission.RECORD_AUDIO\" />\n  <uses-permission android:name=\"android.permission.MODIFY_AUDIO_SETTINGS\" />" } else { "" };
+    // ray-giftcard #557: `[android] camera = true` — la cámara de `getUserMedia` en la página.
+    // Otro permiso «peligroso»: el shell lo pide la primera vez que la página abre la cámara
+    // (`rayMediaRequest`). `required="false"`: sin esto Play oculta la app a los dispositivos
+    // sin cámara, y la app solo la usa si la hay.
+    let camera_perm = if camera { "\n  <uses-permission android:name=\"android.permission.CAMERA\" />\n  <uses-feature android:name=\"android.hardware.camera\" android:required=\"false\" />" } else { "" };
     let exact_perm = if exact_alarms && !alarm { "\n  <uses-permission android:name=\"android.permission.SCHEDULE_EXACT_ALARM\" />" } else { "" };
     // M448 (IDEAS §122): std/alarm — SOLO si el programa lo importa (Google Play reserva estos
     // permisos a apps de alarma/calendario). `USE_EXACT_ALARM` (API 33+, sin diálogo) y
@@ -95,7 +102,7 @@ fn android_manifest(icon: bool, background_audio: bool, url_scheme: Option<&str>
   <uses-permission android:name="android.permission.INTERNET" />
   <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
   <uses-permission android:name="android.permission.USE_BIOMETRIC" />
-  <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />{exact_perm}{alarm_perms}{audio_perms}{record_perm}
+  <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />{exact_perm}{alarm_perms}{audio_perms}{record_perm}{camera_perm}
   <application
       android:label="@string/app_name"{icon_attr}
       android:networkSecurityConfig="@xml/network_security_config"
@@ -438,6 +445,16 @@ public class MainActivity extends Activity {
                 }
                 return true;
             }
+
+            @Override
+            public void onPermissionRequest(android.webkit.PermissionRequest request) {
+                rayMediaRequest(request); // ray-giftcard #557: getUserMedia
+            }
+
+            @Override
+            public void onPermissionRequestCanceled(android.webkit.PermissionRequest request) {
+                rayMediaQueue.remove(request);
+            }
         });
         web.addJavascriptInterface(new RayJs(), "RayAndroid");
         // El shim va como script de INICIO DE DOCUMENTO, antes de cualquier
@@ -552,11 +569,128 @@ public class MainActivity extends Activity {
     // la Activity (RayAuth) lo mira para bajarla él si no hubo pausa.
     boolean rayPaused = false;
 
+    // ray-giftcard #557: la cámara y el micrófono de `getUserMedia`. Un WebView de Android niega
+    // toda captura si su `WebChromeClient` no contesta `onPermissionRequest`, y no tiene diálogo
+    // propio. El shell concede SOLO a la página del programa (`ray://app`, que aquí es su alias
+    // https) cuando además es la página de arriba, y solo cámara y micrófono; lo demás se niega.
+    // El permiso de verdad lo da Android, una vez, con su diálogo: `CAMERA` hay que declararlo
+    // con `[android] camera = true`, y `RECORD_AUDIO` con `[android] record_audio = true`.
+    //
+    // Una Activity solo puede tener UN `requestPermissions` en vuelo (el siguiente se cancela
+    // con resultados vacíos), y la página puede pedir dos veces seguidas: las peticiones que
+    // esperan al diálogo hacen cola y se contestan todas con lo que el usuario decida. Si el
+    // diálogo en vuelo es de `std/notify` o de `std/audio`, el de la cámara sale al cerrarse.
+    static final int RAY_MEDIA_REQUEST = 7006;
+    private final java.util.ArrayList<android.webkit.PermissionRequest> rayMediaQueue = new java.util.ArrayList<android.webkit.PermissionRequest>();
+    boolean rayMediaAsking = false;
+
+    private boolean rayDeclares(String permission) {
+        try {
+            String[] asked = getPackageManager().getPackageInfo(getPackageName(), android.content.pm.PackageManager.GET_PERMISSIONS).requestedPermissions;
+            if (asked != null) {
+                for (String p : asked) { if (permission.equals(p)) { return true; } }
+            }
+        } catch (Exception e) { }
+        return false;
+    }
+
+    private static boolean rayOwnOrigin(Uri u) {
+        return u != null && "https".equals(u.getScheme()) && RayScheme.ALIAS_HOST.equals(u.getHost()) && u.getPort() == -1;
+    }
+
+    // El permiso de Android de cada recurso pedido; null si alguno no es cámara ni micrófono.
+    private static java.util.ArrayList<String> rayMediaPermissions(android.webkit.PermissionRequest request) {
+        java.util.ArrayList<String> out = new java.util.ArrayList<String>();
+        for (String resource : request.getResources()) {
+            if (android.webkit.PermissionRequest.RESOURCE_VIDEO_CAPTURE.equals(resource)) {
+                out.add("android.permission.CAMERA");
+            } else if (android.webkit.PermissionRequest.RESOURCE_AUDIO_CAPTURE.equals(resource)) {
+                out.add("android.permission.RECORD_AUDIO");
+            } else {
+                return null;
+            }
+        }
+        return out;
+    }
+
+    private void rayMediaAnswer(android.webkit.PermissionRequest request, boolean grant) {
+        try {
+            if (grant) { request.grant(request.getResources()); } else { request.deny(); }
+        } catch (Exception e) { } // la página ya no está
+    }
+
+    private void rayMediaRequest(android.webkit.PermissionRequest request) {
+        String top = rayWeb != null ? rayWeb.getUrl() : null;
+        if (!rayOwnOrigin(request.getOrigin()) || top == null || !rayOwnOrigin(Uri.parse(top))) {
+            android.util.Log.w("ray", "getUserMedia: denied for " + request.getOrigin() + " (only the program's own page, ray://app, gets the camera or the microphone)");
+            request.deny();
+            return;
+        }
+        java.util.ArrayList<String> needed = rayMediaPermissions(request);
+        if (needed == null || needed.isEmpty()) {
+            android.util.Log.w("ray", "getUserMedia: denied, the page asked for something other than the camera or the microphone");
+            request.deny();
+            return;
+        }
+        boolean missing = false;
+        for (String permission : needed) {
+            if (checkSelfPermission(permission) == android.content.pm.PackageManager.PERMISSION_GRANTED) { continue; }
+            if (!rayDeclares(permission)) {
+                String key = permission.endsWith("CAMERA") ? "camera" : "record_audio";
+                android.util.Log.w("ray", "getUserMedia: " + permission + " is not in the manifest (set [android] " + key + " = true in ray.toml)");
+                request.deny();
+                return;
+            }
+            missing = true;
+        }
+        if (!missing) { request.grant(request.getResources()); return; }
+        rayMediaQueue.add(request);
+        rayMediaAsk();
+    }
+
+    // Abre el diálogo de Android por lo que le falta a la cola, si no hay otro en vuelo.
+    void rayMediaAsk() {
+        if (rayMediaAsking || rayMediaQueue.isEmpty() || RayNotify.pendingPermission != 0 || RayNotify.pendingRecord != 0) { return; }
+        java.util.LinkedHashSet<String> ask = new java.util.LinkedHashSet<String>();
+        for (android.webkit.PermissionRequest request : rayMediaQueue) {
+            for (String permission : rayMediaPermissions(request)) {
+                if (checkSelfPermission(permission) != android.content.pm.PackageManager.PERMISSION_GRANTED) { ask.add(permission); }
+            }
+        }
+        if (ask.isEmpty()) { rayMediaSettle(); return; }
+        rayMediaAsking = true;
+        if (!rayPaused) { raySuppressLifecycle = true; } // pausada ya: no habría pausa que la baje
+        requestPermissions(ask.toArray(new String[0]), RAY_MEDIA_REQUEST);
+    }
+
+    // Contesta toda la cola con los permisos que haya ahora.
+    private void rayMediaSettle() {
+        java.util.ArrayList<android.webkit.PermissionRequest> queue = new java.util.ArrayList<android.webkit.PermissionRequest>(rayMediaQueue);
+        rayMediaQueue.clear();
+        for (android.webkit.PermissionRequest request : queue) {
+            boolean ok = true;
+            for (String permission : rayMediaPermissions(request)) {
+                if (checkSelfPermission(permission) != android.content.pm.PackageManager.PERMISSION_GRANTED) { ok = false; }
+            }
+            if (!ok) { android.util.Log.w("ray", "getUserMedia: denied, the user did not give the Android permission"); }
+            rayMediaAnswer(request, ok);
+        }
+    }
+
     @Override
     public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] grantResults) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults);
+        if (requestCode == RAY_MEDIA_REQUEST) {
+            rayMediaAsking = false;
+            rayMediaSettle();
+        }
         if (requestCode == RayNotify.PERMISSION_REQUEST) { RayNotify.permissionResult(this, grantResults); }
         if (requestCode == RayNotify.RECORD_REQUEST) { RayNotify.recordPermissionResult(grantResults); }
+        // Lo que la página pidió mientras había otro diálogo delante sale ahora, ya reanudada
+        // la Activity (el resultado llega con ella en pausa).
+        if (requestCode != RAY_MEDIA_REQUEST && !rayMediaQueue.isEmpty() && rayWeb != null) {
+            rayWeb.post(new Runnable() { @Override public void run() { rayMediaAsk(); } });
+        }
     }
 
     // Revisión 1.27.91: si la Activity muere con el diálogo de permiso abierto, la petición del
@@ -566,6 +700,9 @@ public class MainActivity extends Activity {
         RayNotify.activityGone();
         RayDialog.activityGone(this);
         RayAuth.activityGone(this);
+        for (android.webkit.PermissionRequest request : rayMediaQueue) { rayMediaAnswer(request, false); } // #557
+        rayMediaQueue.clear();
+        rayMediaAsking = false;
         super.onDestroy();
     }
     /*RAY_DEV_LINK_METHOD*/
@@ -2376,7 +2513,7 @@ public final class RayNotify {
             RayBridge.requestResult(id, "denied", null);
             return;
         }
-        if (pendingPermission != 0) {
+        if (pendingPermission != 0 || pendingRecord != 0 || a.rayMediaAsking) {
             RayBridge.requestResult(id, null, "notify: a permission request is already open");
             return;
         }
@@ -2425,7 +2562,7 @@ public final class RayNotify {
             RayBridge.requestResult(id, "denied", null);
             return;
         }
-        if (pendingRecord != 0) {
+        if (pendingRecord != 0 || pendingPermission != 0 || a.rayMediaAsking) {
             RayBridge.requestResult(id, null, "a permission request is already open");
             return;
         }
@@ -3760,7 +3897,7 @@ mod devtools_tests {
         let base = std::env::temp_dir().join(format!("ray_android_devtools_{}", std::process::id()));
         for (devtools, want) in [(true, true), (false, false)] {
             let _ = std::fs::remove_dir_all(&base);
-            super::write_project(&base, "App", "org.example.app", "1.0.0", 1, "arm64-v8a", false, devtools, false, None, false, false, false, false, None).unwrap();
+            super::write_project(&base, "App", "org.example.app", "1.0.0", 1, "arm64-v8a", false, devtools, false, None, false, false, false, false, false, None).unwrap();
             let src = std::fs::read_to_string(base.join("app/src/main/java/org/raylang/shell/MainActivity.java")).unwrap();
             assert_eq!(src.contains("setWebContentsDebuggingEnabled(true)"), want, "devtools={devtools}");
             assert!(!src.contains("/*RAY_DEVTOOLS*/"), "el marcador no queda en el proyecto");
@@ -3785,6 +3922,8 @@ pub fn write_project(
     alarm: bool,
     // M465: `[android] record_audio` → RECORD_AUDIO en el manifest (audio.open_input).
     record_audio: bool,
+    // ray-giftcard #557: `[android] camera` → CAMERA en el manifest (getUserMedia en la página).
+    camera: bool,
     // ray-elements #519: `[android] material` → Material Components y `RayTabs` (ui.tab_bar).
     material: bool,
     // pepa #525: `[app] accent` y `accent_dark` → el color con el que nace la pestaña elegida.
@@ -3819,7 +3958,7 @@ pub fn write_project(
     } else {
         ("capabilities(957); // ray://app (1) + menú contextual (4) + diálogos (8) + compartir (16) + navegación (32) + acento (128) + portapapeles (256) + autenticar al dueño (512)", "if (op.equals(\"accent\")) { requestResult(Long.parseLong(id), \"\", null); return; } // pepa #525: sin barra de pestañas no hay nada que teñir", "")
     };
-    write("app/src/main/AndroidManifest.xml", &android_manifest(icon, background_audio, url_scheme, exact_alarms, alarm, record_audio))?;
+    write("app/src/main/AndroidManifest.xml", &android_manifest(icon, background_audio, url_scheme, exact_alarms, alarm, record_audio, camera))?;
     write("app/src/main/res/xml/network_security_config.xml", NETWORK_SECURITY_XML)?;
     write("app/src/main/res/values/strings.xml", &strings_xml(name))?;
     write("app/src/main/res/values/styles.xml", STYLES_XML)?;
@@ -3910,10 +4049,10 @@ mod tests {
         assert!(MAIN_ACTIVITY_JAVA.contains("WebViewCompat.addDocumentStartJavaScript(web, RAY_SHIM, Collections.singleton(\"*\"))"));
         assert!(MAIN_ACTIVITY_JAVA.contains("if (!shimInjected) {\n                    v.evaluateJavascript(RAY_SHIM, null);"));
         assert!(app_build_gradle("org.raylang.demo", "1.0.0", 1, "'arm64-v8a'", false).contains("implementation 'androidx.webkit:webkit:1.12.1'"));
-        assert!(android_manifest(false, false, None, false, false, false)
+        assert!(android_manifest(false, false, None, false, false, false, false)
             .contains("android:networkSecurityConfig=\"@xml/network_security_config\""));
         assert!(NETWORK_SECURITY_XML.contains("127.0.0.1"));
-        assert!(!android_manifest(false, false, None, false, false, false).contains("usesCleartextTraffic"));
+        assert!(!android_manifest(false, false, None, false, false, false, false).contains("usesCleartextTraffic"));
         let gradle = app_build_gradle("org.raylang.demo", "1.0.0", 1, "'arm64-v8a'", false);
         assert!(gradle.contains("namespace 'org.raylang.shell'"), "{gradle}");
         assert!(gradle.contains("applicationId \"org.raylang.demo\""), "{gradle}");
@@ -3945,14 +4084,14 @@ mod tests {
         assert!(RAY_SCHEME_JAVA.contains("(\"ray\".equals(scheme) && \"app\".equals(host))"));
         // If-None-Match nunca viaja: WebResourceResponse no admite 304.
         assert!(RAY_SCHEME_JAVA.contains("RayBridge.schemeOpen(url, method == null ? \"GET\" : method, range, null)"));
-        assert!(!android_manifest(false, false, None, false, false, false).contains("app.ray.invalid"), "the alias needs no manifest entry");
+        assert!(!android_manifest(false, false, None, false, false, false, false).contains("app.ray.invalid"), "the alias needs no manifest entry");
     }
 
     #[test]
     fn the_manifest_only_declares_the_icon_when_the_mipmaps_exist() {
         // M160: el atributo sin los PNG rompe aapt — solo con icon=true.
-        assert!(android_manifest(true, false, None, false, false, false).contains("android:icon=\"@mipmap/ic_launcher\""));
-        assert!(!android_manifest(false, false, None, false, false, false).contains("android:icon"));
+        assert!(android_manifest(true, false, None, false, false, false, false).contains("android:icon=\"@mipmap/ic_launcher\""));
+        assert!(!android_manifest(false, false, None, false, false, false, false).contains("android:icon"));
     }
 
     /// M334: con targetSdk 35 Android dibuja de borde a borde; el shell reserva las barras del
@@ -3972,7 +4111,7 @@ mod tests {
     /// cambiar el modo; en API 29–32 el WebView recibe force dark «solo tema web».
     #[test]
     fn the_shell_theme_follows_the_system_dark_mode() {
-        let manifest = android_manifest(false, false, None, false, false, false);
+        let manifest = android_manifest(false, false, None, false, false, false, false);
         assert!(manifest.contains("android:theme=\"@style/RayTheme\""));
         assert!(!manifest.contains("Theme.Material.Light.NoActionBar"), "el tema claro fijo era la causa de #177");
         assert!(manifest.contains("|uiMode\""), "sin uiMode en configChanges el cambio de modo recrea la Activity y recarga la página");
@@ -4025,11 +4164,38 @@ mod tests {
     /// lo pide en tiempo de ejecución y distingue «no declarado» de «denegado».
     #[test]
     fn record_audio_declares_the_microphone_permission_only_when_asked() {
-        assert!(android_manifest(false, false, None, false, false, true).contains("android.permission.RECORD_AUDIO"));
-        assert!(!android_manifest(false, false, None, false, false, false).contains("RECORD_AUDIO"));
+        assert!(android_manifest(false, false, None, false, false, true, false).contains("android.permission.RECORD_AUDIO"));
+        assert!(!android_manifest(false, false, None, false, false, false, false).contains("RECORD_AUDIO"));
         assert!(RAY_NOTIFY_JAVA.contains("case \"audio_permission\""));
         assert!(RAY_NOTIFY_JAVA.contains("RayBridge.requestResult(id, \"undeclared\", null)"));
         assert!(MAIN_ACTIVITY_JAVA.contains("RayNotify.recordPermissionResult(grantResults)"));
+    }
+
+    /// ray-giftcard #557: `[android] camera` declara la cámara, y solo entonces; el shell contesta
+    /// la petición de captura de la página propia y niega la de cualquier otro origen.
+    #[test]
+    fn camera_declares_the_permission_and_the_shell_answers_its_own_page() {
+        let with = android_manifest(false, false, None, false, false, false, true);
+        assert!(with.contains("android.permission.CAMERA"));
+        assert!(with.contains("<uses-feature android:name=\"android.hardware.camera\" android:required=\"false\" />"));
+        assert!(!android_manifest(false, false, None, false, false, true, false).contains("CAMERA"));
+        assert!(android_manifest(false, false, None, false, false, true, false).contains("android.permission.MODIFY_AUDIO_SETTINGS"));
+        assert!(MAIN_ACTIVITY_JAVA.contains("rayMediaRequest(request);"));
+        // Propio = el alias de `ray://app`, sin puerto: ni loopback ni «la URL que se abrió».
+        assert!(MAIN_ACTIVITY_JAVA.contains("return u != null && \"https\".equals(u.getScheme()) && RayScheme.ALIAS_HOST.equals(u.getHost()) && u.getPort() == -1;"));
+        let from = MAIN_ACTIVITY_JAVA.find("private void rayMediaRequest").unwrap();
+        let body = &MAIN_ACTIVITY_JAVA[from..from + MAIN_ACTIVITY_JAVA[from..].find("void rayMediaAsk()").unwrap()];
+        // El marco que pide Y la página de arriba, antes de cualquier concesión.
+        let guard = body.find("if (!rayOwnOrigin(request.getOrigin()) || top == null || !rayOwnOrigin(Uri.parse(top))) {").unwrap();
+        assert!(guard < body.find("request.grant(").unwrap());
+        assert_eq!(body.matches("request.grant(").count(), 1);
+        assert!(!body.contains("127.0.0.1") && !body.contains("localhost") && !body.contains("lastUrl"));
+        // Las peticiones que esperan al diálogo hacen cola: ninguna se niega por llegar segunda.
+        assert!(body.contains("rayMediaQueue.add(request);\n        rayMediaAsk();"));
+        assert!(MAIN_ACTIVITY_JAVA.contains("if (rayMediaAsking || rayMediaQueue.isEmpty() || RayNotify.pendingPermission != 0 || RayNotify.pendingRecord != 0) { return; }"));
+        assert!(MAIN_ACTIVITY_JAVA.contains("if (!rayPaused) { raySuppressLifecycle = true; }"));
+        // std/notify y std/audio no abren su diálogo encima del de la cámara.
+        assert_eq!(RAY_NOTIFY_JAVA.matches("a.rayMediaAsking").count(), 2);
     }
 
     /// ray-elements #519: `[android] material` es opt-in. Sin él, el shell no toca la librería
@@ -4042,7 +4208,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&base);
         let read = |rel: &str| std::fs::read_to_string(base.join(rel)).unwrap();
         let java = "app/src/main/java/org/raylang/shell";
-        write_project(&base, "App", "org.example.app", "1.0.0", 1, "'arm64-v8a'", false, false, false, None, false, false, false, true, None).unwrap();
+        write_project(&base, "App", "org.example.app", "1.0.0", 1, "'arm64-v8a'", false, false, false, None, false, false, false, false, true, None).unwrap();
         let gradle = read("app/build.gradle");
         assert!(gradle.contains("implementation 'com.google.android.material:material:1.12.0'") && gradle.contains("minifyEnabled true") && gradle.contains("'proguard-rules.pro'"), "{gradle}");
         assert!(read("app/proguard-rules.pro").contains("-keep class org.raylang.shell.** { *; }"));
@@ -4069,11 +4235,11 @@ mod tests {
         // pepa #525: sin `[app] accent` la barra nace con el color del tema; con él, con el suyo
         // (y el del modo oscuro, si lo hay).
         assert!(tabs.contains("ACCENT_LIGHT = null;") && tabs.contains("ACCENT_DARK = null;") && tabs.contains("Integer color = accentNow(a);"));
-        write_project(&base, "App", "org.example.app", "1.0.0", 1, "'arm64-v8a'", false, false, false, None, false, false, false, true, Some(("#2e7d32", Some("#81c784")))).unwrap();
+        write_project(&base, "App", "org.example.app", "1.0.0", 1, "'arm64-v8a'", false, false, false, None, false, false, false, false, true, Some(("#2e7d32", Some("#81c784")))).unwrap();
         let tinted = read(&format!("{java}/RayTabs.java"));
         assert!(tinted.contains("ACCENT_LIGHT = Integer.valueOf(0xff2e7d32);") && tinted.contains("ACCENT_DARK = Integer.valueOf(0xff81c784);"), "{tinted}");
         // Sin el opt-in, sobre el MISMO directorio.
-        write_project(&base, "App", "org.example.app", "1.0.0", 1, "'arm64-v8a'", false, false, false, None, false, false, false, false, None).unwrap();
+        write_project(&base, "App", "org.example.app", "1.0.0", 1, "'arm64-v8a'", false, false, false, None, false, false, false, false, false, None).unwrap();
         assert!(!base.join(format!("{java}/RayTabs.java")).exists() && !base.join("app/proguard-rules.pro").exists());
         assert!(!base.join("app/src/main/res/raw/ray_keep.xml").exists());
         let gradle = read("app/build.gradle");
@@ -4106,28 +4272,33 @@ mod tests {
     /// permisos, escribe la clase y enciende el flag de MainActivity; sin él, nada de eso existe.
     #[test]
     fn background_audio_adds_the_foreground_service_only_when_asked() {
-        let with = android_manifest(false, true, None, false, false, false);
+        let with = android_manifest(false, true, None, false, false, false, false);
         assert!(with.contains("android:name=\".RayPlaybackService\""), "{with}");
         assert!(with.contains("android:foregroundServiceType=\"mediaPlayback\""), "{with}");
         for perm in ["FOREGROUND_SERVICE", "FOREGROUND_SERVICE_MEDIA_PLAYBACK", "POST_NOTIFICATIONS"] {
             assert!(with.contains(&format!("android.permission.{perm}")), "{perm}");
         }
         // M442: POST_NOTIFICATIONS lo declara siempre std/notify (se pide en tiempo de ejecución).
-        assert!(android_manifest(false, false, None, false, false, false).contains("android.permission.POST_NOTIFICATIONS"));
-        let without = android_manifest(false, false, None, false, false, false);
+        assert!(android_manifest(false, false, None, false, false, false, false).contains("android.permission.POST_NOTIFICATIONS"));
+        let without = android_manifest(false, false, None, false, false, false, false);
         assert!(!without.contains("RayPlaybackService") && !without.contains("FOREGROUND_SERVICE"), "{without}");
         assert!(MAIN_ACTIVITY_JAVA.contains("if (RAY_BACKGROUND_AUDIO) { RayPlaybackService.start(this); }"));
         assert!(RAY_PLAYBACK_SERVICE_JAVA.contains("ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK"));
         let base = std::env::temp_dir().join(format!("ray_android_audio_{}", std::process::id()));
         for (bg, want) in [(true, true), (false, false)] {
             let _ = std::fs::remove_dir_all(&base);
-            write_project(&base, "App", "org.example.app", "1.0.0", 1, "'arm64-v8a'", false, false, bg, None, false, false, false, false, None).unwrap();
+            write_project(&base, "App", "org.example.app", "1.0.0", 1, "'arm64-v8a'", false, false, bg, None, false, false, false, false, false, None).unwrap();
             let main = std::fs::read_to_string(base.join("app/src/main/java/org/raylang/shell/MainActivity.java")).unwrap();
             assert_eq!(main.contains("RAY_BACKGROUND_AUDIO = true;"), want, "bg={bg}");
             assert!(!main.contains("/*RAY_BACKGROUND_AUDIO*/"), "sin marcador");
             // M325 (findings #99): la clase existe SIEMPRE (MainActivity la referencia).
             assert!(base.join("app/src/main/java/org/raylang/shell/RayPlaybackService.java").is_file(), "bg={bg}");
-            assert!(!main.contains("requestPermissions"), "sin diálogo de permisos al arrancar (findings #99)");
+            // El único `requestPermissions` de la Activity es el de la cámara de la página, a
+            // petición de `getUserMedia` (ray-giftcard #557): nunca en `onCreate`.
+            assert_eq!(main.matches("requestPermissions(").count(), 1, "sin diálogo de permisos al arrancar (findings #99)");
+            assert!(main.contains("requestPermissions(ask.toArray(new String[0]), RAY_MEDIA_REQUEST);"));
+            let create = &main[main.find("protected void onCreate").unwrap()..main.find("private static void rayNotificationIntent").unwrap()];
+            assert!(!create.contains("rayMediaAsk()"));
         }
         let _ = std::fs::remove_dir_all(&base);
     }
@@ -4152,23 +4323,23 @@ mod tests {
     /// entrega a la librería; el shell normal no lleva nada de eso.
     #[test]
     fn the_dev_shell_registers_its_url_scheme_and_hands_links_to_the_library() {
-        let with = android_manifest(false, false, Some("org.example.app.dev"), false, false, false);
+        let with = android_manifest(false, false, Some("org.example.app.dev"), false, false, false, false);
         assert!(with.contains("<data android:scheme=\"org.example.app.dev\" />"));
         assert!(with.contains("android.intent.category.BROWSABLE"));
         assert!(with.contains("android:launchMode=\"singleTask\""));
-        assert!(!android_manifest(false, false, None, false, false, false).contains("launchMode"));
-        assert!(!android_manifest(false, false, None, false, false, false).contains("android.intent.action.VIEW"));
+        assert!(!android_manifest(false, false, None, false, false, false, false).contains("launchMode"));
+        assert!(!android_manifest(false, false, None, false, false, false, false).contains("android.intent.action.VIEW"));
         let base = std::env::temp_dir().join(format!("ray-android-devlink-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&base);
         std::fs::create_dir_all(&base).unwrap();
-        write_project(&base, "App", "org.example.app.dev", "1.0.0", 1, "'arm64-v8a'", false, true, false, Some("org.example.app.dev"), false, false, false, false, None).unwrap();
+        write_project(&base, "App", "org.example.app.dev", "1.0.0", 1, "'arm64-v8a'", false, true, false, Some("org.example.app.dev"), false, false, false, false, false, None).unwrap();
         let main = std::fs::read_to_string(base.join("app/src/main/java/org/raylang/shell/MainActivity.java")).unwrap();
         assert!(main.contains("rayDevLink(getIntent());"));
         assert!(main.contains("protected void onNewIntent(Intent intent)"));
         assert!(main.contains("\"org.example.app.dev\".equals(data.getScheme())"));
         let bridge = std::fs::read_to_string(base.join("app/src/main/java/org/raylang/shell/RayBridge.java")).unwrap();
         assert!(bridge.contains("public static native void devLink(String url);"));
-        write_project(&base, "App", "org.example.app", "1.0.0", 1, "'arm64-v8a'", false, false, false, None, false, false, false, false, None).unwrap();
+        write_project(&base, "App", "org.example.app", "1.0.0", 1, "'arm64-v8a'", false, false, false, None, false, false, false, false, false, None).unwrap();
         let main = std::fs::read_to_string(base.join("app/src/main/java/org/raylang/shell/MainActivity.java")).unwrap();
         assert!(!main.contains("rayDevLink"));
         assert!(main.contains("protected void onNewIntent(Intent intent)"), "M442: onNewIntent existe siempre");
@@ -4180,7 +4351,7 @@ mod tests {
     /// cuando el programa importa `std/alarm`.
     #[test]
     fn the_alarm_components_are_declared_only_when_the_program_uses_std_alarm() {
-        let with = android_manifest(false, false, None, false, true, false);
+        let with = android_manifest(false, false, None, false, true, false, false);
         for needle in [
             "android.permission.USE_EXACT_ALARM",
             "android.permission.SCHEDULE_EXACT_ALARM\" android:maxSdkVersion=\"32\"",
@@ -4193,19 +4364,19 @@ mod tests {
         ] {
             assert!(with.contains(needle), "{needle}\n{with}");
         }
-        let without = android_manifest(false, false, None, false, false, false);
+        let without = android_manifest(false, false, None, false, false, false, false);
         for needle in ["USE_EXACT_ALARM", "USE_FULL_SCREEN_INTENT", "RayAlarm"] {
             assert!(!without.contains(needle), "{needle}");
         }
         // Con background_audio los permisos del servicio no se duplican; con exact_alarms, SCHEDULE sin tope.
-        let both = android_manifest(false, true, None, true, true, false);
+        let both = android_manifest(false, true, None, true, true, false, false);
         assert_eq!(both.matches("android.permission.FOREGROUND_SERVICE\"").count(), 1, "{both}");
         assert_eq!(both.matches("android.permission.SCHEDULE_EXACT_ALARM").count(), 1, "{both}");
         assert!(!both.contains("maxSdkVersion"), "{both}");
         let base = std::env::temp_dir().join(format!("ray_android_alarm_{}", std::process::id()));
         for alarm in [true, false] {
             let _ = std::fs::remove_dir_all(&base);
-            write_project(&base, "App", "org.example.app", "1.0.0", 1, "'arm64-v8a'", false, false, false, None, false, alarm, false, false, None).unwrap();
+            write_project(&base, "App", "org.example.app", "1.0.0", 1, "'arm64-v8a'", false, false, false, None, false, alarm, false, false, false, None).unwrap();
             let java = std::fs::read_to_string(base.join("app/src/main/java/org/raylang/shell/RayAlarm.java")).unwrap();
             assert_eq!(java.contains("static final boolean ENABLED = true;"), alarm);
             for f in ["RayAlarmReceiver.java", "RayAlarmService.java", "RayAlarmActivity.java"] {
@@ -4242,13 +4413,13 @@ mod tests {
     /// permisos no produce un `lifecycle` fantasma y RayBridge atiende las peticiones.
     #[test]
     fn the_shell_ships_the_notification_bridge_and_exact_alarms_are_opt_in() {
-        let plain = android_manifest(false, false, None, false, false, false);
+        let plain = android_manifest(false, false, None, false, false, false, false);
         assert!(plain.contains("android.permission.POST_NOTIFICATIONS"));
         assert!(plain.contains("android.permission.RECEIVE_BOOT_COMPLETED"));
         assert!(plain.contains("android:name=\".RayNotifyReceiver\"") && plain.contains("android:enabled=\"false\""), "{plain}");
         assert!(plain.contains("android.intent.action.BOOT_COMPLETED"));
         assert!(!plain.contains("SCHEDULE_EXACT_ALARM"));
-        assert!(android_manifest(false, false, None, true, false, false).contains("android.permission.SCHEDULE_EXACT_ALARM"));
+        assert!(android_manifest(false, false, None, true, false, false, false).contains("android.permission.SCHEDULE_EXACT_ALARM"));
         assert!(MAIN_ACTIVITY_JAVA.contains("rayNotificationIntent(getIntent());"));
         assert!(MAIN_ACTIVITY_JAVA.contains("if (raySuppressLifecycle) { return; }"));
         assert!(MAIN_ACTIVITY_JAVA.contains("RayNotify.permissionResult(this, grantResults)"));
@@ -4263,7 +4434,7 @@ mod tests {
         let base = std::env::temp_dir().join(format!("ray_android_notify_{}", std::process::id()));
         for (exact, want) in [(true, "EXACT_ALARMS = true;"), (false, "EXACT_ALARMS = false;")] {
             let _ = std::fs::remove_dir_all(&base);
-            write_project(&base, "App", "org.example.app", "1.0.0", 1, "'arm64-v8a'", false, false, false, None, exact, false, false, false, None).unwrap();
+            write_project(&base, "App", "org.example.app", "1.0.0", 1, "'arm64-v8a'", false, false, false, None, exact, false, false, false, false, None).unwrap();
             let notify = std::fs::read_to_string(base.join("app/src/main/java/org/raylang/shell/RayNotify.java")).unwrap();
             assert!(notify.contains(want) && !notify.contains("/*RAY_EXACT_ALARMS*/"), "exact={exact}");
             assert!(base.join("app/src/main/java/org/raylang/shell/RayNotifyReceiver.java").is_file());

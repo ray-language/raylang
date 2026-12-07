@@ -2686,7 +2686,7 @@ fn cmd_bundle(args: &[String]) {
         }
         let abis = abis.join(", ");
         if let Err(e) =
-            crate::bundle_android::write_project(&proj, &name, &app_id, &version, build_number.or(manifest.as_ref().and_then(|m| m.app_build)).unwrap_or(1), &abis, mipmaps.is_some(), devtools, manifest.as_ref().is_some_and(|m| m.android_background_audio), if dev { Some(app_id.as_str()) } else { None }, manifest.as_ref().is_some_and(|m| m.android_exact_alarms), dev || uses_module(&path, "std/alarm"), dev || manifest.as_ref().is_some_and(|m| m.android_record_audio), manifest.as_ref().is_some_and(|m| m.android_material), manifest.as_ref().and_then(|m| m.app_accent.as_deref().map(|l| (l, m.app_accent_dark.as_deref()))))
+            crate::bundle_android::write_project(&proj, &name, &app_id, &version, build_number.or(manifest.as_ref().and_then(|m| m.app_build)).unwrap_or(1), &abis, mipmaps.is_some(), devtools, manifest.as_ref().is_some_and(|m| m.android_background_audio), if dev { Some(app_id.as_str()) } else { None }, manifest.as_ref().is_some_and(|m| m.android_exact_alarms), dev || uses_module(&path, "std/alarm"), dev || manifest.as_ref().is_some_and(|m| m.android_record_audio), dev || manifest.as_ref().is_some_and(|m| m.android_camera), manifest.as_ref().is_some_and(|m| m.android_material), manifest.as_ref().and_then(|m| m.app_accent.as_deref().map(|l| (l, m.app_accent_dark.as_deref()))))
         {
             eprintln!("bundle: could not write the Gradle project: {e}");
             process::exit(74);

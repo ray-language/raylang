@@ -876,7 +876,8 @@ orientaciones) la **sustituye**; el resto se añaden.
 | `[android] application_id` | un id de aplicación | el `applicationId` del APK, si difiere de `[app] id` |
 | `[android] background_audio` | `true` / `false` | un servicio en primer plano `mediaPlayback` mientras la app está en segundo plano |
 | `[android] exact_alarms` | `true` / `false` | `SCHEDULE_EXACT_ALARM`: las notificaciones programadas de `std/notify` usan alarmas exactas |
-| `[android] record_audio` | `true` / `false` | `RECORD_AUDIO`: el micrófono, para `audio.open_input`; el diálogo de permiso sale la primera vez que el programa abre una entrada |
+| `[android] record_audio` | `true` / `false` | `RECORD_AUDIO`: el micrófono, para `audio.open_input` y para `getUserMedia({audio})` en la página del programa; el diálogo de permiso sale la primera vez que el programa abre una entrada o la página pide el micrófono |
+| `[android] camera` | `true` / `false` | `CAMERA`: la cámara de `navigator.mediaDevices.getUserMedia` en la página del programa (`ray://app`; a ninguna otra se le concede); el diálogo de permiso sale la primera vez que la página abre la cámara. En iOS el equivalente es `NSCameraUsageDescription` en `[app.plist]` |
 | `[android] material` | `true` / `false` | enlaza la librería Material Components de Google en el shell y trae los controles nativos que la necesitan (`ui.tab_bar`: la NavigationBar de Material 3); opt-in porque añade peso — con ella el build de release pasa por R8 (unos +0,1 MB medidos en una app mínima) |
 | `[android] sounds` | lista de rutas, como en `[ios] sounds` (`.ogg`, `.wav`, `.mp3`) | archivos copiados a `res/raw/` (nombre en minúsculas, `[a-z0-9_]`) para `Channel.sound` de `std/notify` y `Alarm.sound` de `std/alarm` |
 

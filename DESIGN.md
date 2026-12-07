@@ -24379,3 +24379,61 @@ puerto), como lo resuelve el esquema, y el test cubre hasta el final del delegad
 documenta en SECURITY.md como responsabilidad del programa: lo que sirva bajo `ray://app`
 (un directorio montado con contenido ajeno, scripts de terceros) hereda cámara y micrófono,
 igual que ya hereda `window.ray`.
+
+## 520. La cámara en la página de una app Android (ray-giftcard #557, dic 2026)
+
+En el shell de Android `getUserMedia` fallaba siempre con `NotAllowedError`: un WebView niega
+toda captura si su `WebChromeClient` no implementa `onPermissionRequest`, y el shell no lo
+hacía ni declaraba `CAMERA`. El lector de QR de ray-elements (`ray-qr-scanner`) valía en iOS y
+no en Android.
+
+**Qué se hizo.**
+
+- `[android] camera = true` en `ray.toml` declara `CAMERA` y
+  `<uses-feature android:name="android.hardware.camera" android:required="false" />` (sin lo
+  segundo Play oculta la app a los dispositivos sin cámara). Es opt-in, como `record_audio`: un
+  permiso «peligroso» que la app no usa pesa en la ficha de Play. El shell de desarrollo lo
+  declara siempre, igual que el micrófono.
+- El shell contesta `onPermissionRequest`. Concede solo a la página propia (el alias https de
+  `ray://app`, sin puerto), solo cámara y micrófono, y solo con el permiso de Android: si falta
+  por dar, abre el diálogo del sistema (una vez) y contesta con su resultado; si no está
+  declarado, niega y deja un aviso en `adb logcat -s ray` con la clave que falta. El micrófono
+  de la página reutiliza `[android] record_audio`.
+- La misma regla de origen que en iOS (§519): nunca «la URL que se abrió», nunca loopback.
+  Android no tiene pregunta propia del WebView, así que lo no propio se niega sin más.
+
+**Un solo diálogo a la vez.** Una Activity admite un `requestPermissions` en vuelo; el
+siguiente se cancela con resultados vacíos. La página puede pedir dos veces seguidas (un
+componente que sondea y luego abre), así que las peticiones que esperan al diálogo hacen cola
+y se contestan todas con lo que el usuario decida. Si el diálogo en vuelo es el de
+`notify.request_permission` o el del micrófono de `std/audio`, el de la cámara sale al
+cerrarse ese. Al revés, esos dos devuelven `Err` («a permission request is already open») si
+llegan con otro diálogo delante; antes solo se miraban a sí mismos y el segundo quedaba como
+«denegado» sin que el usuario lo viera.
+
+**Alternativas descartadas.** Declarar `CAMERA` siempre: lo llevarían todas las apps, la usen
+o no. Deducirlo del código de la página: el shell no lee el JavaScript. Una API
+`ui.request_camera()`: no hace falta, la petición de la página ya es el momento en contexto.
+`setMediaPlaybackRequiresUserGesture(false)`: no hizo falta, un `<video autoplay muted>` con
+el flujo de la cámara se reproduce solo.
+
+**Verificación.** Emulador `rayavd` (Android 15, API 35), página en `ray://app` que pide la
+cámara dos veces y la enseña en un `<video autoplay muted playsinline>`. Con la clave y sin el
+permiso dado: sale el diálogo de Android, se acepta «While using the app», y las dos peticiones
+se conceden con vídeo de 480×640 reproduciéndose, sin `lifecycle background` fantasma. En el
+arranque siguiente: concedido sin diálogo. Sin la clave: `NotAllowedError` y el aviso en
+logcat. Repetido tras la revisión con una tercera petición lanzada 100 ms después de la
+primera, con el diálogo aún por contestar: las tres se conceden. El micrófono de la página
+(`{audio: true}` con `[android] record_audio = true`): diálogo, y pista de audio viva. Sin
+probar en un teléfono Android real, ni el permiso negado, ni el cruce con el diálogo de
+`std/notify`, ni una página ajena con un marco propio.
+
+**Revisión.** Una tanda de `/code-review high` antes de fusionar. Corregido: la cola de
+peticiones y el diálogo único (arriba); la página de arriba también tiene que ser propia, como
+en iOS (una web remota abierta en el webview podía incrustar un marco del alias, que el shell
+sirve a cualquier marco); `raySuppressLifecycle` solo se sube si la Activity no está ya en
+pausa; toda negativa deja su aviso en logcat; `MODIFY_AUDIO_SETTINGS` junto al micrófono.
+Retirado: un «arreglo» de `raySuppressLifecycle` para el permiso negado para siempre, que no
+se pudo probar y que la revisión dio por inalcanzable. Documentado en vez de resuelto: la
+página debe parar la cámara en `lifecycle background`. Sin hacer: pasar los quince parámetros
+posicionales de `write_project` a una estructura de opciones, como en iOS.

@@ -207,6 +207,10 @@ pub struct Manifest {
     /// M465: `[android] record_audio = true` — el shell declara `RECORD_AUDIO` (el micrófono, para
     /// `audio.open_input`); el diálogo de permiso sale la primera vez que el programa abre una entrada.
     pub android_record_audio: bool,
+    /// ray-giftcard #557: `[android] camera = true` — el shell declara `CAMERA` y concede la
+    /// cámara de `getUserMedia` a la página del programa; el diálogo de permiso sale la primera
+    /// vez que la página la pide.
+    pub android_camera: bool,
     /// ray-elements #519: `[android] material = true` — el shell enlaza la librería Material
     /// Components de Google y trae los controles nativos que la necesitan (`ui.tab_bar`: la
     /// NavigationBar de Material 3, que no está en el framework de Android). Opt-in porque
@@ -302,6 +306,7 @@ pub(crate) fn parse(src: &str, root: PathBuf) -> Result<Manifest, String> {
     let mut android_background_audio = false;
     let mut android_exact_alarms = false;
     let mut android_record_audio = false;
+    let mut android_camera = false;
     let mut android_material = false;
     let mut ios_background = None;
     let mut ios_background_dark = None;
@@ -487,6 +492,8 @@ pub(crate) fn parse(src: &str, root: PathBuf) -> Result<Manifest, String> {
                 "exact_alarms" => android_exact_alarms = as_bool()?,
                 // M465: el micrófono (RECORD_AUDIO) para audio.open_input.
                 "record_audio" => android_record_audio = as_bool()?,
+                // ray-giftcard #557: la cámara (CAMERA) para getUserMedia en la página.
+                "camera" => android_camera = as_bool()?,
                 // ray-elements #519: Material Components en el shell (ui.tab_bar).
                 "material" => android_material = as_bool()?,
                 // M447 (pepa #331): sonidos de notificación → res/raw/.
@@ -626,6 +633,7 @@ pub(crate) fn parse(src: &str, root: PathBuf) -> Result<Manifest, String> {
         android_background_audio,
         android_exact_alarms,
         android_record_audio,
+        android_camera,
         android_material,
         android_application_id,
         app_copyright,
@@ -910,6 +918,8 @@ mod tests {
         let exact = parse_src("[package]\nname = \"demo\"\nversion = \"0.1.0\"\n\n[android]\nexact_alarms = true\n").unwrap();
         assert!(exact.android_exact_alarms);
         // ray-elements #519: `[android] material` es opt-in.
+        assert!(!m.android_camera && !bare.android_camera);
+        assert!(parse_src("[package]\nname = \"demo\"\nversion = \"0.1.0\"\n\n[android]\ncamera = true\n").unwrap().android_camera);
         assert!(!m.android_material && !bare.android_material);
         assert!(parse_src("[package]\nname = \"demo\"\nversion = \"0.1.0\"\n\n[android]\nmaterial = true\n").unwrap().android_material);
         // pepa #525: `[app] accent` y su variante oscura; mal formado o la oscura sola, error.

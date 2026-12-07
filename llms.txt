@@ -746,12 +746,16 @@ macOS + iOS/Android shells ≥ 1.27.126; a UI gate, NOT data protection) and `ui
 (`"face"`|`"touch"`|`"passcode"`|`"none"`, for the button label),
 `ui.share(h, text, files: [string])` (iOS/Android: the system share sheet for a text or link — files on iOS only for
 now; `Ok` once shown, the outcome is not reported; `Err` on desktop → offer `ui.clipboard_write`),
-camera on the phone: there is no camera or code-scanner API in `std/ui`; inside the iOS shell
-`navigator.mediaDevices.getUserMedia` works in the page (`ray://app` is a secure context) once `[app.plist]`
-carries `NSCameraUsageDescription = "…"`, and a `<video playsinline muted autoplay>` stays inside the page (a shell
-regenerated with a raylang newer than 1.27.124); iOS asks for the camera ONCE (its own permission): a shell newer
-than 1.27.126 grants the program's own page (ONLY `ray://app`, the mounted resources; a loopback server or a remote site keeps WebKit's prompt) without WebKit's extra
-"Allow … to use your camera?" on every `getUserMedia`; the Android shell does not grant the camera to the page yet;
+camera on the phone: there is no camera or code-scanner API in `std/ui`; the PAGE uses
+`navigator.mediaDevices.getUserMedia({video: true})` and a `<video playsinline muted autoplay>` (the program's page
+is a secure context in both shells). Declare the permission in ray.toml: iOS `[app.plist]`
+`NSCameraUsageDescription = "…"`, Android `[android] camera = true` (microphone: `NSMicrophoneUsageDescription` /
+`[android] record_audio = true`). The system asks ONCE, when the page first opens the camera; only the program's own
+page (`ray://app`, the mounted resources) gets it with no further prompt — for a remote site or a loopback server,
+iOS shows WebKit's prompt on every capture and Android denies the capture. Stop the tracks on `lifecycle background`. Shell versions: iOS inline video > 1.27.124, no repeated WebKit prompt >= 1.27.127; Android grants the
+camera only in a shell newer than 1.27.127 (before that `getUserMedia` always fails with NotAllowedError; without
+`[android] camera = true` it still does, with a hint in `adb logcat -s ray`). To read a QR: ray-elements
+`ray-qr-scanner`;
 `ui.reduce_transparency() -> bool` (the system's "reduce transparency" preference on macOS, iOS and Windows, `false`
 elsewhere; WebKit has no `prefers-reduced-transparency`, so tell the page yourself; a change arrives as the event
 `"reduce_transparency"` with tag `"true"`/`"false"`), `ui.haptic(kind)`

@@ -24379,3 +24379,45 @@ puerto), como lo resuelve el esquema, y el test cubre hasta el final del delegad
 documenta en SECURITY.md como responsabilidad del programa: lo que sirva bajo `ray://app`
 (un directorio montado con contenido ajeno, scripts de terceros) hereda cámara y micrófono,
 igual que ya hereda `window.ray`.
+
+## 520. La cámara en la página de una app Android (ray-giftcard #557, dic 2026)
+
+En el shell de Android `getUserMedia` fallaba siempre con `NotAllowedError`: un WebView niega
+toda captura si su `WebChromeClient` no implementa `onPermissionRequest`, y el shell no lo
+hacía ni declaraba `CAMERA`. El lector de QR de ray-elements (`ray-qr-scanner`) valía en iOS y
+no en Android.
+
+**Qué se hizo.**
+
+- `[android] camera = true` en `ray.toml` declara `CAMERA` y
+  `<uses-feature android:name="android.hardware.camera" android:required="false" />` (sin lo
+  segundo Play oculta la app a los dispositivos sin cámara). Es opt-in, como `record_audio`: un
+  permiso «peligroso» que la app no usa pesa en la ficha de Play. El shell de desarrollo lo
+  declara siempre, igual que el micrófono.
+- El shell contesta `onPermissionRequest`. Concede solo a la página propia (el alias https de
+  `ray://app`, sin puerto), solo cámara y micrófono, y solo con el permiso de Android: si falta
+  por dar, abre el diálogo del sistema (una vez) y contesta con su resultado; si no está
+  declarado, niega y deja un aviso en `adb logcat -s ray` con la clave que falta. El micrófono
+  de la página reutiliza `[android] record_audio`.
+- La misma regla de origen que en iOS (§519): nunca «la URL que se abrió», nunca loopback.
+  Android no tiene pregunta propia del WebView, así que lo no propio se niega sin más.
+
+**De paso.** `raySuppressLifecycle` (lo que calla el `lifecycle background` mientras hay un
+diálogo de permiso delante) se quedaba subida cuando el permiso estaba negado «para siempre»:
+Android contesta sin enseñar diálogo, la Activity no se pausa y nadie bajaba la bandera, así
+que el siguiente paso real a segundo plano se perdía. Ahora se baja al llegar la respuesta si
+no hubo pausa. Afectaba también a `notify.request_permission` y al micrófono de `std/audio`.
+
+**Alternativas descartadas.** Declarar `CAMERA` siempre: lo llevarían todas las apps, la usen
+o no. Deducirlo del código de la página: el shell no lee el JavaScript. Una API
+`ui.request_camera()`: no hace falta, la petición de la página ya es el momento en contexto.
+`setMediaPlaybackRequiresUserGesture(false)`: no hizo falta, un `<video autoplay muted>` con
+el flujo de la cámara se reproduce solo.
+
+**Verificación.** Emulador `rayavd` (Android 15, API 35), página en `ray://app` que pide la
+cámara dos veces y la enseña en un `<video autoplay muted playsinline>`. Con la clave y sin el
+permiso dado: sale el diálogo de Android, se acepta «While using the app», y las dos peticiones
+se conceden con vídeo de 480×640 reproduciéndose, sin `lifecycle background` fantasma. En el
+arranque siguiente: concedido sin diálogo. Sin la clave: `NotAllowedError` y el aviso en
+logcat. Sin probar en un teléfono Android real, ni el micrófono de la página, ni el caso
+«negado para siempre».

@@ -4,6 +4,21 @@ Todas las versiones notables de raylang. El formato sigue el espíritu de
 [Keep a Changelog](https://keepachangelog.com/) y el versionado es
 [SemVer](https://semver.org/) (la versión del lenguaje y la de la stdlib van juntas; ver `SPEC.md` §12).
 
+## Sin publicar
+
+- **La cámara funciona en la página de una app Android** (ray-giftcard #557). Con
+  `[android] camera = true` en `ray.toml`, el shell declara el permiso `CAMERA` y concede
+  `navigator.mediaDevices.getUserMedia` a la página del programa: Android pregunta una vez, la
+  primera que la página abre la cámara. Antes la captura se negaba siempre (`NotAllowedError`).
+  Solo la recibe la página propia (`ray://app`); el micrófono de la página va igual con
+  `[android] record_audio = true`. Sin la clave se sigue negando, con un aviso en
+  `adb logcat -s ray`. Hay que regenerar el proyecto con `ray bundle --android`.
+- **La cámara en el teléfono está documentada**: el capítulo «App móvil» del handbook dice cómo
+  se usa desde la página en iOS y en Android y qué hay que declarar, y `REFERENCE.md` lleva la
+  clave nueva.
+- Android: un permiso negado «para siempre» ya no deja al shell tragándose el siguiente evento
+  `lifecycle background`.
+
 ## 1.27.127 — 2026-12-06
 
 - **iOS ya no vuelve a preguntar por la cámara en cada `getUserMedia`** (ray-giftcard #567). Con

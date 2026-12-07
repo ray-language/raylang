@@ -498,6 +498,7 @@ El mismo `main` corre en los tres sitios, pero el sistema que hay debajo no se c
 | `ui.share(h, text, files)` | no existe (`Err`): ofrece «copiar» con `ui.clipboard_write` | la hoja de compartir del sistema (`UIActivityViewController`), texto, enlaces y archivos; shell de 1.27.120 en adelante | el selector del sistema (`ACTION_SEND`), solo texto y enlaces por ahora |
 | `ui.clipboard_write(s)` / `ui.clipboard_read()` | el portapapeles del sistema | `UIPasteboard`, sin el gesto que pide `navigator.clipboard`; al leer texto de otra app iOS pregunta al usuario; shell de 1.27.123 en adelante | `ClipboardManager`; solo lee con la app en primer plano; shell de 1.27.123 en adelante |
 | `ui.reduce_transparency()` | «Reducir transparencia» en macOS; «Efectos de transparencia» apagados en Windows; `false` en Linux | «Reducir transparencia» en Accesibilidad; el evento de cambio necesita un shell de 1.27.120 en adelante | `false`: Android no tiene ese ajuste |
+| La cámara en la página (`getUserMedia`) | la del sistema, según el webview de cada escritorio | funciona en la página del programa con `NSCameraUsageDescription` en `[app.plist]`; iOS pregunta una vez (shell de 1.27.127 en adelante; antes, WebKit volvía a preguntar en cada captura) | funciona en la página del programa con `[android] camera = true`; Android pregunta una vez (shell posterior a la 1.27.127; antes, la captura se negaba siempre) |
 | `ui.haptic(kind)` | el trackpad Force Touch en macOS; no-op en Linux/Windows | los generadores de UIKit | `HapticFeedbackConstants` sobre la vista, sigue el ajuste «respuesta táctil» (shell de 1.27.91+) |
 | Zonas seguras | — | el webview ocupa la pantalla entera; la página las reserva con `env(safe-area-inset-*)` y `viewport-fit=cover` (shell de 1.27.91+) | la página las reserva igual |
 
@@ -519,6 +520,16 @@ Lo que eso obliga a hacer:
 - **No escribas URLs absolutas a mano.** En Android la página se carga por
   `https://app.ray.invalid/…`, un alias de `ray://app/` que nunca sale a la red. Las rutas
   relativas y `fetch("/api/x")` funcionan igual en los tres sitios.
+- **La cámara se usa desde la página.** `std/ui` no tiene API de cámara ni de lectura de códigos:
+  la página llama a `navigator.mediaDevices.getUserMedia({video: true})` y muestra la imagen en
+  un `<video playsinline muted autoplay>`. Hace falta declarar el permiso: en iOS,
+  `NSCameraUsageDescription = "…"` en `[app.plist]` (el texto que verá el usuario); en Android,
+  `[android] camera = true`. El sistema pregunta una vez, la primera que la página abre la
+  cámara. Solo la recibe la página del propio programa (`ray://app`): una web remota abierta en
+  el webview no. Ábrela cuando el usuario toque el botón de escanear, no al arrancar, y apágala
+  al salir de esa pantalla (`track.stop()`). Para el micrófono de la página es lo mismo con
+  `NSMicrophoneUsageDescription` y `[android] record_audio = true`. Para leer un QR,
+  ray-elements trae `ray-qr-scanner`.
 - **Las notificaciones se piden en contexto.** `notify.request_permission()` abre el diálogo del
   sistema (iOS, Android 13+) y espera la respuesta: llámalo cuando el usuario active lo que las
   necesita, nunca al arrancar, y comprueba `notify.status()` antes de contar con ellas. Lo que
@@ -562,6 +573,7 @@ Y lo que se declara en el `ray.toml`:
 | `[android] application_id` | un application id distinto del de `[app] id` |
 | `[android] background_audio` | lo mismo en Android, con un servicio en primer plano |
 | `[android] record_audio` | declara el permiso de micrófono para grabar con `audio.open_input`; el diálogo sale la primera vez que el programa abre una entrada |
+| `[android] camera` | declara el permiso de cámara para `getUserMedia` en la página del programa; el diálogo sale la primera vez que la página abre la cámara |
 | `[android] material` | enlaza la librería Material Components de Google y trae los controles nativos que la necesitan (`ui.tab_bar`); opt-in, y con ella el build de release pasa por R8 |
 | `[android] sounds` | archivos (ogg/wav/mp3) copiados a `res/raw/` para `Channel.sound` de `std/notify` (el nombre, en minúsculas y sin extensión) |
 | `[android] exact_alarms` | las notificaciones programadas con `std/notify` usan alarmas exactas (permiso «Alarmas y recordatorios»); sin la clave, inexactas, con minutos de margen |

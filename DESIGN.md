@@ -24437,3 +24437,19 @@ Retirado: un «arreglo» de `raySuppressLifecycle` para el permiso negado para s
 se pudo probar y que la revisión dio por inalcanzable. Documentado en vez de resuelto: la
 página debe parar la cámara en `lifecycle background`. Sin hacer: pasar los quince parámetros
 posicionales de `write_project` a una estructura de opciones, como en iOS.
+
+**Revisión previa a la 1.27.128.** Otra tanda sobre `fa699090..HEAD`. Corregido: al cerrarse
+un diálogo solo se niega lo que ese diálogo preguntó (una petición de micrófono en cola tras el
+diálogo de la cámara se negaba sin haber preguntado; ahora sale su diálogo), y al revés, si el
+usuario acaba de negar ese mismo permiso en el diálogo de `std/audio` no se le vuelve a
+preguntar; «la página de arriba» es el último documento confirmado
+(`doUpdateVisitedHistory`), no `getUrl()`, que ya da la navegación pendiente; el manifest
+declara también `android.hardware.camera.autofocus` como no requerido (el permiso lo implica y
+Play dejaba fuera las cámaras de foco fijo); y una sola `rayDeclares`. Sin hacer, a sabiendas:
+`audio.open_input` y `notify.request_permission` devuelven `Err` si llegan con el diálogo de
+la cámara abierto, en vez de esperar su turno (una cola de permisos común a los tres); y la
+estructura de opciones de `write_project`.
+Verificado en el emulador con una pasada más: cámara y micrófono pedidos con 100 ms de
+diferencia salen en dos diálogos seguidos y los dos se conceden, sin `lifecycle background`
+fantasma; las pasadas anteriores siguen igual con la página de arriba tomada del documento
+confirmado.

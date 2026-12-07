@@ -525,9 +525,11 @@ Lo que eso obliga a hacer:
   un `<video playsinline muted autoplay>`. Hace falta declarar el permiso: en iOS,
   `NSCameraUsageDescription = "…"` en `[app.plist]` (el texto que verá el usuario); en Android,
   `[android] camera = true`. El sistema pregunta una vez, la primera que la página abre la
-  cámara. Solo la recibe la página del propio programa (`ray://app`): una web remota abierta en
-  el webview no. Ábrela cuando el usuario toque el botón de escanear, no al arrancar, y apágala
-  al salir de esa pantalla (`track.stop()`). Para el micrófono de la página es lo mismo con
+  cámara. Solo la página del propio programa (`ray://app`) la recibe sin más preguntas: a una
+  web remota abierta en el webview, iOS le pone la pregunta de WebKit en cada captura y Android
+  se la niega. Ábrela cuando el usuario toque el botón de escanear, no al arrancar, y apágala
+  (`track.stop()`) al salir de esa pantalla y al llegar `lifecycle background`: en Android la
+  página sigue capturando con la app en segundo plano hasta que el sistema la corta. Para el micrófono de la página es lo mismo con
   `NSMicrophoneUsageDescription` y `[android] record_audio = true`. Para leer un QR,
   ray-elements trae `ray-qr-scanner`.
 - **Las notificaciones se piden en contexto.** `notify.request_permission()` abre el diálogo del
@@ -572,7 +574,7 @@ Y lo que se declara en el `ray.toml`:
 | `[ios] sounds` | archivos (caf/aiff/wav, ≤ 30 s) copiados al bundle para `Notification.sound_name` de `std/notify` |
 | `[android] application_id` | un application id distinto del de `[app] id` |
 | `[android] background_audio` | lo mismo en Android, con un servicio en primer plano |
-| `[android] record_audio` | declara el permiso de micrófono para grabar con `audio.open_input`; el diálogo sale la primera vez que el programa abre una entrada |
+| `[android] record_audio` | declara el permiso de micrófono para grabar con `audio.open_input` y para el micrófono de `getUserMedia` en la página del programa; el diálogo sale la primera vez que el programa abre una entrada o la página lo pide |
 | `[android] camera` | declara el permiso de cámara para `getUserMedia` en la página del programa; el diálogo sale la primera vez que la página abre la cámara |
 | `[android] material` | enlaza la librería Material Components de Google y trae los controles nativos que la necesitan (`ui.tab_bar`); opt-in, y con ella el build de release pasa por R8 |
 | `[android] sounds` | archivos (ogg/wav/mp3) copiados a `res/raw/` para `Channel.sound` de `std/notify` (el nombre, en minúsculas y sin extensión) |

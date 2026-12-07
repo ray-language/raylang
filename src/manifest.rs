@@ -918,6 +918,8 @@ mod tests {
         let exact = parse_src("[package]\nname = \"demo\"\nversion = \"0.1.0\"\n\n[android]\nexact_alarms = true\n").unwrap();
         assert!(exact.android_exact_alarms);
         // ray-elements #519: `[android] material` es opt-in.
+        assert!(!m.android_camera && !bare.android_camera);
+        assert!(parse_src("[package]\nname = \"demo\"\nversion = \"0.1.0\"\n\n[android]\ncamera = true\n").unwrap().android_camera);
         assert!(!m.android_material && !bare.android_material);
         assert!(parse_src("[package]\nname = \"demo\"\nversion = \"0.1.0\"\n\n[android]\nmaterial = true\n").unwrap().android_material);
         // pepa #525: `[app] accent` y su variante oscura; mal formado o la oscura sola, error.

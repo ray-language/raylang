@@ -24402,11 +24402,14 @@ no en Android.
 - La misma regla de origen que en iOS (§519): nunca «la URL que se abrió», nunca loopback.
   Android no tiene pregunta propia del WebView, así que lo no propio se niega sin más.
 
-**De paso.** `raySuppressLifecycle` (lo que calla el `lifecycle background` mientras hay un
-diálogo de permiso delante) se quedaba subida cuando el permiso estaba negado «para siempre»:
-Android contesta sin enseñar diálogo, la Activity no se pausa y nadie bajaba la bandera, así
-que el siguiente paso real a segundo plano se perdía. Ahora se baja al llegar la respuesta si
-no hubo pausa. Afectaba también a `notify.request_permission` y al micrófono de `std/audio`.
+**Un solo diálogo a la vez.** Una Activity admite un `requestPermissions` en vuelo; el
+siguiente se cancela con resultados vacíos. La página puede pedir dos veces seguidas (un
+componente que sondea y luego abre), así que las peticiones que esperan al diálogo hacen cola
+y se contestan todas con lo que el usuario decida. Si el diálogo en vuelo es el de
+`notify.request_permission` o el del micrófono de `std/audio`, el de la cámara sale al
+cerrarse ese. Al revés, esos dos devuelven `Err` («a permission request is already open») si
+llegan con otro diálogo delante; antes solo se miraban a sí mismos y el segundo quedaba como
+«denegado» sin que el usuario lo viera.
 
 **Alternativas descartadas.** Declarar `CAMERA` siempre: lo llevarían todas las apps, la usen
 o no. Deducirlo del código de la página: el shell no lee el JavaScript. Una API
@@ -24419,5 +24422,18 @@ cámara dos veces y la enseña en un `<video autoplay muted playsinline>`. Con l
 permiso dado: sale el diálogo de Android, se acepta «While using the app», y las dos peticiones
 se conceden con vídeo de 480×640 reproduciéndose, sin `lifecycle background` fantasma. En el
 arranque siguiente: concedido sin diálogo. Sin la clave: `NotAllowedError` y el aviso en
-logcat. Sin probar en un teléfono Android real, ni el micrófono de la página, ni el caso
-«negado para siempre».
+logcat. Repetido tras la revisión con una tercera petición lanzada 100 ms después de la
+primera, con el diálogo aún por contestar: las tres se conceden. El micrófono de la página
+(`{audio: true}` con `[android] record_audio = true`): diálogo, y pista de audio viva. Sin
+probar en un teléfono Android real, ni el permiso negado, ni el cruce con el diálogo de
+`std/notify`, ni una página ajena con un marco propio.
+
+**Revisión.** Una tanda de `/code-review high` antes de fusionar. Corregido: la cola de
+peticiones y el diálogo único (arriba); la página de arriba también tiene que ser propia, como
+en iOS (una web remota abierta en el webview podía incrustar un marco del alias, que el shell
+sirve a cualquier marco); `raySuppressLifecycle` solo se sube si la Activity no está ya en
+pausa; toda negativa deja su aviso en logcat; `MODIFY_AUDIO_SETTINGS` junto al micrófono.
+Retirado: un «arreglo» de `raySuppressLifecycle` para el permiso negado para siempre, que no
+se pudo probar y que la revisión dio por inalcanzable. Documentado en vez de resuelto: la
+página debe parar la cámara en `lifecycle background`. Sin hacer: pasar los quince parámetros
+posicionales de `write_project` a una estructura de opciones, como en iOS.

@@ -71,7 +71,9 @@ fn android_manifest(icon: bool, background_audio: bool, url_scheme: Option<&str>
     // M465: `[android] record_audio = true` — el micrófono para `audio.open_input`. Es un permiso
     // «peligroso»: además de declararse aquí, el shell lo pide en un diálogo la primera vez que el
     // programa abre una entrada (RayNotify.recordPermission).
-    let record_perm = if record_audio { "\n  <uses-permission android:name=\"android.permission.RECORD_AUDIO\" />" } else { "" };
+    // `MODIFY_AUDIO_SETTINGS` (normal, sin diálogo): el WebView lo pide para el micrófono de
+    // `getUserMedia`; sin él captura «con funcionalidad reducida».
+    let record_perm = if record_audio { "\n  <uses-permission android:name=\"android.permission.RECORD_AUDIO\" />\n  <uses-permission android:name=\"android.permission.MODIFY_AUDIO_SETTINGS\" />" } else { "" };
     // ray-giftcard #557: `[android] camera = true` — la cámara de `getUserMedia` en la página.
     // Otro permiso «peligroso»: el shell lo pide la primera vez que la página abre la cámara
     // (`rayMediaRequest`). `required="false"`: sin esto Play oculta la app a los dispositivos
@@ -451,7 +453,7 @@ public class MainActivity extends Activity {
 
             @Override
             public void onPermissionRequestCanceled(android.webkit.PermissionRequest request) {
-                if (rayMediaPending == request) { rayMediaPending = null; }
+                rayMediaQueue.remove(request);
             }
         });
         web.addJavascriptInterface(new RayJs(), "RayAndroid");
@@ -570,11 +572,17 @@ public class MainActivity extends Activity {
     // ray-giftcard #557: la cámara y el micrófono de `getUserMedia`. Un WebView de Android niega
     // toda captura si su `WebChromeClient` no contesta `onPermissionRequest`, y no tiene diálogo
     // propio. El shell concede SOLO a la página del programa (`ray://app`, que aquí es su alias
-    // https: nadie más puede servir ese origen) y solo cámara y micrófono; lo demás se niega. El
-    // permiso de verdad lo da Android, una vez, con su diálogo: `CAMERA` hay que declararlo con
-    // `[android] camera = true`, y `RECORD_AUDIO` con `[android] record_audio = true`.
+    // https) cuando además es la página de arriba, y solo cámara y micrófono; lo demás se niega.
+    // El permiso de verdad lo da Android, una vez, con su diálogo: `CAMERA` hay que declararlo
+    // con `[android] camera = true`, y `RECORD_AUDIO` con `[android] record_audio = true`.
+    //
+    // Una Activity solo puede tener UN `requestPermissions` en vuelo (el siguiente se cancela
+    // con resultados vacíos), y la página puede pedir dos veces seguidas: las peticiones que
+    // esperan al diálogo hacen cola y se contestan todas con lo que el usuario decida. Si el
+    // diálogo en vuelo es de `std/notify` o de `std/audio`, el de la cámara sale al cerrarse.
     static final int RAY_MEDIA_REQUEST = 7006;
-    private android.webkit.PermissionRequest rayMediaPending = null;
+    private final java.util.ArrayList<android.webkit.PermissionRequest> rayMediaQueue = new java.util.ArrayList<android.webkit.PermissionRequest>();
+    boolean rayMediaAsking = false;
 
     private boolean rayDeclares(String permission) {
         try {
@@ -586,60 +594,103 @@ public class MainActivity extends Activity {
         return false;
     }
 
-    private void rayMediaRequest(android.webkit.PermissionRequest request) {
-        Uri origin = request.getOrigin();
-        boolean own = origin != null && "https".equals(origin.getScheme())
-            && RayScheme.ALIAS_HOST.equals(origin.getHost()) && origin.getPort() == -1;
-        if (!own) { request.deny(); return; }
-        java.util.ArrayList<String> ask = new java.util.ArrayList<String>();
+    private static boolean rayOwnOrigin(Uri u) {
+        return u != null && "https".equals(u.getScheme()) && RayScheme.ALIAS_HOST.equals(u.getHost()) && u.getPort() == -1;
+    }
+
+    // El permiso de Android de cada recurso pedido; null si alguno no es cámara ni micrófono.
+    private static java.util.ArrayList<String> rayMediaPermissions(android.webkit.PermissionRequest request) {
+        java.util.ArrayList<String> out = new java.util.ArrayList<String>();
         for (String resource : request.getResources()) {
-            String permission;
-            String key;
             if (android.webkit.PermissionRequest.RESOURCE_VIDEO_CAPTURE.equals(resource)) {
-                permission = "android.permission.CAMERA";
-                key = "camera";
+                out.add("android.permission.CAMERA");
             } else if (android.webkit.PermissionRequest.RESOURCE_AUDIO_CAPTURE.equals(resource)) {
-                permission = "android.permission.RECORD_AUDIO";
-                key = "record_audio";
+                out.add("android.permission.RECORD_AUDIO");
             } else {
-                request.deny();
-                return;
+                return null;
             }
+        }
+        return out;
+    }
+
+    private void rayMediaAnswer(android.webkit.PermissionRequest request, boolean grant) {
+        try {
+            if (grant) { request.grant(request.getResources()); } else { request.deny(); }
+        } catch (Exception e) { } // la página ya no está
+    }
+
+    private void rayMediaRequest(android.webkit.PermissionRequest request) {
+        String top = rayWeb != null ? rayWeb.getUrl() : null;
+        if (!rayOwnOrigin(request.getOrigin()) || top == null || !rayOwnOrigin(Uri.parse(top))) {
+            android.util.Log.w("ray", "getUserMedia: denied for " + request.getOrigin() + " (only the program's own page, ray://app, gets the camera or the microphone)");
+            request.deny();
+            return;
+        }
+        java.util.ArrayList<String> needed = rayMediaPermissions(request);
+        if (needed == null || needed.isEmpty()) {
+            android.util.Log.w("ray", "getUserMedia: denied, the page asked for something other than the camera or the microphone");
+            request.deny();
+            return;
+        }
+        boolean missing = false;
+        for (String permission : needed) {
             if (checkSelfPermission(permission) == android.content.pm.PackageManager.PERMISSION_GRANTED) { continue; }
             if (!rayDeclares(permission)) {
+                String key = permission.endsWith("CAMERA") ? "camera" : "record_audio";
                 android.util.Log.w("ray", "getUserMedia: " + permission + " is not in the manifest (set [android] " + key + " = true in ray.toml)");
                 request.deny();
                 return;
             }
-            ask.add(permission);
+            missing = true;
         }
-        if (ask.isEmpty()) { request.grant(request.getResources()); return; }
-        if (rayMediaPending != null) { request.deny(); return; } // ya hay un diálogo delante
-        rayMediaPending = request;
-        raySuppressLifecycle = true;
+        if (!missing) { request.grant(request.getResources()); return; }
+        rayMediaQueue.add(request);
+        rayMediaAsk();
+    }
+
+    // Abre el diálogo de Android por lo que le falta a la cola, si no hay otro en vuelo.
+    void rayMediaAsk() {
+        if (rayMediaAsking || rayMediaQueue.isEmpty() || RayNotify.pendingPermission != 0 || RayNotify.pendingRecord != 0) { return; }
+        java.util.LinkedHashSet<String> ask = new java.util.LinkedHashSet<String>();
+        for (android.webkit.PermissionRequest request : rayMediaQueue) {
+            for (String permission : rayMediaPermissions(request)) {
+                if (checkSelfPermission(permission) != android.content.pm.PackageManager.PERMISSION_GRANTED) { ask.add(permission); }
+            }
+        }
+        if (ask.isEmpty()) { rayMediaSettle(); return; }
+        rayMediaAsking = true;
+        if (!rayPaused) { raySuppressLifecycle = true; } // pausada ya: no habría pausa que la baje
         requestPermissions(ask.toArray(new String[0]), RAY_MEDIA_REQUEST);
     }
 
-    private void rayMediaResult(int[] grantResults) {
-        android.webkit.PermissionRequest request = rayMediaPending;
-        rayMediaPending = null;
-        if (request == null) { return; }
-        boolean ok = grantResults.length > 0;
-        for (int g : grantResults) { if (g != android.content.pm.PackageManager.PERMISSION_GRANTED) { ok = false; } }
-        try {
-            if (ok) { request.grant(request.getResources()); } else { request.deny(); }
-        } catch (Exception e) { } // la página ya no está
+    // Contesta toda la cola con los permisos que haya ahora.
+    private void rayMediaSettle() {
+        java.util.ArrayList<android.webkit.PermissionRequest> queue = new java.util.ArrayList<android.webkit.PermissionRequest>(rayMediaQueue);
+        rayMediaQueue.clear();
+        for (android.webkit.PermissionRequest request : queue) {
+            boolean ok = true;
+            for (String permission : rayMediaPermissions(request)) {
+                if (checkSelfPermission(permission) != android.content.pm.PackageManager.PERMISSION_GRANTED) { ok = false; }
+            }
+            if (!ok) { android.util.Log.w("ray", "getUserMedia: denied, the user did not give the Android permission"); }
+            rayMediaAnswer(request, ok);
+        }
     }
 
     @Override
     public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] grantResults) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults);
-        // Un permiso negado «para siempre» contesta sin enseñar diálogo: la Activity no se pausó,
-        // y la bandera se quedaría subida hasta tragarse el siguiente `lifecycle background` real.
-        if (!rayPaused) { raySuppressLifecycle = false; }
-        if (requestCode == RAY_MEDIA_REQUEST) { rayMediaResult(grantResults); }
+        if (requestCode == RAY_MEDIA_REQUEST) {
+            rayMediaAsking = false;
+            rayMediaSettle();
+        }
         if (requestCode == RayNotify.PERMISSION_REQUEST) { RayNotify.permissionResult(this, grantResults); }
         if (requestCode == RayNotify.RECORD_REQUEST) { RayNotify.recordPermissionResult(grantResults); }
+        // Lo que la página pidió mientras había otro diálogo delante sale ahora, ya reanudada
+        // la Activity (el resultado llega con ella en pausa).
+        if (requestCode != RAY_MEDIA_REQUEST && !rayMediaQueue.isEmpty() && rayWeb != null) {
+            rayWeb.post(new Runnable() { @Override public void run() { rayMediaAsk(); } });
+        }
     }
 
     // Revisión 1.27.91: si la Activity muere con el diálogo de permiso abierto, la petición del
@@ -649,10 +700,9 @@ public class MainActivity extends Activity {
         RayNotify.activityGone();
         RayDialog.activityGone(this);
         RayAuth.activityGone(this);
-        if (rayMediaPending != null) { // #557: la página se queda sin respuesta si no
-            try { rayMediaPending.deny(); } catch (Exception e) { }
-            rayMediaPending = null;
-        }
+        for (android.webkit.PermissionRequest request : rayMediaQueue) { rayMediaAnswer(request, false); } // #557
+        rayMediaQueue.clear();
+        rayMediaAsking = false;
         super.onDestroy();
     }
     /*RAY_DEV_LINK_METHOD*/
@@ -2463,7 +2513,7 @@ public final class RayNotify {
             RayBridge.requestResult(id, "denied", null);
             return;
         }
-        if (pendingPermission != 0) {
+        if (pendingPermission != 0 || pendingRecord != 0 || a.rayMediaAsking) {
             RayBridge.requestResult(id, null, "notify: a permission request is already open");
             return;
         }
@@ -2512,7 +2562,7 @@ public final class RayNotify {
             RayBridge.requestResult(id, "denied", null);
             return;
         }
-        if (pendingRecord != 0) {
+        if (pendingRecord != 0 || pendingPermission != 0 || a.rayMediaAsking) {
             RayBridge.requestResult(id, null, "a permission request is already open");
             return;
         }
@@ -4129,16 +4179,23 @@ mod tests {
         assert!(with.contains("android.permission.CAMERA"));
         assert!(with.contains("<uses-feature android:name=\"android.hardware.camera\" android:required=\"false\" />"));
         assert!(!android_manifest(false, false, None, false, false, true, false).contains("CAMERA"));
+        assert!(android_manifest(false, false, None, false, false, true, false).contains("android.permission.MODIFY_AUDIO_SETTINGS"));
         assert!(MAIN_ACTIVITY_JAVA.contains("rayMediaRequest(request);"));
+        // Propio = el alias de `ray://app`, sin puerto: ni loopback ni «la URL que se abrió».
+        assert!(MAIN_ACTIVITY_JAVA.contains("return u != null && \"https\".equals(u.getScheme()) && RayScheme.ALIAS_HOST.equals(u.getHost()) && u.getPort() == -1;"));
         let from = MAIN_ACTIVITY_JAVA.find("private void rayMediaRequest").unwrap();
-        let body = &MAIN_ACTIVITY_JAVA[from..from + MAIN_ACTIVITY_JAVA[from..].find("private void rayMediaResult").unwrap()];
-        // Solo el alias de `ray://app`, sin puerto, y antes de cualquier concesión.
-        assert!(body.contains("\"https\".equals(origin.getScheme())\n            && RayScheme.ALIAS_HOST.equals(origin.getHost()) && origin.getPort() == -1;"));
-        assert!(body.find("if (!own) { request.deny(); return; }").unwrap() < body.find("request.grant(").unwrap());
+        let body = &MAIN_ACTIVITY_JAVA[from..from + MAIN_ACTIVITY_JAVA[from..].find("void rayMediaAsk()").unwrap()];
+        // El marco que pide Y la página de arriba, antes de cualquier concesión.
+        let guard = body.find("if (!rayOwnOrigin(request.getOrigin()) || top == null || !rayOwnOrigin(Uri.parse(top))) {").unwrap();
+        assert!(guard < body.find("request.grant(").unwrap());
         assert_eq!(body.matches("request.grant(").count(), 1);
         assert!(!body.contains("127.0.0.1") && !body.contains("localhost") && !body.contains("lastUrl"));
-        assert!(MAIN_ACTIVITY_JAVA.contains("if (requestCode == RAY_MEDIA_REQUEST) { rayMediaResult(grantResults); }"));
-        assert!(MAIN_ACTIVITY_JAVA.contains("if (!rayPaused) { raySuppressLifecycle = false; }"));
+        // Las peticiones que esperan al diálogo hacen cola: ninguna se niega por llegar segunda.
+        assert!(body.contains("rayMediaQueue.add(request);\n        rayMediaAsk();"));
+        assert!(MAIN_ACTIVITY_JAVA.contains("if (rayMediaAsking || rayMediaQueue.isEmpty() || RayNotify.pendingPermission != 0 || RayNotify.pendingRecord != 0) { return; }"));
+        assert!(MAIN_ACTIVITY_JAVA.contains("if (!rayPaused) { raySuppressLifecycle = true; }"));
+        // std/notify y std/audio no abren su diálogo encima del de la cámara.
+        assert_eq!(RAY_NOTIFY_JAVA.matches("a.rayMediaAsking").count(), 2);
     }
 
     /// ray-elements #519: `[android] material` es opt-in. Sin él, el shell no toca la librería
@@ -4240,6 +4297,8 @@ mod tests {
             // petición de `getUserMedia` (ray-giftcard #557): nunca en `onCreate`.
             assert_eq!(main.matches("requestPermissions(").count(), 1, "sin diálogo de permisos al arrancar (findings #99)");
             assert!(main.contains("requestPermissions(ask.toArray(new String[0]), RAY_MEDIA_REQUEST);"));
+            let create = &main[main.find("protected void onCreate").unwrap()..main.find("private static void rayNotificationIntent").unwrap()];
+            assert!(!create.contains("rayMediaAsk()"));
         }
         let _ = std::fs::remove_dir_all(&base);
     }

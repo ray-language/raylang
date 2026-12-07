@@ -329,13 +329,15 @@ arriba y el marco que pide, no los intermedios: un marco `ray://app` dentro de u
 que la propia página incrustó también recibe la concesión.
 
 En Android es la misma regla con otra mecánica. Un WebView niega toda captura si el shell no
-la contesta, y no tiene diálogo propio. El shell concede solo al alias de `ray://app`
-(`https://app.ray.invalid`, sin puerto, que el shell intercepta y que nunca sale a la red),
-solo cámara y micrófono, y solo si el permiso de Android está declarado (`[android] camera`,
-`[android] record_audio`) y el usuario lo dio; cualquier otro origen o recurso se niega. La API
-de Android solo informa del origen que pide, no del de la página de arriba: un marco propio
-dentro de una página ajena recibiría la concesión, pero una página ajena no puede incrustar
-ese origen porque solo existe dentro del shell.
+la contesta, y no tiene diálogo propio. El shell concede solo cuando el marco que pide y la
+página de arriba son el alias de `ray://app` (`https://app.ray.invalid`, sin puerto, que el
+shell intercepta y que nunca sale a la red), solo cámara y micrófono, y solo si el permiso de
+Android está declarado (`[android] camera`, `[android] record_audio`) y el usuario lo dio;
+cualquier otro origen o recurso se niega, con un aviso en logcat.
+
+La diferencia entre los dos: una web remota abierta en el webview **no recibe la concesión
+callada** en ninguno, pero en iOS WebKit le pregunta al usuario y, si acepta, la tiene; en
+Android se le niega siempre.
 
 ### Política de dependencias
 

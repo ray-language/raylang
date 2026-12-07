@@ -10,14 +10,15 @@ Todas las versiones notables de raylang. El formato sigue el espíritu de
   `[android] camera = true` en `ray.toml`, el shell declara el permiso `CAMERA` y concede
   `navigator.mediaDevices.getUserMedia` a la página del programa: Android pregunta una vez, la
   primera que la página abre la cámara. Antes la captura se negaba siempre (`NotAllowedError`).
-  Solo la recibe la página propia (`ray://app`); el micrófono de la página va igual con
-  `[android] record_audio = true`. Sin la clave se sigue negando, con un aviso en
+  Solo la recibe la página propia (`ray://app`); el micrófono de la página va por
+  `[android] record_audio = true`, que ahora declara también `MODIFY_AUDIO_SETTINGS`. Sin la clave se sigue negando, con un aviso en
   `adb logcat -s ray`. Hay que regenerar el proyecto con `ray bundle --android`.
 - **La cámara en el teléfono está documentada**: el capítulo «App móvil» del handbook dice cómo
   se usa desde la página en iOS y en Android y qué hay que declarar, y `REFERENCE.md` lleva la
   clave nueva.
-- Android: un permiso negado «para siempre» ya no deja al shell tragándose el siguiente evento
-  `lifecycle background`.
+- Android: `notify.request_permission` y el permiso de micrófono de `audio.open_input` ya no
+  abren su diálogo uno encima del otro (el segundo se cancelaba solo y quedaba como «denegado»
+  sin que el usuario lo viera): el que llega con otro delante devuelve `Err`.
 
 ## 1.27.127 — 2026-12-06
 

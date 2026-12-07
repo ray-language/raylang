@@ -753,7 +753,7 @@ is a secure context in both shells). Declare the permission in ray.toml: iOS `[a
 `[android] record_audio = true`). The system asks ONCE, when the page first opens the camera; only the program's own
 page (`ray://app`, the mounted resources) gets it with no further prompt — for a remote site or a loopback server,
 iOS shows WebKit's prompt on every capture and Android denies the capture. Stop the tracks on `lifecycle background`. Shell versions: iOS inline video > 1.27.124, no repeated WebKit prompt >= 1.27.127; Android grants the
-camera only in a shell newer than 1.27.127 (before that `getUserMedia` always fails with NotAllowedError; without
+camera only in a shell >= 1.27.128 (before that `getUserMedia` always fails with NotAllowedError; without
 `[android] camera = true` it still does, with a hint in `adb logcat -s ray`). To read a QR: ray-elements
 `ray-qr-scanner`;
 `ui.reduce_transparency() -> bool` (the system's "reduce transparency" preference on macOS, iOS and Windows, `false`

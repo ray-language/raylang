@@ -24435,7 +24435,7 @@ sirve a cualquier marco); `raySuppressLifecycle` solo se sube si la Activity no 
 pausa; toda negativa deja su aviso en logcat; `MODIFY_AUDIO_SETTINGS` junto al micrófono.
 Retirado: un «arreglo» de `raySuppressLifecycle` para el permiso negado para siempre, que no
 se pudo probar y que la revisión dio por inalcanzable. Documentado en vez de resuelto: la
-página debe parar la cámara en `lifecycle background`. Sin hacer: pasar los quince parámetros
+página debe parar la cámara en `lifecycle background`. Sin hacer: pasar los parámetros
 posicionales de `write_project` a una estructura de opciones, como en iOS.
 
 **Revisión previa a la 1.27.128.** Otra tanda sobre `fa699090..HEAD`. Corregido: al cerrarse
@@ -24453,3 +24453,10 @@ Verificado en el emulador con una pasada más: cámara y micrófono pedidos con 
 diferencia salen en dos diálogos seguidos y los dos se conceden, sin `lifecycle background`
 fantasma; las pasadas anteriores siguen igual con la página de arriba tomada del documento
 confirmado.
+
+**Segunda tanda previa: sin graves.** Ajustes: antes del primer documento confirmado vale la
+URL del WebView (una petición lanzada en la carga misma podía adelantarse al aviso y negarse);
+el aviso de negativa dice también qué página había arriba; `[android] record_audio` declara el
+micrófono como no requerido; y el handbook avisa de que la app de desarrollo declara siempre
+cámara y micrófono. Queda sin resolver, por raro: si la Activity se recrea con el diálogo de
+permiso abierto (pantalla dividida, plegar), la petición de la página recargada se niega.

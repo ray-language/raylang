@@ -72,8 +72,9 @@ fn android_manifest(icon: bool, background_audio: bool, url_scheme: Option<&str>
     // «peligroso»: además de declararse aquí, el shell lo pide en un diálogo la primera vez que el
     // programa abre una entrada (RayNotify.recordPermission).
     // `MODIFY_AUDIO_SETTINGS` (normal, sin diálogo): el WebView lo pide para el micrófono de
-    // `getUserMedia`; sin él captura «con funcionalidad reducida».
-    let record_perm = if record_audio { "\n  <uses-permission android:name=\"android.permission.RECORD_AUDIO\" />\n  <uses-permission android:name=\"android.permission.MODIFY_AUDIO_SETTINGS\" />" } else { "" };
+    // `getUserMedia`; sin él captura «con funcionalidad reducida». El micrófono, no requerido:
+    // `RECORD_AUDIO` lo implica y Play ocultaría la app a los dispositivos que no lo tienen.
+    let record_perm = if record_audio { "\n  <uses-permission android:name=\"android.permission.RECORD_AUDIO\" />\n  <uses-permission android:name=\"android.permission.MODIFY_AUDIO_SETTINGS\" />\n  <uses-feature android:name=\"android.hardware.microphone\" android:required=\"false\" />" } else { "" };
     // ray-giftcard #557: `[android] camera = true` — la cámara de `getUserMedia` en la página.
     // Otro permiso «peligroso»: el shell lo pide la primera vez que la página abre la cámara
     // (`rayMediaRequest`). `required="false"`: sin esto Play oculta la app a los dispositivos
@@ -632,9 +633,11 @@ public class MainActivity extends Activity {
     private void rayMediaRequest(android.webkit.PermissionRequest request) {
         // `rayCommittedUrl`, no `getUrl()`: este ya da la navegación PENDIENTE, y mientras carga
         // la página propia la de arriba sigue siendo la anterior.
-        String top = rayCommittedUrl;
+        // Antes del primer documento confirmado no hay página anterior que pueda estar encima:
+        // vale la URL del WebView (una petición en la carga misma llega antes que el aviso).
+        String top = rayCommittedUrl != null ? rayCommittedUrl : (rayWeb != null ? rayWeb.getUrl() : null);
         if (!rayOwnOrigin(request.getOrigin()) || top == null || !rayOwnOrigin(Uri.parse(top))) {
-            android.util.Log.w("ray", "getUserMedia: denied for " + request.getOrigin() + " (only the program's own page, ray://app, gets the camera or the microphone)");
+            android.util.Log.w("ray", "getUserMedia: denied for " + request.getOrigin() + " under the page " + top + " (only the program's own page, ray://app, gets the camera or the microphone)");
             request.deny();
             return;
         }
@@ -4196,7 +4199,9 @@ mod tests {
         assert!(with.contains("<uses-feature android:name=\"android.hardware.camera\" android:required=\"false\" />"));
         assert!(with.contains("<uses-feature android:name=\"android.hardware.camera.autofocus\" android:required=\"false\" />"));
         assert!(!android_manifest(false, false, None, false, false, true, false).contains("CAMERA"));
-        assert!(android_manifest(false, false, None, false, false, true, false).contains("android.permission.MODIFY_AUDIO_SETTINGS"));
+        let mic = android_manifest(false, false, None, false, false, true, false);
+        assert!(mic.contains("android.permission.MODIFY_AUDIO_SETTINGS"));
+        assert!(mic.contains("<uses-feature android:name=\"android.hardware.microphone\" android:required=\"false\" />"));
         assert!(MAIN_ACTIVITY_JAVA.contains("rayMediaRequest(request);"));
         // Propio = el alias de `ray://app`, sin puerto: ni loopback ni «la URL que se abrió».
         assert!(MAIN_ACTIVITY_JAVA.contains("return u != null && \"https\".equals(u.getScheme()) && RayScheme.ALIAS_HOST.equals(u.getHost()) && u.getPort() == -1;"));
@@ -4208,7 +4213,7 @@ mod tests {
         assert_eq!(body.matches("request.grant(").count(), 1);
         assert!(!body.contains("127.0.0.1") && !body.contains("localhost") && !body.contains("lastUrl"));
         // La página de arriba es el último documento confirmado, no la navegación pendiente.
-        assert!(body.contains("String top = rayCommittedUrl;") && !body.contains("rayWeb.getUrl()"));
+        assert!(body.contains("String top = rayCommittedUrl != null ? rayCommittedUrl : (rayWeb != null ? rayWeb.getUrl() : null);"));
         assert!(MAIN_ACTIVITY_JAVA.contains("rayCommittedUrl = url;"));
         // Un diálogo cerrado solo niega lo que él mismo preguntó; lo demás sigue en cola.
         assert!(MAIN_ACTIVITY_JAVA.contains("rayMediaSettle(requestCode == RAY_MEDIA_REQUEST && grantResults.length == 0 ? null : permissions);"));

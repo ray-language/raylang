@@ -498,7 +498,7 @@ El mismo `main` corre en los tres sitios, pero el sistema que hay debajo no se c
 | `ui.share(h, text, files)` | no existe (`Err`): ofrece «copiar» con `ui.clipboard_write` | la hoja de compartir del sistema (`UIActivityViewController`), texto, enlaces y archivos; shell de 1.27.120 en adelante | el selector del sistema (`ACTION_SEND`), solo texto y enlaces por ahora |
 | `ui.clipboard_write(s)` / `ui.clipboard_read()` | el portapapeles del sistema | `UIPasteboard`, sin el gesto que pide `navigator.clipboard`; al leer texto de otra app iOS pregunta al usuario; shell de 1.27.123 en adelante | `ClipboardManager`; solo lee con la app en primer plano; shell de 1.27.123 en adelante |
 | `ui.reduce_transparency()` | «Reducir transparencia» en macOS; «Efectos de transparencia» apagados en Windows; `false` en Linux | «Reducir transparencia» en Accesibilidad; el evento de cambio necesita un shell de 1.27.120 en adelante | `false`: Android no tiene ese ajuste |
-| La cámara en la página (`getUserMedia`) | la del sistema, según el webview de cada escritorio | funciona en la página del programa con `NSCameraUsageDescription` en `[app.plist]`; iOS pregunta una vez (shell de 1.27.127 en adelante; antes, WebKit volvía a preguntar en cada captura) | funciona en la página del programa con `[android] camera = true`; Android pregunta una vez (shell posterior a la 1.27.127; antes, la captura se negaba siempre) |
+| La cámara en la página (`getUserMedia`) | la del sistema, según el webview de cada escritorio | funciona en la página del programa con `NSCameraUsageDescription` en `[app.plist]`; iOS pregunta una vez (shell de 1.27.127 en adelante; antes, WebKit volvía a preguntar en cada captura) | funciona en la página del programa con `[android] camera = true`; Android pregunta una vez (shell de 1.27.128 en adelante; antes, la captura se negaba siempre) |
 | `ui.haptic(kind)` | el trackpad Force Touch en macOS; no-op en Linux/Windows | los generadores de UIKit | `HapticFeedbackConstants` sobre la vista, sigue el ajuste «respuesta táctil» (shell de 1.27.91+) |
 | Zonas seguras | — | el webview ocupa la pantalla entera; la página las reserva con `env(safe-area-inset-*)` y `viewport-fit=cover` (shell de 1.27.91+) | la página las reserva igual |
 
@@ -530,7 +530,9 @@ Lo que eso obliga a hacer:
   se la niega. Ábrela cuando el usuario toque el botón de escanear, no al arrancar, y apágala
   (`track.stop()`) al salir de esa pantalla y al llegar `lifecycle background`: en Android la
   página sigue capturando con la app en segundo plano hasta que el sistema la corta. Para el micrófono de la página es lo mismo con
-  `NSMicrophoneUsageDescription` y `[android] record_audio = true`. Para leer un QR,
+  `NSMicrophoneUsageDescription` y `[android] record_audio = true`. La app de desarrollo de
+  Android declara siempre los dos permisos, así que una clave que falte solo se nota en la app
+  generada con `ray bundle --android`: pruébala antes de publicar. Para leer un QR,
   ray-elements trae `ray-qr-scanner`.
 - **Las notificaciones se piden en contexto.** `notify.request_permission()` abre el diálogo del
   sistema (iOS, Android 13+) y espera la respuesta: llámalo cuando el usuario active lo que las

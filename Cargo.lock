@@ -608,7 +608,7 @@ dependencies = [
 
 [[package]]
 name = "raylang"
-version = "1.27.127"
+version = "1.27.128"
 dependencies = [
  "ahash",
  "libloading",

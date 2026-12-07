@@ -497,7 +497,7 @@ The same `main` runs in all three places, but the system underneath does not beh
 | `ui.share(h, text, files)` | none (`Err`): offer "copy" with `ui.clipboard_write` | the system share sheet (`UIActivityViewController`), text, links and files; shell from 1.27.120 on | the system chooser (`ACTION_SEND`), text and links only for now |
 | `ui.clipboard_write(s)` / `ui.clipboard_read()` | the system clipboard | `UIPasteboard`, without the gesture `navigator.clipboard` asks for; reading text from another app makes iOS ask the user; shell from 1.27.123 on | `ClipboardManager`; reads only with the app in the foreground; shell from 1.27.123 on |
 | `ui.reduce_transparency()` | macOS "Reduce transparency"; Windows "Transparency effects" off; `false` on Linux | "Reduce Transparency" in Accessibility; the change event needs a shell from 1.27.120 on | `false`: Android has no such setting |
-| The camera in the page (`getUserMedia`) | the system's, as each desktop webview handles it | works in the program's page with `NSCameraUsageDescription` in `[app.plist]`; iOS asks once (shell from 1.27.127 on; before that WebKit asked again on every capture) | works in the program's page with `[android] camera = true`; Android asks once (shell newer than 1.27.127; before that the capture was always denied) |
+| The camera in the page (`getUserMedia`) | the system's, as each desktop webview handles it | works in the program's page with `NSCameraUsageDescription` in `[app.plist]`; iOS asks once (shell from 1.27.127 on; before that WebKit asked again on every capture) | works in the program's page with `[android] camera = true`; Android asks once (shell from 1.27.128 on; before that the capture was always denied) |
 | `ui.haptic(kind)` | the Force Touch trackpad on macOS; a no-op on Linux/Windows | the UIKit feedback generators | `HapticFeedbackConstants` on the view, following the "touch feedback" setting (shell from 1.27.91 on) |
 | Safe areas | — | the webview fills the screen; the page reserves them with `env(safe-area-inset-*)` and `viewport-fit=cover` (shell from 1.27.91 on) | the page reserves them the same way |
 
@@ -530,7 +530,9 @@ What that forces you to do:
   Open it when the user taps the scan button, not at launch, and turn it off (`track.stop()`)
   when leaving that screen and on `lifecycle background`: on Android the page keeps capturing
   with the app in the background until the system cuts it off. The page's microphone works the same way with
-  `NSMicrophoneUsageDescription` and `[android] record_audio = true`. To read a QR code,
+  `NSMicrophoneUsageDescription` and `[android] record_audio = true`. The Android development
+  app always declares both permissions, so a missing key only shows in the app generated with
+  `ray bundle --android`: try it before publishing. To read a QR code,
   ray-elements ships `ray-qr-scanner`.
 - **Ask for notifications in context.** `notify.request_permission()` opens the system dialog
   (iOS, Android 13+) and waits for the answer: call it when the user turns on what needs them,
@@ -599,5 +601,5 @@ And what is declared in `ray.toml`:
 The same Notes, now also on the **desktop**: macOS, Linux and Windows with native menus, dialogs
 and SQLite, in the [cross-platform app](cross-platform.en.md).
 
-<!-- sync: sha256:3726133c1cdb -->
-<!-- sync: sha256:3726133c1cdb -->
+<!-- sync: sha256:89c8d996a77d -->
+<!-- sync: sha256:89c8d996a77d -->

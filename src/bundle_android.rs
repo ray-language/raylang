@@ -72,13 +72,15 @@ fn android_manifest(icon: bool, background_audio: bool, url_scheme: Option<&str>
     // «peligroso»: además de declararse aquí, el shell lo pide en un diálogo la primera vez que el
     // programa abre una entrada (RayNotify.recordPermission).
     // `MODIFY_AUDIO_SETTINGS` (normal, sin diálogo): el WebView lo pide para el micrófono de
-    // `getUserMedia`; sin él captura «con funcionalidad reducida».
-    let record_perm = if record_audio { "\n  <uses-permission android:name=\"android.permission.RECORD_AUDIO\" />\n  <uses-permission android:name=\"android.permission.MODIFY_AUDIO_SETTINGS\" />" } else { "" };
+    // `getUserMedia`; sin él captura «con funcionalidad reducida». El micrófono, no requerido:
+    // `RECORD_AUDIO` lo implica y Play ocultaría la app a los dispositivos que no lo tienen.
+    let record_perm = if record_audio { "\n  <uses-permission android:name=\"android.permission.RECORD_AUDIO\" />\n  <uses-permission android:name=\"android.permission.MODIFY_AUDIO_SETTINGS\" />\n  <uses-feature android:name=\"android.hardware.microphone\" android:required=\"false\" />" } else { "" };
     // ray-giftcard #557: `[android] camera = true` — la cámara de `getUserMedia` en la página.
     // Otro permiso «peligroso»: el shell lo pide la primera vez que la página abre la cámara
     // (`rayMediaRequest`). `required="false"`: sin esto Play oculta la app a los dispositivos
-    // sin cámara, y la app solo la usa si la hay.
-    let camera_perm = if camera { "\n  <uses-permission android:name=\"android.permission.CAMERA\" />\n  <uses-feature android:name=\"android.hardware.camera\" android:required=\"false\" />" } else { "" };
+    // sin cámara, y la app solo la usa si la hay. El permiso implica también el autoenfoque,
+    // que deja fuera a las cámaras de foco fijo (tabletas, Chromebooks): va aparte.
+    let camera_perm = if camera { "\n  <uses-permission android:name=\"android.permission.CAMERA\" />\n  <uses-feature android:name=\"android.hardware.camera\" android:required=\"false\" />\n  <uses-feature android:name=\"android.hardware.camera.autofocus\" android:required=\"false\" />" } else { "" };
     let exact_perm = if exact_alarms && !alarm { "\n  <uses-permission android:name=\"android.permission.SCHEDULE_EXACT_ALARM\" />" } else { "" };
     // M448 (IDEAS §122): std/alarm — SOLO si el programa lo importa (Google Play reserva estos
     // permisos a apps de alarma/calendario). `USE_EXACT_ALARM` (API 33+, sin diálogo) y
@@ -485,6 +487,12 @@ public class MainActivity extends Activity {
             }
 
             @Override
+            public void doUpdateVisitedHistory(WebView v, String url, boolean isReload) {
+                rayCommittedUrl = url; // #557: de quién es la página de arriba
+                super.doUpdateVisitedHistory(v, url, isReload);
+            }
+
+            @Override
             public void onPageStarted(WebView v, String url, Bitmap favicon) {
                 if (!shimInjected) {
                     v.evaluateJavascript(RAY_SHIM, null); // WebView sin DOCUMENT_START_SCRIPT
@@ -581,12 +589,15 @@ public class MainActivity extends Activity {
     // esperan al diálogo hacen cola y se contestan todas con lo que el usuario decida. Si el
     // diálogo en vuelo es de `std/notify` o de `std/audio`, el de la cámara sale al cerrarse.
     static final int RAY_MEDIA_REQUEST = 7006;
+    // La URL del último documento que el WebView CONFIRMÓ en el marco principal.
+    private String rayCommittedUrl = null;
     private final java.util.ArrayList<android.webkit.PermissionRequest> rayMediaQueue = new java.util.ArrayList<android.webkit.PermissionRequest>();
     boolean rayMediaAsking = false;
 
-    private boolean rayDeclares(String permission) {
+    // ¿Declara el manifest este permiso? Pedir uno sin declarar se niega sin enseñar nada.
+    static boolean rayDeclares(android.content.Context c, String permission) {
         try {
-            String[] asked = getPackageManager().getPackageInfo(getPackageName(), android.content.pm.PackageManager.GET_PERMISSIONS).requestedPermissions;
+            String[] asked = c.getPackageManager().getPackageInfo(c.getPackageName(), android.content.pm.PackageManager.GET_PERMISSIONS).requestedPermissions;
             if (asked != null) {
                 for (String p : asked) { if (permission.equals(p)) { return true; } }
             }
@@ -620,9 +631,13 @@ public class MainActivity extends Activity {
     }
 
     private void rayMediaRequest(android.webkit.PermissionRequest request) {
-        String top = rayWeb != null ? rayWeb.getUrl() : null;
+        // `rayCommittedUrl`, no `getUrl()`: este ya da la navegación PENDIENTE, y mientras carga
+        // la página propia la de arriba sigue siendo la anterior.
+        // Antes del primer documento confirmado no hay página anterior que pueda estar encima:
+        // vale la URL del WebView (una petición en la carga misma llega antes que el aviso).
+        String top = rayCommittedUrl != null ? rayCommittedUrl : (rayWeb != null ? rayWeb.getUrl() : null);
         if (!rayOwnOrigin(request.getOrigin()) || top == null || !rayOwnOrigin(Uri.parse(top))) {
-            android.util.Log.w("ray", "getUserMedia: denied for " + request.getOrigin() + " (only the program's own page, ray://app, gets the camera or the microphone)");
+            android.util.Log.w("ray", "getUserMedia: denied for " + request.getOrigin() + " under the page " + top + " (only the program's own page, ray://app, gets the camera or the microphone)");
             request.deny();
             return;
         }
@@ -635,7 +650,7 @@ public class MainActivity extends Activity {
         boolean missing = false;
         for (String permission : needed) {
             if (checkSelfPermission(permission) == android.content.pm.PackageManager.PERMISSION_GRANTED) { continue; }
-            if (!rayDeclares(permission)) {
+            if (!rayDeclares(this, permission)) {
                 String key = permission.endsWith("CAMERA") ? "camera" : "record_audio";
                 android.util.Log.w("ray", "getUserMedia: " + permission + " is not in the manifest (set [android] " + key + " = true in ray.toml)");
                 request.deny();
@@ -657,38 +672,51 @@ public class MainActivity extends Activity {
                 if (checkSelfPermission(permission) != android.content.pm.PackageManager.PERMISSION_GRANTED) { ask.add(permission); }
             }
         }
-        if (ask.isEmpty()) { rayMediaSettle(); return; }
+        if (ask.isEmpty()) { rayMediaSettle(null); return; }
         rayMediaAsking = true;
         if (!rayPaused) { raySuppressLifecycle = true; } // pausada ya: no habría pausa que la baje
         requestPermissions(ask.toArray(new String[0]), RAY_MEDIA_REQUEST);
     }
 
-    // Contesta toda la cola con los permisos que haya ahora.
-    private void rayMediaSettle() {
+    // Tras cerrarse un diálogo de permisos (el de la cámara o el de `std/notify`/`std/audio`):
+    // concede lo que ya tiene todo, niega lo que dependía de un permiso que ESE diálogo preguntó
+    // y el usuario no dio, y deja en cola lo que necesita otro permiso (saldrá su diálogo). Con
+    // `asked` null se niega todo lo que no esté completo.
+    private void rayMediaSettle(String[] asked) {
         java.util.ArrayList<android.webkit.PermissionRequest> queue = new java.util.ArrayList<android.webkit.PermissionRequest>(rayMediaQueue);
         rayMediaQueue.clear();
         for (android.webkit.PermissionRequest request : queue) {
             boolean ok = true;
+            boolean refused = asked == null;
             for (String permission : rayMediaPermissions(request)) {
-                if (checkSelfPermission(permission) != android.content.pm.PackageManager.PERMISSION_GRANTED) { ok = false; }
+                if (checkSelfPermission(permission) == android.content.pm.PackageManager.PERMISSION_GRANTED) { continue; }
+                ok = false;
+                if (asked != null) {
+                    for (String a : asked) { if (permission.equals(a)) { refused = true; } }
+                }
             }
-            if (!ok) { android.util.Log.w("ray", "getUserMedia: denied, the user did not give the Android permission"); }
-            rayMediaAnswer(request, ok);
+            if (ok) {
+                rayMediaAnswer(request, true);
+            } else if (refused) {
+                android.util.Log.w("ray", "getUserMedia: denied, the user did not give the Android permission");
+                rayMediaAnswer(request, false);
+            } else {
+                rayMediaQueue.add(request);
+            }
         }
     }
 
     @Override
     public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] grantResults) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults);
-        if (requestCode == RAY_MEDIA_REQUEST) {
-            rayMediaAsking = false;
-            rayMediaSettle();
-        }
+        if (requestCode == RAY_MEDIA_REQUEST) { rayMediaAsking = false; }
+        // Un resultado vacío es una petición que el sistema canceló: no se insiste.
+        rayMediaSettle(requestCode == RAY_MEDIA_REQUEST && grantResults.length == 0 ? null : permissions);
         if (requestCode == RayNotify.PERMISSION_REQUEST) { RayNotify.permissionResult(this, grantResults); }
         if (requestCode == RayNotify.RECORD_REQUEST) { RayNotify.recordPermissionResult(grantResults); }
-        // Lo que la página pidió mientras había otro diálogo delante sale ahora, ya reanudada
-        // la Activity (el resultado llega con ella en pausa).
-        if (requestCode != RAY_MEDIA_REQUEST && !rayMediaQueue.isEmpty() && rayWeb != null) {
+        // Lo que quedó en cola (pidió otro permiso mientras había un diálogo delante) sale
+        // ahora, ya reanudada la Activity (el resultado llega con ella en pausa).
+        if (!rayMediaQueue.isEmpty() && rayWeb != null) {
             rayWeb.post(new Runnable() { @Override public void run() { rayMediaAsk(); } });
         }
     }
@@ -2544,16 +2572,7 @@ public final class RayNotify {
             RayBridge.requestResult(id, "granted", null);
             return;
         }
-        boolean declared = false;
-        try {
-            String[] asked = c.getPackageManager().getPackageInfo(c.getPackageName(), PackageManager.GET_PERMISSIONS).requestedPermissions;
-            if (asked != null) {
-                for (String p : asked) { if (RECORD.equals(p)) { declared = true; } }
-            }
-        } catch (Exception e) {
-            declared = false;
-        }
-        if (!declared) {
+        if (!MainActivity.rayDeclares(c, RECORD)) {
             RayBridge.requestResult(id, "undeclared", null);
             return;
         }
@@ -4178,8 +4197,11 @@ mod tests {
         let with = android_manifest(false, false, None, false, false, false, true);
         assert!(with.contains("android.permission.CAMERA"));
         assert!(with.contains("<uses-feature android:name=\"android.hardware.camera\" android:required=\"false\" />"));
+        assert!(with.contains("<uses-feature android:name=\"android.hardware.camera.autofocus\" android:required=\"false\" />"));
         assert!(!android_manifest(false, false, None, false, false, true, false).contains("CAMERA"));
-        assert!(android_manifest(false, false, None, false, false, true, false).contains("android.permission.MODIFY_AUDIO_SETTINGS"));
+        let mic = android_manifest(false, false, None, false, false, true, false);
+        assert!(mic.contains("android.permission.MODIFY_AUDIO_SETTINGS"));
+        assert!(mic.contains("<uses-feature android:name=\"android.hardware.microphone\" android:required=\"false\" />"));
         assert!(MAIN_ACTIVITY_JAVA.contains("rayMediaRequest(request);"));
         // Propio = el alias de `ray://app`, sin puerto: ni loopback ni «la URL que se abrió».
         assert!(MAIN_ACTIVITY_JAVA.contains("return u != null && \"https\".equals(u.getScheme()) && RayScheme.ALIAS_HOST.equals(u.getHost()) && u.getPort() == -1;"));
@@ -4190,6 +4212,12 @@ mod tests {
         assert!(guard < body.find("request.grant(").unwrap());
         assert_eq!(body.matches("request.grant(").count(), 1);
         assert!(!body.contains("127.0.0.1") && !body.contains("localhost") && !body.contains("lastUrl"));
+        // La página de arriba es el último documento confirmado, no la navegación pendiente.
+        assert!(body.contains("String top = rayCommittedUrl != null ? rayCommittedUrl : (rayWeb != null ? rayWeb.getUrl() : null);"));
+        assert!(MAIN_ACTIVITY_JAVA.contains("rayCommittedUrl = url;"));
+        // Un diálogo cerrado solo niega lo que él mismo preguntó; lo demás sigue en cola.
+        assert!(MAIN_ACTIVITY_JAVA.contains("rayMediaSettle(requestCode == RAY_MEDIA_REQUEST && grantResults.length == 0 ? null : permissions);"));
+        assert!(RAY_NOTIFY_JAVA.contains("if (!MainActivity.rayDeclares(c, RECORD)) {"));
         // Las peticiones que esperan al diálogo hacen cola: ninguna se niega por llegar segunda.
         assert!(body.contains("rayMediaQueue.add(request);\n        rayMediaAsk();"));
         assert!(MAIN_ACTIVITY_JAVA.contains("if (rayMediaAsking || rayMediaQueue.isEmpty() || RayNotify.pendingPermission != 0 || RayNotify.pendingRecord != 0) { return; }"));

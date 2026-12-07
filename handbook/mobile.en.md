@@ -599,5 +599,5 @@ And what is declared in `ray.toml`:
 The same Notes, now also on the **desktop**: macOS, Linux and Windows with native menus, dialogs
 and SQLite, in the [cross-platform app](cross-platform.en.md).
 
-<!-- sync: sha256:dbc1c5e44701 -->
-<!-- sync: sha256:dbc1c5e44701 -->
+<!-- sync: sha256:3726133c1cdb -->
+<!-- sync: sha256:3726133c1cdb -->

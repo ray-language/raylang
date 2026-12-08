@@ -5112,7 +5112,8 @@ tres motores reales, no solo en node.
    huella, la cara o el PIN de Windows. Hay que activar una API de WinRT desde el crate
    `windows` y darle la ventana dueña (`IUserConsentVerifierInterop`). Hoy `authenticate` es
    `Err` en Windows.
-2. **Un secreto que solo sale tras la biometría**: `keychain.set_protected(service, account,
+2. ✅ HECHO en macOS e iOS (DESIGN §526); Android pendiente (antes necesita su llavero).
+   **Un secreto que solo sale tras la biometría**: `keychain.set_protected(service, account,
    secret)`, con `kSecAccessControlUserPresence` en macOS e iOS y una clave del Keystore con
    `setUserAuthenticationRequired` en Android. Es la protección de datos de verdad: lo que
    `ui.authenticate` no da (SECURITY.md). Pide decidir qué devuelve `keychain.get` cuando el

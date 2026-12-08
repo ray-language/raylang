@@ -24618,3 +24618,40 @@ resuelve); y reescribe el documento con `document.open()` (WebKit reinyecta el s
 mundo: mismo resultado). El script no ve las globales de la página. El puente por defecto
 sigue igual (probado con una página propia). Sin probar: macOS anterior a 11, y un binario
 nativo (comparte el runtime, pero la sonda corrió con `ray run`).
+
+## 526. Un secreto que solo sale tras identificarse: `keychain.set_protected` (ray-giftcard #566, dic 2026)
+
+**Qué faltaba.** `ui.authenticate` (§518) contesta sí o no; la app sigue teniendo el secreto en
+el llavero corriente y lo lee cuando quiere. La protección de verdad es que el llavero exija la
+identificación al leer.
+
+**Decisiones del usuario (8 dic 2026).** Alcance: macOS e iOS. Las otras dos se hicieron como
+se le propuso: la lectura va en una función aparte y el secreto sobrevive a un cambio de huellas.
+
+- **`keychain.set_protected(service, account, secret)`** guarda el ítem en el llavero de
+  protección de datos (`kSecUseDataProtectionKeychain`) con
+  `kSecAttrAccessibleWhenPasscodeSetThisDeviceOnly` y un `SecAccessControl` de
+  `kSecAccessControlUserPresence`. Reemplaza lo que hubiera, protegido o no: borra primero el
+  protegido (sin grupo de llavero falla ahí, antes de tocar nada), después el corriente, y
+  añade. Actualizar en sitio pediría identificarse solo para escribir.
+- **`keychain.get_protected(service, account, reason)`**, aparte de `get`: enseña un diálogo,
+  necesita el motivo (`kSecUseOperationPrompt`; vacío es `Err`) y bloquea el hilo hasta la
+  respuesta. `Ok(None)` si no existe, `Err("keychain: cancelled")` si el usuario lo cierra.
+- **`UserPresence` y no `BiometryCurrentSet`**: vale la biometría o el código, y el secreto
+  sobrevive a dar de alta una huella. La opción estricta lo invalida y obliga a la app a tener
+  un camino de recuperación; se puede añadir como variante si alguien la pide.
+- **`delete`** borra también del llavero de protección de datos (en macOS es otro almacén). Una
+  app sin grupo de llavero no pudo guardar ahí: ese error se trata como «no había».
+- **Sin primitiva nueva.** Son dos operaciones más de `__keychain(op, service, account,
+  secret)`; en `get_protected` el cuarto argumento lleva el motivo. Nada cambia en los motores.
+- **`RAY_KEYCHAIN_FILE`** lo trata como un secreto corriente (tests y CI).
+- **Fuera de Apple** es `Err`: Secret Service y Credential Manager no atan un secreto a la
+  identificación, y Android no tiene llavero todavía (§486).
+
+**Verificación.** Backend de archivo en los tres motores (`tests/keychain_cli.rs`). macOS con
+`ray run`: `Err` con OSStatus −34018 y el secreto corriente intacto. Simulador de iOS (iPhone 17
+Pro, iOS 26.5, app firmada en local): guardar sobre un secreto corriente, leer dos veces, leer
+uno que no existe, borrar y volver a leer dan lo esperado. **Sin comprobar: el diálogo.** El
+simulador no hace cumplir el control de acceso del llavero (devuelve el secreto sin preguntar,
+con Face ID dado de alta o sin él), y en macOS hace falta una app firmada con el entitlement de
+llavero y su perfil. Falta un iPhone real: ver el diálogo con el motivo, cancelar y fallar.

@@ -39,10 +39,19 @@ fn main() {
     print(show(keychain.get(svc, "beta")));
     print(keychain.delete(svc, "beta").unwrap_or(false));
     print(keychain.set("", "x", "y").is_err());
+    // ray-giftcard #566: el secreto protegido. Con el backend de archivo es un secreto más.
+    print(keychain.set(svc, "gamma", "plain").is_ok());
+    print(keychain.set_protected(svc, "gamma", "guarded").is_ok());
+    print(show(keychain.get_protected(svc, "gamma", "Unlock the test secret")));
+    print(show(keychain.get_protected(svc, "missing", "Unlock the test secret")));
+    print(show(keychain.get_protected(svc, "gamma", " ")));
+    print(keychain.delete(svc, "gamma").unwrap_or(false));
+    print(show(keychain.get_protected(svc, "gamma", "Unlock the test secret")));
 }
 "#;
 
-const WANT: &str = "none\ntrue\ns3cret\ntrue\nchanged\ntrue\ntrue\nfalse\nnone\notro\ntrue\ntrue\n";
+const WANT: &str = "none\ntrue\ns3cret\ntrue\nchanged\ntrue\ntrue\nfalse\nnone\notro\ntrue\ntrue\n\
+                    true\ntrue\nguarded\nnone\nerr: keychain: the reason must not be empty (the system shows it in its dialog)\ntrue\nnone\n";
 
 fn run_engine(dir: &PathBuf, engine: &str, store: &PathBuf) -> String {
     let prog = dir.join("prog.ray");
@@ -107,4 +116,27 @@ fn keychain_round_trip_on_the_real_backend() {
     let out = Command::new(env!("CARGO_BIN_EXE_raylang")).arg("--vm").arg(&prog).env_remove("RAY_KEYCHAIN_FILE").output().unwrap();
     assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
     assert_eq!(String::from_utf8_lossy(&out.stdout), WANT, "llavero real");
+}
+
+/// ray-giftcard #566: sin el backend de archivo, guardar un secreto protegido es `Err` con un
+/// motivo: fuera de macOS e iOS no existe, y en macOS un programa sin grupo de llavero (como este,
+/// lanzado con `ray run`) no puede. Y un fallo así no se lleva el secreto sin proteger que había
+/// (con el llavero real, solo con `RAY_KEYCHAIN_REAL=1`).
+#[test]
+fn a_protected_secret_needs_a_signed_app_or_is_unsupported() {
+    let d = tmp("protected");
+    let prog = d.join("prog.ray");
+    std::fs::write(
+        &prog,
+        "import std/keychain;\nfn main() {\n    match (keychain.set_protected(\"dev.raylang.test\", \"guarded\", \"x\")) {\n        Result.Ok(_) => print(\"stored\"),\n        Result.Err(e) => print(e),\n    }\n}\n",
+    )
+    .unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_raylang")).arg("--vm").arg(&prog).env_remove("RAY_KEYCHAIN_FILE").output().unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let said = String::from_utf8_lossy(&out.stdout);
+    if cfg!(target_os = "macos") {
+        assert!(said.starts_with("keychain: a protected secret needs an app signed with a keychain access group"), "{said}");
+    } else {
+        assert_eq!(said, "keychain: protected secrets are only available on macOS and iOS\n");
+    }
 }

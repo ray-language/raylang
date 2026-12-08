@@ -465,8 +465,16 @@ pub fn library_available(lib: &str) -> bool {
         let _ = l;
         return !fallbacks().lock().unwrap().contains(lib);
     }
+    // ray-daw #514: las carpetas `[native] link_dirs` del proyecto primero, como `open_lib`: la
+    // respuesta tiene que ser la del `extern`, que carga de ahí.
     // SAFETY: cargar una librería ejecuta sus inicializadores; es el mismo contrato que `open_lib`
     // (quien pregunta por una librería es quien va a llamarla).
+    let in_project = project_link_dirs().iter().any(|dir| {
+        lib_filenames(lib).iter().map(|name| dir.join(name)).any(|file| file.is_file() && unsafe { libloading::Library::new(&file) }.is_ok())
+    });
+    if in_project {
+        return true;
+    }
     lib_filenames(lib).iter().any(|name| unsafe { libloading::Library::new(name) }.is_ok())
 }
 #[cfg(any(not(feature = "ffi"), target_arch = "wasm32"))]

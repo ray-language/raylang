@@ -4,6 +4,14 @@ Todas las versiones notables de raylang. El formato sigue el espíritu de
 [Keep a Changelog](https://keepachangelog.com/) y el versionado es
 [SemVer](https://semver.org/) (la versión del lenguaje y la de la stdlib van juntas; ver `SPEC.md` §12).
 
+## Sin publicar
+
+- **`ffi.library_available` mira en `[native] link_dirs`** (ray-daw #514): con `ray run` devolvía
+  `false` para una biblioteca del proyecto que el `extern` sí cargaba desde esas carpetas.
+- **`--notary none` firma sin notarizar** (ray-daw #515): `ray bundle` y `ray release` aceptan
+  `--notary none` (o `""`, o `RAY_NOTARY_PROFILE=none`) para apagar la notarización aunque
+  `[app] notary` tenga valor, igual que `--sign none` apaga la firma.
+
 ## 1.27.128 — 2026-12-07
 
 - **La cámara funciona en la página de una app Android** (ray-giftcard #557). Con

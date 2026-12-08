@@ -1379,3 +1379,75 @@ fn main() -> int {
     .unwrap();
     three_engines(&d, "ok 3 CRLF 1\n");
 }
+
+/// IDEAS §129: la forma por defecto de un struct o un enum SIN `Show` que lleva una tupla dentro
+/// (un campo, un payload, a través de arreglos, `Option`, genéricos o de otro tipo sin `Show`).
+/// En la VM una tupla es un arreglo y salía `H { t: [1, z] }`; el nativo daba `H { t: (1, z) }`.
+/// Ahora los tres motores ejecutan la misma función sintetizada. Cubre `print`, `to_string`, la
+/// interpolación, un tipo recursivo, un tipo de otro módulo y lo que NO debe cambiar (un tipo sin
+/// tuplas, uno con su propio `Show`).
+#[test]
+fn default_form_shows_tuples_as_tuples_on_all_engines() {
+    let d = tmp("default_show_tuples");
+    std::fs::write(
+        d.join("shapes.ray"),
+        "pub struct Seg { a: (int, int), b: (int, int) }\npub fn seg() -> Seg {\n    Seg { a: (0, 1), b: (2, 3) }\n}\n",
+    )
+    .unwrap();
+    std::fs::write(
+        d.join("prog.ray"),
+        r#"import shapes;
+
+struct H { t: (int, string) }
+struct G { h: H, xs: [(int, bool)], ns: [int], s: string, x: float }
+struct P { a: int }
+struct Q { p: P, o: Option<(int, int)> }
+enum E { A((int, string)), B(H), C }
+struct W<T> { v: T }
+enum Tree { Node((int, int), [Tree]), Leaf }
+struct Own { t: (int, int) }
+impl Show for Own {
+    fn show(self) -> string {
+        "own"
+    }
+}
+struct Holds { o: Own, t: (int, int) }
+
+fn main() {
+    let h = H { t: (1, "z") };
+    print(h);
+    print(to_string(h));
+    print("i=${h}!");
+    print(G { h: h, xs: [(1, true)], ns: [1, 2], s: "s", x: 1.5 });
+    print(Q { p: P { a: 1 }, o: Option.Some((1, 2)) });
+    print(E.A((2, "y")));
+    print(E.B(h));
+    print(E.C);
+    print([h]);
+    print(Option.Some(h));
+    print(W { v: (1, 2) });
+    print(W { v: h });
+    print(Tree.Node((1, 2), [Tree.Node((3, 4), []), Tree.Leaf]));
+    print(shapes.seg());
+    print(P { a: 7 });
+    print(Own { t: (1, 2) });
+    print(Holds { o: Own { t: (1, 2) }, t: (3, 4) });
+    eprint(h);
+}
+"#,
+    )
+    .unwrap();
+    three_engines(
+        &d,
+        "H { t: (1, z) }\nH { t: (1, z) }\ni=H { t: (1, z) }!\n\
+         G { h: H { t: (1, z) }, xs: [(1, true)], ns: [1, 2], s: s, x: 1.5 }\n\
+         Q { p: P { a: 1 }, o: Option.Some((1, 2)) }\n\
+         E.A((2, y))\nE.B(H { t: (1, z) })\nE.C\n\
+         [H { t: (1, z) }]\nOption.Some(H { t: (1, z) })\n\
+         W { v: (1, 2) }\nW { v: H { t: (1, z) } }\n\
+         Tree.Node((1, 2), [Tree.Node((3, 4), []), Tree.Leaf])\n\
+         Seg { a: (0, 1), b: (2, 3) }\n\
+         P { a: 7 }\nown\nHolds { o: Own { t: (1, 2) }, t: (3, 4) }\n",
+    );
+}
+

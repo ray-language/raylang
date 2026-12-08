@@ -24538,3 +24538,41 @@ que no hace falta la alternativa de llevarla solo sin `--release`. Un `try_call`
 error sigue recibiendo solo el mensaje, como en la VM.
 
 Lo otro de §123 (`T: Eq` instanciado con un arreglo) sigue pendiente.
+
+## 524. La forma por defecto con tuplas dentro, igual en la VM y en nativo (IDEAS §129, dic 2026)
+
+**El problema, más ancho de lo anotado.** En el runtime de la VM una tupla es un arreglo y el
+formateador por defecto no tiene tipos: `H { t: (1, "z") }` salía `H { t: [1, z] }`, y en nativo
+`H { t: (1, z) }`. No era solo un struct con un campo tupla: también un payload de enum, un
+`Option<(int, int)>` dentro de un struct, un genérico `W<T>` con `T` tupla y `[H]`.
+
+**Por qué no lo que proponía IDEAS §129.** La idea era sintetizar el `show` de `@derive(Show)`.
+Ese derive rechaza un campo tupla («cannot derive Show for a field of type (int, string)») y los
+tipos genéricos, y además daría al tipo un `Show` que el usuario no escribió (`h.show()`
+compilaría y `T: Show` se cumpliría). Marcar la tupla en el runtime tampoco: toca los arreglos
+especializados (`IntArray`, `FloatArray`) y todas las operaciones sobre ellos.
+
+**Lo que se hace.** En los sitios donde un valor se convierte a texto por la forma por defecto
+(`print`, `eprint`, `to_string` y la interpolación, que baja a `to_string`), si el tipo es
+concreto, no tiene `Show` y su forma alcanza una tupla, el checker sintetiza una función
+`default_show#N(v: T) -> string` por tipo concreto y el sitio la llama. Es AST corriente, así
+que los tres motores ejecutan lo mismo. La función compone: `Nombre { campo: …, … }` para un
+struct, un `match` con un brazo por variante para un enum, `(a, b)` para una tupla, y el `show`
+del prelude para `[T]`, `Option<T>` y `Result<T, E>` pasándole la función del elemento. Lo que
+no alcanza una tupla va al `to_string` del runtime, como antes.
+
+- **Una función por tipo, no un closure en línea**: un tipo recursivo (`enum Tree { Node((int,
+  int), [Tree]), Leaf }`) se llama a sí mismo. El nombre se reserva antes de componer el cuerpo.
+- **Posiciones propias** (línea 48 000 000 en adelante) para los nodos sintetizados: llevan un
+  `to_string` y las bajadas por posición no deben confundirlo con el del sitio. La función se
+  declara en la línea del sitio, porque el nativo salta las funciones del prelude por su línea;
+  y no empieza por `__`, que el nativo reserva para lo que emite él.
+- **Un tipo con `show` propio anidado** en otro sin `Show` se recorre por su estructura: la
+  forma por defecto del de fuera nunca usó el `show` de sus campos, en ningún motor.
+- **Solo si la síntesis sabe mostrar el tipo entero.** Sus hojas tienen que ser lo que
+  `to_string` acepta en los tres motores. Un campo función, un `Map` o un canal dejan el tipo
+  como estaba: en la VM, las tuplas de dentro siguen saliendo como arreglos (`Map{k: [1, 2]}`).
+
+**Verificación.** `default_form_shows_tuples_as_tuples_on_all_engines` (VM, intérprete y
+nativo): struct, enum, genérico, arreglo, `Option`, tipo recursivo, tipo de otro módulo,
+`to_string`, interpolación, y lo que no debe cambiar (un tipo sin tuplas, uno con `Show`).

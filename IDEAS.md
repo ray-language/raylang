@@ -4803,7 +4803,7 @@ Los bounds `S: Source<V>` están hechos (DESIGN §466). Tres cosas quedaron fuer
   cada llamada. **Impacto**: rompe la regla «el tipo determina los argumentos», sobre la que se
   apoya la inferencia de §466. No hacerlo sin un caso real.
 
-## 129. La forma por defecto de un struct con un campo tupla difiere entre la VM y nativo
+## 129. La forma por defecto de un struct con un campo tupla difiere entre la VM y nativo — ✅ EJECUTADO (DESIGN §524), salvo tipos con un campo función, `Map` o canal
 
 Visto en la revisión de 1.27.109. `struct H { t: (int, string) }` sin `Show`: `print(h)` (y desde
 1.27.109 `to_string(h)` y `"${h}"`) da `H { t: [1, z] }` en la VM y el intérprete, y

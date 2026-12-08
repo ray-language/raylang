@@ -10,6 +10,13 @@ Todas las versiones notables de raylang. El formato sigue el espíritu de
   (ray-daw #478): tras el error de cargo (`ld: library 'x' not found`), `ray build --native`
   nombra la biblioteca y apunta a `[native] link_dirs` o a instalar sus archivos de desarrollo.
   Solo en la vía de cargo, que es la de por defecto.
+- **`std/keychain` — un secreto que solo sale tras identificarse** (ray-giftcard #566):
+  `keychain.set_protected(service, account, secret)` lo guarda de modo que el sistema pida Face
+  ID, Touch ID o el código del dispositivo para leerlo, y `keychain.get_protected(service,
+  account, reason)` lo lee con el diálogo del sistema (`Err("keychain: cancelled")` si se
+  cierra). Solo macOS e iOS, con la app firmada; en el resto es `Err`. Es la protección de datos
+  que `ui.authenticate` no da. Probado en el simulador de iOS, que no enseña el diálogo: falta
+  verlo en un iPhone.
 - **`std/ui` — `bridge = "script"` vuelve, en macOS** (ray-surf #551): un `user_script` tuyo
   dentro de una ventana o una vista con web ajena recibe un `window.ray` (`send`, `request`) en
   un mundo JavaScript propio. La página no lo ve, no puede mandar un `message` ni leer una

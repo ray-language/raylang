@@ -3300,7 +3300,10 @@ fn signing_config_for(host: &str, manifest: Option<&Manifest>, sign: Option<Stri
     let entitlements = entitlements
         .map(PathBuf::from)
         .or_else(|| manifest.and_then(|m| manifest_entitlements(m).map(|e| m.root.join(e))));
-    let notary_skipped = notary.is_none() && manifest.and_then(manifest_notary).is_some_and(|v| !is_off(&v));
+    // Cualquier perfil que declare el proyecto cuenta: `[app.macos] notary = "none"` sobre un
+    // `[app] notary` con valor también es «apagada», y también se avisa.
+    let declares = |m: &Manifest| [&m.app_macos_notary, &m.app_notary].into_iter().flatten().any(|v| !is_off(v));
+    let notary_skipped = notary.is_none() && manifest.is_some_and(declares);
     Signing { identity, notary, notary_skipped, entitlements }
 }
 
@@ -3361,7 +3364,7 @@ fn sign_and_notarize_macos(app: &Path, signing: &Signing) {
         // Que una app firmada salga sin notarizar se dice: un `RAY_NOTARY_PROFILE=none` olvidado
         // en el entorno publicaría algo que Gatekeeper bloquea, sin una sola línea.
         if signing.notary_skipped {
-            println!("note: notarization is off (--notary none or RAY_NOTARY_PROFILE=none); '{}' is signed but NOT notarized", app.display());
+            println!("note: notarization is off (--notary none, RAY_NOTARY_PROFILE=none or notary = \"none\" in ray.toml); '{}' is signed but NOT notarized", app.display());
         }
         return;
     };
@@ -7581,6 +7584,10 @@ mod tests {
         let unset = crate::manifest::parse("[package]\nname = \"x\"\nversion = \"0.1.0\"\n\n[app]\nnotary = \"none\"\n", std::path::PathBuf::from("/proj")).unwrap();
         let s = super::signing_config_for("macos", Some(&unset), None, None, None);
         assert!(s.notary.is_none() && !s.notary_skipped);
+        // `[app.macos] notary = "none"` sobre un `[app] notary` con valor: apagada, y se avisa.
+        let over = crate::manifest::parse("[package]\nname = \"x\"\nversion = \"0.1.0\"\n\n[app]\nnotary = \"p\"\n\n[app.macos]\nnotary = \"none\"\n", std::path::PathBuf::from("/proj")).unwrap();
+        let s = super::signing_config_for("macos", Some(&over), None, None, None);
+        assert!(s.notary.is_none() && s.notary_skipped);
         assert_eq!(super::signing_config_for("macos", Some(&m), None, Some("other".into()), None).notary.as_deref(), Some("other"));
         let only_common = crate::manifest::parse(
             "[package]\nname = \"x\"\nversion = \"0.1.0\"\n\n[app]\nsign = \"common\"\n",

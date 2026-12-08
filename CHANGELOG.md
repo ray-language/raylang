@@ -4,12 +4,13 @@ Todas las versiones notables de raylang. El formato sigue el espíritu de
 [Keep a Changelog](https://keepachangelog.com/) y el versionado es
 [SemVer](https://semver.org/) (la versión del lenguaje y la de la stdlib van juntas; ver `SPEC.md` §12).
 
-## Sin publicar
+## 1.27.129 — 2026-12-07
 
 - **`ffi.library_available` mira en `[native] link_dirs`** (ray-daw #514): con `ray run` devolvía
   `false` para una biblioteca del proyecto que el `extern` sí cargaba desde esas carpetas. Usa la
   misma búsqueda que el `extern`, también con `ray run carpeta/src/main.ray` desde fuera del
-  proyecto, y deja la biblioteca cargada en vez de soltarla. En un binario nativo sigue
+  proyecto, y deja la biblioteca cargada el resto de la ejecución en vez de soltarla (en Windows
+  el archivo de la DLL queda en uso). En un binario nativo sigue
   preguntando al sistema por el nombre: una biblioteca enlazada estáticamente (`.a`) da `false`.
 - **`--notary none` firma sin notarizar** (ray-daw #515): `ray bundle` y `ray release` aceptan
   `--notary none` (o `""`, o `RAY_NOTARY_PROFILE=none`) para apagar la notarización aunque

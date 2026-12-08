@@ -466,16 +466,8 @@ pub fn library_available(lib: &str) -> bool {
     // pregunta es quien va a llamarla, y soltarla descargaría una librería cuyo inicializador
     // pudo dejar un hilo o un callback apuntando a ella (y lo correría dos veces).
     let mut map = handles().lock().unwrap();
-    if map.contains_key(lib) {
-        return !fallbacks().lock().unwrap().contains(lib);
-    }
-    match load_file_lib(lib) {
-        Some(l) => {
-            map.insert(lib.to_string(), Box::leak(Box::new(l)));
-            true
-        }
-        None => false,
-    }
+    // Un nombre que ya cayó al handle del proceso no es un archivo que se pudo cargar.
+    cached_or_load(&mut map, lib).is_some() && !fallbacks().lock().unwrap().contains(lib)
 }
 #[cfg(any(not(feature = "ffi"), target_arch = "wasm32"))]
 pub fn library_available(_lib: &str) -> bool {
@@ -682,21 +674,27 @@ fn load_file_lib(lib: &str) -> Option<libloading::Library> {
 #[cfg(all(feature = "ffi", not(target_arch = "wasm32")))]
 fn open_lib(lib: &str) -> Result<&'static libloading::Library, String> {
     let mut map = handles().lock().unwrap();
-    if let Some(l) = map.get(lib) {
+    if let Some(l) = cached_or_load(&mut map, lib) {
         return Ok(l);
     }
-    let l = match load_file_lib(lib) {
-        Some(l) => l,
-        // Handle global del proceso: símbolos ya cargados (libc/libm que enlaza el propio binario).
-        None => {
-            fallbacks().lock().unwrap().insert(lib.to_string());
-            this_process().map_err(|e| format!("could not load library '{lib}': {e}"))?
-        }
-    };
-    // La librería vive para siempre (los punteros a símbolos que retiene la VM lo exigen).
+    // Handle global del proceso: símbolos ya cargados (libc/libm que enlaza el propio binario).
+    fallbacks().lock().unwrap().insert(lib.to_string());
+    let l = this_process().map_err(|e| format!("could not load library '{lib}': {e}"))?;
     let l: &'static libloading::Library = Box::leak(Box::new(l));
     map.insert(lib.to_string(), l);
     Ok(l)
+}
+
+// El handle en caché de `lib` o, si no lo hay, el del archivo recién cargado (que entra en la
+// caché). La librería vive para siempre: los punteros a símbolos que retiene la VM lo exigen.
+#[cfg(all(feature = "ffi", not(target_arch = "wasm32")))]
+fn cached_or_load(map: &mut HashMap<String, &'static libloading::Library>, lib: &str) -> Option<&'static libloading::Library> {
+    if let Some(l) = map.get(lib) {
+        return Some(l);
+    }
+    let l: &'static libloading::Library = Box::leak(Box::new(load_file_lib(lib)?));
+    map.insert(lib.to_string(), l);
+    Some(l)
 }
 
 // Resuelve el puntero de un símbolo en una librería.

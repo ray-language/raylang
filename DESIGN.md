@@ -24479,3 +24479,12 @@ del binario nativo pregunta al sistema por el nombre, y una librería enlazada e
 `--sign none` apaga la firma. Como antes ese valor fallaba con ruido (notarytool no encontraba el
 perfil `none`) y ahora publicaría sin notarizar en silencio, `ray bundle` escribe una línea cuando
 el proyecto declara un perfil y se ha apagado.
+
+**Segunda tanda previa: sin graves.** Ajustes: una sola función para «el handle en caché o el
+archivo recién cargado» (`cached_or_load`), que comparten el `extern` y la pregunta; el aviso de
+notaría apagada sale también cuando la apaga `[app.macos] notary = "none"` sobre un `[app] notary`
+con valor; y REFERENCE y la doc de `ffi.library_available` dicen que la librería queda cargada.
+Esa es la contrapartida que se acepta: preguntar por una librería que luego no se usa la deja
+mapeada (y en Windows, con su archivo en uso). Sin hacer: el helper del binario nativo sigue
+siendo una búsqueda aparte, y los tests de `signing_config_for` leen `RAY_SIGN_IDENTITY` y
+`RAY_NOTARY_PROFILE` del entorno real.

@@ -10,6 +10,16 @@ Todas las versiones notables de raylang. El formato sigue el espíritu de
   (ray-daw #478): tras el error de cargo (`ld: library 'x' not found`), `ray build --native`
   nombra la biblioteca y apunta a `[native] link_dirs` o a instalar sus archivos de desarrollo.
   Solo en la vía de cargo, que es la de por defecto.
+- **Una tupla dentro de un struct o un enum se muestra como tupla también con `ray run`**:
+  `print`, `to_string` y la interpolación de un tipo SIN `Show` que lleva una tupla (un campo, un
+  payload, dentro de un arreglo, de un `Option` o de un genérico) daban `H { t: [1, z] }` en la
+  VM y `H { t: (1, z) }` en el binario nativo. Ahora dan `H { t: (1, z) }` en los dos. Queda
+  igual que antes un tipo con un campo función, `Map` o canal: ahí la VM sigue mostrando las
+  tuplas de dentro como arreglos.
+- **Nativo — el índice fuera de rango dice dónde**: `runtime error: index 10 out of range
+  (length 3)` va seguido de `at módulo:línea:columna`, la misma posición que da la VM, también
+  en `--release`. Vale para arreglos, cadenas, `bytes` y la escritura `a[i] = v`. Medido en
+  nueve bancos: sin diferencia de tiempo fuera del ruido y +0,02 % de tamaño del binario.
 
 ## 1.27.129 — 2026-12-08
 

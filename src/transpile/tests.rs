@@ -267,7 +267,7 @@ fn hoists_borrows_out_of_pure_scalar_range_loops() {
     );
     assert!(rust.contains("let __rt_bh_0 = a.borrow();"), "{}", rust);
     assert!(rust.contains("let __rt_bh_1 = b.borrow();"), "{}", rust);
-    assert!(rust.contains("__rt_bh_0[__ray_idx(k, __rt_bh_0.len())]"), "{}", rust);
+    assert!(rust.contains("__rt_bh_0[__ray_idx(k, __rt_bh_0.len(), \""), "{}", rust);
     // los extremos del rango van a temporales ANTES de crear los guards (orden de efectos)
     assert!(rust.contains("let __rt_lo: i64 = 0i64; let __rt_hi: i64 = n;"), "{}", rust);
     // y dentro del cuerpo NO queda ningún borrow por elemento
@@ -370,7 +370,7 @@ fn fuses_split_consumed_by_constant_indexes() {
     // prelude incluido: se lee del propio Rust generado en vez de fijarlo.
     let sp = temp_prefix(&rust, "__rt_sp");
     assert!(rust.contains(&format!("{sp}_len")), "{}", rust);
-    assert!(rust.contains(&format!("__ray_index_err(1i64, {sp}_len as usize)")), "OOB con el texto de la VM: {}", rust);
+    assert!(rust.contains(&format!("__ray_index_err(1i64, {sp}_len as usize, \"")), "OOB con el texto de la VM: {}", rust);
     assert!(!rust.contains("__ray_split(&"), "{}", rust); // el Vec intermedio no se emite
 }
 
@@ -488,7 +488,7 @@ fn indexed_reads_borrow_without_cloning_the_rc() {
              while (i < 2) { print(a[i]); i = i + 1; }\n\
          }",
     );
-    assert!(rust.contains("let __rt_b = a.borrow(); __rt_b[__ray_idx(__rt_i, __rt_b.len())]"), "{}", rust);
+    assert!(rust.contains("let __rt_b = a.borrow(); __rt_b[__ray_idx(__rt_i, __rt_b.len(), \""), "{}", rust);
     assert!(!rust.contains("a.clone().borrow()"), "{}", rust);
 }
 
@@ -1010,7 +1010,7 @@ fn native_devtools_are_baked_only_when_the_build_asks() {
 #[test]
 fn string_index_goes_through_the_char_cache() {
     let rust = transpile_src("fn main() { let s = \"añb\"; print(s[1]); }");
-    assert!(rust.contains("__ray_char_at(__rt_s, __rt_i).unwrap_or_else(|| __ray_index_err(__rt_i, __rt_s.chars().count()))"), "s[i] por la caché, OOB con el texto de la VM: {}", rust);
+    assert!(rust.contains("__ray_char_at(__rt_s, __rt_i).unwrap_or_else(|| __ray_index_err(__rt_i, __rt_s.chars().count(), \""), "s[i] por la caché, OOB con el texto de la VM: {}", rust);
     assert!(!rust.contains(".chars().nth("), "sin chars().nth: {}", rust);
     assert!(rust.contains("fn __ray_char_at(s: &Rc<str>, i: i64) -> Option<char>"), "helper: {}", rust);
     assert!(rust.contains("Rc::ptr_eq(&e.s, s)"), "identidad por Rc: {}", rust);
@@ -1348,7 +1348,7 @@ fn transpiles_byte_indexing() {
     let rust = transpile_src(
         "fn main() -> int { let b = \"Hi\".to_bytes(); print(to_string(b[0])); b[1] }",
     );
-    assert!(rust.contains("__rt_a[__ray_idx(__rt_i, __rt_a.len())] as i64 })"), "b[i] → octeto int con paréntesis: {}", rust);
+    assert!(rust.contains("__rt_a[__ray_idx(__rt_i, __rt_a.len(), \""), "b[i] → octeto int con paréntesis: {}", rust);
     assert!(!rust.contains("b.clone().borrow()"), "bytes no lleva borrow: {}", rust);
 }
 
@@ -2063,4 +2063,16 @@ fn closure_literals_in_branches_are_cast_to_a_common_type() {
     );
     assert_eq!(rust.matches(" as Rc<dyn Fn(i64) -> i64>)").count(), 2, "{rust}");
     assert!(rust.contains("let g = Rc::new(move |x: i64| -> i64"), "{rust}");
+}
+
+/// IDEAS §123: el indexado nativo lleva la posición de la fuente al camino frío, para que el error
+/// fuera de rango diga dónde, como la VM. Lectura, escritura, cadena y bytes.
+#[test]
+fn an_index_carries_its_source_position_for_the_out_of_range_error() {
+    let rust = transpile_src("fn main() -> int {\n    var xs = [1, 2];\n    let s = \"ab\";\n    let b = s.to_bytes();\n    xs[1] = 3;\n    print(s[0]);\n    print(b[0]);\n    xs[0]\n}\n");
+    assert!(rust.contains("__rt_b.len(), \"5:5\")"), "escritura: {rust}");
+    assert!(rust.contains("__rt_s.chars().count(), \"6:11\")"), "cadena: {rust}");
+    assert!(rust.contains("__rt_a.len(), \"7:11\")"), "bytes: {rust}");
+    assert!(rust.contains("__rt_b.len(), \"8:5\")"), "lectura: {rust}");
+    assert!(rust.contains("fn __ray_index_err(i: i64, len: usize, at: &'static str) -> !"), "{rust}");
 }

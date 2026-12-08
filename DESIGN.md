@@ -24505,3 +24505,74 @@ cada enlazador (ld de Apple en sus dos redacciones, GNU ld, lld, MSVC) y dice la
 clave. No se sustituye el error del enlazador: se añade una línea `hint:` debajo, como con las
 herramientas. La vía de `rustc` pelado (`--without mimalloc,ahash,fibers`) no captura el log y
 se queda sin la pista.
+
+## 523. Nativo: el índice fuera de rango lleva su posición (IDEAS §123, dic 2026)
+
+La VM decía `runtime error at 39:22: index 10 out of range (length 10)`; el binario nativo, que
+es el que corre en producción, solo el mensaje. `panic` y `assert` ya llevaban la posición
+(`__ray_rt_err_at`); el indexado no, por la duda de si engordaría el camino caliente.
+
+`__ray_idx` y `__ray_index_err` reciben un tercer argumento, `at: &'static str`, con la etiqueta
+que ya usan `panic` y `assert` (`position_label`: `módulo:línea:columna`, con las bandas del
+loader). `__ray_idx` sigue siendo `inline(always)` con una comparación sin signo; la cadena es
+una constante del binario y solo se toca en la rama fría. Lo llevan los seis sitios de emisión:
+lectura (por guarda izada, por variable local y general), escritura, cadena, `bytes` y el split
+fusionado. La posición es la del `Index` (donde empieza el arreglo), la misma que da la VM.
+
+**Medición** (`--release`, mínimo de 9 corridas alternadas, antes = 1.27.129):
+
+| Banco | Antes ms | Después ms | Tamaño |
+|---|---|---|---|
+| grid | 14,7 | 14,6 | +0,02 % |
+| matrixmul | 9,0 | 8,9 | +0,02 % |
+| sortst | 172,1 | 173,0 | +0,02 % |
+| queens | 10,4 | 10,3 | +0,02 % |
+| bytesum | 29,6 | 29,5 | 0 |
+| arrays | 4,6 | 4,7 | 0 |
+| arr_while | 5,3 | 5,3 | 0 |
+| bytes_index | 5,0 | 4,8 | +0,02 % |
+| str_index | 39,2 | 38,1 | +0,02 % |
+
+Las diferencias de tiempo están dentro del ruido (los bancos cortos los domina el arranque), así
+que no hace falta la alternativa de llevarla solo sin `--release`. Un `try_call` que captura el
+error sigue recibiendo solo el mensaje, como en la VM.
+
+Lo otro de §123 (`T: Eq` instanciado con un arreglo) sigue pendiente.
+
+## 524. La forma por defecto con tuplas dentro, igual en la VM y en nativo (IDEAS §129, dic 2026)
+
+**El problema, más ancho de lo anotado.** En el runtime de la VM una tupla es un arreglo y el
+formateador por defecto no tiene tipos: `H { t: (1, "z") }` salía `H { t: [1, z] }`, y en nativo
+`H { t: (1, z) }`. No era solo un struct con un campo tupla: también un payload de enum, un
+`Option<(int, int)>` dentro de un struct, un genérico `W<T>` con `T` tupla y `[H]`.
+
+**Por qué no lo que proponía IDEAS §129.** La idea era sintetizar el `show` de `@derive(Show)`.
+Ese derive rechaza un campo tupla («cannot derive Show for a field of type (int, string)») y los
+tipos genéricos, y además daría al tipo un `Show` que el usuario no escribió (`h.show()`
+compilaría y `T: Show` se cumpliría). Marcar la tupla en el runtime tampoco: toca los arreglos
+especializados (`IntArray`, `FloatArray`) y todas las operaciones sobre ellos.
+
+**Lo que se hace.** En los sitios donde un valor se convierte a texto por la forma por defecto
+(`print`, `eprint`, `to_string` y la interpolación, que baja a `to_string`), si el tipo es
+concreto, no tiene `Show` y su forma alcanza una tupla, el checker sintetiza una función
+`default_show#N(v: T) -> string` por tipo concreto y el sitio la llama. Es AST corriente, así
+que los tres motores ejecutan lo mismo. La función compone: `Nombre { campo: …, … }` para un
+struct, un `match` con un brazo por variante para un enum, `(a, b)` para una tupla, y el `show`
+del prelude para `[T]`, `Option<T>` y `Result<T, E>` pasándole la función del elemento. Lo que
+no alcanza una tupla va al `to_string` del runtime, como antes.
+
+- **Una función por tipo, no un closure en línea**: un tipo recursivo (`enum Tree { Node((int,
+  int), [Tree]), Leaf }`) se llama a sí mismo. El nombre se reserva antes de componer el cuerpo.
+- **Posiciones propias** (línea 48 000 000 en adelante) para los nodos sintetizados: llevan un
+  `to_string` y las bajadas por posición no deben confundirlo con el del sitio. La función se
+  declara en la línea del sitio, porque el nativo salta las funciones del prelude por su línea;
+  y no empieza por `__`, que el nativo reserva para lo que emite él.
+- **Un tipo con `show` propio anidado** en otro sin `Show` se recorre por su estructura: la
+  forma por defecto del de fuera nunca usó el `show` de sus campos, en ningún motor.
+- **Solo si la síntesis sabe mostrar el tipo entero.** Sus hojas tienen que ser lo que
+  `to_string` acepta en los tres motores. Un campo función, un `Map` o un canal dejan el tipo
+  como estaba: en la VM, las tuplas de dentro siguen saliendo como arreglos (`Map{k: [1, 2]}`).
+
+**Verificación.** `default_form_shows_tuples_as_tuples_on_all_engines` (VM, intérprete y
+nativo): struct, enum, genérico, arreglo, `Option`, tipo recursivo, tipo de otro módulo,
+`to_string`, interpolación, y lo que no debe cambiar (un tipo sin tuplas, uno con `Show`).

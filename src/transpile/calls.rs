@@ -3065,7 +3065,9 @@ impl Transpiler {
                 out.push_str("; let __rt_f = ");
                 self.emit_expr(out, eff[1])?;
                 // El elemento se RELEE tras el predicado (el prelude hace `out.push(xs[i])`).
-                out.push_str("; let mut __rt_o = Vec::new(); let mut __rt_i = 0usize; loop { let __rt_x = { let __rt_b = __rt_s.borrow(); if __rt_i >= __rt_b.len() { break; } __rt_b[__rt_i].clone() }; if __rt_f(__rt_x) { let __rt_b = __rt_s.borrow(); __rt_o.push(__rt_b[__ray_idx(__rt_i as i64, __rt_b.len())].clone()); } __rt_i += 1; } Rc::new(std::cell::RefCell::new(__rt_o)) }");
+                // IDEAS §123: el predicado puede acortar el arreglo; el error lleva la posición del `filter`.
+                let at = crate::transpile::position_label(callee.line, callee.col);
+                write!(out, "; let mut __rt_o = Vec::new(); let mut __rt_i = 0usize; loop {{ let __rt_x = {{ let __rt_b = __rt_s.borrow(); if __rt_i >= __rt_b.len() {{ break; }} __rt_b[__rt_i].clone() }}; if __rt_f(__rt_x) {{ let __rt_b = __rt_s.borrow(); __rt_o.push(__rt_b[__ray_idx(__rt_i as i64, __rt_b.len(), {at:?})].clone()); }} __rt_i += 1; }} Rc::new(std::cell::RefCell::new(__rt_o)) }}").unwrap();
             }
             "fold" if !name.contains('#') => {
                 out.push_str("{ let __rt_s = ");

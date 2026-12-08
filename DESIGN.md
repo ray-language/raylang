@@ -24460,3 +24460,38 @@ el aviso de negativa dice también qué página había arriba; `[android] record
 micrófono como no requerido; y el handbook avisa de que la app de desarrollo declara siempre
 cámara y micrófono. Queda sin resolver, por raro: si la Activity se recrea con el diálogo de
 permiso abierto (pantalla dividida, plegar), la petición de la página recargada se niega.
+
+## 521. `ffi.library_available` y `--notary none` (ray-daw #514, #515, dic 2026)
+
+**#514.** `library_available` y el cargador de los `extern` tenían cada uno su búsqueda, y al
+añadir `[native] link_dirs` (§480) solo se tocó la del cargador: la pregunta decía `false` para
+una librería que la llamada sí cargaba. Ahora hay una sola (`load_file_lib`). La revisión previa
+a la release señaló dos cosas del primer arreglo. Una: abría la librería del proyecto y la
+soltaba, así que su inicializador corría dos veces y un hilo o un callback que dejara quedaba
+apuntando a memoria descargada; ahora el handle se guarda, que además es lo que dice el contrato
+(«quien pregunta es quien va a llamarla»). Dos: el proyecto se buscaba solo desde el directorio
+actual, y `ray run tools/src/main.ray` desde un directorio sin `ray.toml` no encontraba las
+carpetas; el CLI le pasa ahora al cargador el proyecto que adoptó. Límite que se queda: el helper
+del binario nativo pregunta al sistema por el nombre, y una librería enlazada estáticamente
+(`.a` en `link_dirs`) responde `false` aunque el `extern` funcione.
+
+**#515.** `--notary none` (o `""`, o `RAY_NOTARY_PROFILE=none`) apaga la notarización como
+`--sign none` apaga la firma. Como antes ese valor fallaba con ruido (notarytool no encontraba el
+perfil `none`) y ahora publicaría sin notarizar en silencio, `ray bundle` escribe una línea cuando
+el proyecto declara un perfil y se ha apagado.
+
+**Segunda tanda previa: sin graves.** Ajustes: una sola función para «el handle en caché o el
+archivo recién cargado» (`cached_or_load`), que comparten el `extern` y la pregunta; el aviso de
+notaría apagada sale también cuando la apaga `[app.macos] notary = "none"` sobre un `[app] notary`
+con valor; y REFERENCE y la doc de `ffi.library_available` dicen que la librería queda cargada.
+Esa es la contrapartida que se acepta: preguntar por una librería que luego no se usa la deja
+mapeada (y en Windows, con su archivo en uso). Sin hacer: el helper del binario nativo sigue
+siendo una búsqueda aparte, y los tests de `signing_config_for` leen `RAY_SIGN_IDENTITY` y
+`RAY_NOTARY_PROFILE` del entorno real.
+
+**Decisión del usuario sobre esa contrapartida.** Solo se conserva la librería del PROYECTO (la
+de `link_dirs`, que es la que el programa va a llamar y la que puede dejar hilos o callbacks);
+una del sistema se abre y se suelta, como hacía M417: preguntar por `gtk-4` y luego por `gtk-3`
+no deja las dos mapeadas. La búsqueda quedó en dos mitades (`load_project_lib`,
+`load_system_lib`) que el `extern` y la pregunta recorren en el mismo orden; `cached_or_load` ya
+no hace falta.

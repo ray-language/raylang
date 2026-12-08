@@ -3258,6 +3258,8 @@ fn is_apple_signing_identity(id: &str) -> bool {
 pub(crate) struct Signing {
     pub identity: Option<String>,
     pub notary: Option<String>,
+    /// ray-daw #515: el proyecto declara un perfil de notaría y esta vez se apagó (`none`).
+    pub notary_skipped: bool,
     pub entitlements: Option<PathBuf>,
 }
 
@@ -3298,7 +3300,11 @@ fn signing_config_for(host: &str, manifest: Option<&Manifest>, sign: Option<Stri
     let entitlements = entitlements
         .map(PathBuf::from)
         .or_else(|| manifest.and_then(|m| manifest_entitlements(m).map(|e| m.root.join(e))));
-    Signing { identity, notary, entitlements }
+    // Cualquier perfil que declare el proyecto cuenta: `[app.macos] notary = "none"` sobre un
+    // `[app] notary` con valor también es «apagada», y también se avisa.
+    let declares = |m: &Manifest| [&m.app_macos_notary, &m.app_notary].into_iter().flatten().any(|v| !is_off(v));
+    let notary_skipped = notary.is_none() && manifest.is_some_and(declares);
+    Signing { identity, notary, notary_skipped, entitlements }
 }
 
 /// M249: firma el `.app` con una identidad real (hardened runtime + timestamp + entitlements),
@@ -3355,6 +3361,11 @@ fn sign_and_notarize_macos(app: &Path, signing: &Signing) {
         }
     }
     let Some(profile) = signing.notary.as_deref() else {
+        // Que una app firmada salga sin notarizar se dice: un `RAY_NOTARY_PROFILE=none` olvidado
+        // en el entorno publicaría algo que Gatekeeper bloquea, sin una sola línea.
+        if signing.notary_skipped {
+            println!("note: notarization is off (--notary none, RAY_NOTARY_PROFILE=none or notary = \"none\" in ray.toml); '{}' is signed but NOT notarized", app.display());
+        }
         return;
     };
     // Notarización: Apple recibe un zip del .app (ditto conserva los atributos), espera el
@@ -7085,6 +7096,7 @@ fn adopt_project_dir(arg: &str) -> bool {
             process::exit(64);
         }
     };
+    crate::ffi::set_project_dir(root.clone());
     let _ = PROJECT_DIR.set(root);
     true
 }
@@ -7100,6 +7112,7 @@ fn adopt_project_of(entry: &str) {
     };
     let dir = dir.canonicalize().unwrap_or(dir);
     if Manifest::find(&dir).is_some() {
+        crate::ffi::set_project_dir(dir.clone());
         let _ = PROJECT_DIR.set(dir);
     }
 }
@@ -7563,8 +7576,18 @@ mod tests {
         for off in ["none", "", "NONE"] {
             let signed = super::signing_config_for("macos", Some(&m), None, Some(off.into()), None);
             assert_eq!(signed.notary, None);
+            assert!(signed.notary_skipped);
             assert_eq!(signed.identity.as_deref(), Some("Developer ID Application: X (T)"));
         }
+        assert!(!super::signing_config_for("macos", Some(&m), None, None, None).notary_skipped);
+        // `notary = "none"` en el manifiesto es «sin perfil», no un perfil que apagar.
+        let unset = crate::manifest::parse("[package]\nname = \"x\"\nversion = \"0.1.0\"\n\n[app]\nnotary = \"none\"\n", std::path::PathBuf::from("/proj")).unwrap();
+        let s = super::signing_config_for("macos", Some(&unset), None, None, None);
+        assert!(s.notary.is_none() && !s.notary_skipped);
+        // `[app.macos] notary = "none"` sobre un `[app] notary` con valor: apagada, y se avisa.
+        let over = crate::manifest::parse("[package]\nname = \"x\"\nversion = \"0.1.0\"\n\n[app]\nnotary = \"p\"\n\n[app.macos]\nnotary = \"none\"\n", std::path::PathBuf::from("/proj")).unwrap();
+        let s = super::signing_config_for("macos", Some(&over), None, None, None);
+        assert!(s.notary.is_none() && s.notary_skipped);
         assert_eq!(super::signing_config_for("macos", Some(&m), None, Some("other".into()), None).notary.as_deref(), Some("other"));
         let only_common = crate::manifest::parse(
             "[package]\nname = \"x\"\nversion = \"0.1.0\"\n\n[app]\nsign = \"common\"\n",

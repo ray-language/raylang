@@ -89,7 +89,8 @@ sign = "CN=Rayala"
 
 Each system looks at its table first and then at `[app] sign`. To build unsigned on a machine
 without the certificate, `--sign none` (or `RAY_SIGN_IDENTITY=none`) turns signing off even when
-`ray.toml` declares it.
+`ray.toml` declares it. And `--notary none` (or `RAY_NOTARY_PROFILE=none`) signs without
+notarizing: the way to try the publishing script without waiting for Apple.
 
 To check the result on macOS before publishing it:
 
@@ -317,4 +318,4 @@ CMD ["notes-api"]
 That is the end of the chapters. For other use cases, [**More examples**](examples.en.md) gathers
 the apps of the ray-language organization, with their full source.
 
-<!-- sync: sha256:69a43c176e4b -->
+<!-- sync: sha256:15754bce6ad9 -->

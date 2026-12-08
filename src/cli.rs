@@ -2346,7 +2346,8 @@ can also be a hand-made .icns or .iconset (one PNG per size), and [app.macos] ic
 other systems keep the PNG.\n\
   --sign: macOS codesign with hardened runtime + timestamp (Developer ID identity), Windows signtool (subject or .pfx, \
 password in RAY_SIGN_PFX_PASSWORD); --sign none (or \"\") disables signing even when [app] sign is set — on Windows an \
-Apple identity in [app] sign is ignored with a warning; --notary: notarytool keychain profile → submit --wait + stapler (macOS). \
+Apple identity in [app] sign is ignored with a warning; --notary: notarytool keychain profile → submit --wait + stapler (macOS); \
+--notary none (or \"\") signs without notarizing even when [app] notary is set. \
 Defaults: [app.macos] sign/notary/entitlements or [app.windows] sign of ray.toml (per host), then [app] sign/notary/entitlements, \
 or RAY_SIGN_IDENTITY / RAY_NOTARY_PROFILE.\n\
   --devtools: the app's webview ships with devtools (desktop: Inspect Element/F12; mobile shell: inspectable from the \
@@ -3287,7 +3288,13 @@ fn signing_config_for(host: &str, manifest: Option<&Manifest>, sign: Option<Stri
         Some(v) => Some(v),
         None => manifest.and_then(manifest_sign).filter(|v| !is_off(v)),
     };
-    let notary = notary.or_else(|| env_nonempty("RAY_NOTARY_PROFILE")).or_else(|| manifest.and_then(manifest_notary));
+    // ray-daw #515: `--notary none` (o `""`, o `RAY_NOTARY_PROFILE=none`) apaga la notarización
+    // aunque `[app] notary` tenga valor, igual que la firma: una release firmada sin esperar a Apple.
+    let notary = match notary.or_else(|| env_nonempty("RAY_NOTARY_PROFILE")) {
+        Some(v) if is_off(&v) => None,
+        Some(v) => Some(v),
+        None => manifest.and_then(manifest_notary).filter(|v| !is_off(v)),
+    };
     let entitlements = entitlements
         .map(PathBuf::from)
         .or_else(|| manifest.and_then(|m| manifest_entitlements(m).map(|e| m.root.join(e))));
@@ -7552,6 +7559,13 @@ mod tests {
         assert_eq!(win.identity.as_deref(), Some("CN=Rayala"));
         assert_eq!(super::signing_config_for("", Some(&m), None, None, None).identity.as_deref(), Some("common"));
         assert_eq!(super::signing_config_for("windows", Some(&m), Some("none".into()), None, None).identity, None);
+        // ray-daw #515: `--notary none`/`""` apaga la notarización y deja la firma.
+        for off in ["none", "", "NONE"] {
+            let signed = super::signing_config_for("macos", Some(&m), None, Some(off.into()), None);
+            assert_eq!(signed.notary, None);
+            assert_eq!(signed.identity.as_deref(), Some("Developer ID Application: X (T)"));
+        }
+        assert_eq!(super::signing_config_for("macos", Some(&m), None, Some("other".into()), None).notary.as_deref(), Some("other"));
         let only_common = crate::manifest::parse(
             "[package]\nname = \"x\"\nversion = \"0.1.0\"\n\n[app]\nsign = \"common\"\n",
             std::path::PathBuf::from("/proj"),

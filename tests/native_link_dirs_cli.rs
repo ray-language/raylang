@@ -15,6 +15,8 @@ fn has(tool: &str) -> bool {
 }
 
 /// Un proyecto con `out/libanswer.{dylib,so}` compilada de un C de una línea. `None` sin `cc`.
+/// El programa pregunta antes por la librería (ray-daw #514: `ffi.library_available` tiene que
+/// responder lo mismo que el `extern`, que la carga de `link_dirs`).
 fn project(name: &str) -> Option<PathBuf> {
     if !has("cc") {
         return None;
@@ -37,7 +39,7 @@ fn project(name: &str) -> Option<PathBuf> {
          [app]\nname = \"LinkDemo\"\nid = \"dev.example.linkdemo\"\n\n[app.macos]\nframeworks = [\"out/libanswer.dylib\"]\n",
     )
     .unwrap();
-    std::fs::write(d.join("src/main.ray"), "extern \"answer\" {\n    fn answer() -> int;\n}\nfn main() {\n    print(answer());\n}\n").unwrap();
+    std::fs::write(d.join("src/main.ray"), "import std/ffi;\nextern \"answer\" {\n    fn answer() -> int;\n}\nfn main() {\n    print(ffi.library_available(\"answer\"));\n    print(answer());\n}\n").unwrap();
     Some(d)
 }
 
@@ -58,7 +60,7 @@ fn run(dir: &Path, program: &str, args: &[&str]) -> (String, String, bool) {
 fn the_vm_loads_a_project_library_from_link_dirs() {
     let Some(d) = project("vm") else { return };
     let (out, err, ok) = run(&d, BIN, &["run"]);
-    assert!(ok && out == "42\n", "{out}{err}");
+    assert!(ok && out == "true\n42\n", "{out}{err}");
     let _ = std::fs::remove_dir_all(d);
 }
 
@@ -72,7 +74,7 @@ fn a_native_build_links_a_project_library_from_link_dirs() {
     assert!(ok, "build --native: {out}{err}");
     // El binario de desarrollo la encuentra donde se compiló (rpath), sin variables de entorno.
     let (out, err, ok) = run(&d, d.join("demo").to_str().unwrap(), &[]);
-    assert!(ok && out == "42\n", "{out}{err}");
+    assert!(ok && out == "true\n42\n", "{out}{err}");
     let _ = std::fs::remove_dir_all(d);
 }
 
@@ -94,7 +96,7 @@ fn a_bundle_ships_the_project_library_in_frameworks() {
     std::fs::rename(&app, &moved).unwrap();
     std::fs::remove_dir_all(d.join("out")).unwrap();
     let (out, err, ok) = run(&moved, moved.join("Contents/MacOS/linkdemo").to_str().unwrap(), &[]);
-    assert!(ok && out == "42\n", "{out}{err}");
+    assert!(ok && out == "true\n42\n", "{out}{err}");
     let _ = std::fs::remove_dir_all(moved);
     let _ = std::fs::remove_dir_all(d);
 }

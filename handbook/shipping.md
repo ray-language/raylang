@@ -89,7 +89,8 @@ sign = "CN=Rayala"
 
 Cada sistema mira primero su tabla y después `[app] sign`. Para construir sin firmar en una máquina
 que no tiene el certificado, `--sign none` (o `RAY_SIGN_IDENTITY=none`) apaga la firma aunque el
-`ray.toml` la declare.
+`ray.toml` la declare. Y `--notary none` (o `RAY_NOTARY_PROFILE=none`) firma sin notarizar: sirve
+para probar el script de publicación sin esperar a Apple.
 
 Para comprobar el resultado en macOS antes de publicarlo:
 

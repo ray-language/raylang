@@ -2567,7 +2567,9 @@ impl Transpiler {
                 self.emit_expr(out, eff[0])?;
                 out.push_str("; let __rt_i: i64 = ");
                 self.emit_expr(out, eff[1])?;
-                out.push_str("; let __rt_n = __rt_a.borrow().len() as i64; if __rt_i < 0 || __rt_i >= __rt_n { __ray_rt_err(&format!(\"index {} out of range (length {})\", __rt_i, __rt_n)) } let __rt_v = __rt_a.borrow_mut().remove(__rt_i as usize); __rt_v }");
+                // IDEAS §123: con la posición de la llamada, como la indexación (y como la VM).
+                let at = crate::transpile::position_label(callee.line, callee.col);
+                write!(out, "; let __rt_n = __rt_a.borrow().len() as i64; if __rt_i < 0 || __rt_i >= __rt_n {{ __ray_rt_err_at(&format!(\"index {{}} out of range (length {{}})\", __rt_i, __rt_n), {at:?}) }} let __rt_v = __rt_a.borrow_mut().remove(__rt_i as usize); __rt_v }}").unwrap();
             }
             "insert_at" | "array_insert_at" => {
                 out.push_str("{ let __rt_a = ");
@@ -2576,7 +2578,8 @@ impl Transpiler {
                 self.emit_expr(out, eff[1])?;
                 out.push_str("; let __rt_x = ");
                 self.emit_expr(out, eff[2])?;
-                out.push_str("; let __rt_n = __rt_a.borrow().len() as i64; if __rt_i < 0 || __rt_i > __rt_n { __ray_rt_err(&format!(\"index {} out of range (length {})\", __rt_i, __rt_n)) } __rt_a.borrow_mut().insert(__rt_i as usize, __rt_x) }");
+                let at = crate::transpile::position_label(callee.line, callee.col);
+                write!(out, "; let __rt_n = __rt_a.borrow().len() as i64; if __rt_i < 0 || __rt_i > __rt_n {{ __ray_rt_err_at(&format!(\"index {{}} out of range (length {{}})\", __rt_i, __rt_n), {at:?}) }} __rt_a.borrow_mut().insert(__rt_i as usize, __rt_x) }}").unwrap();
             }
             // position(a, x) -> Option<int>: índice de la 1ª ocurrencia. Igualdad estructural con `==`,
             // como `contains`. El valor buscado se iza ANTES del borrow (puede leer del mismo arreglo).

@@ -24773,3 +24773,35 @@ el rediseño, en IDEAS (`ui.authenticate`, punto 2).
 
 **Lo que lleva entonces la 1.27.130**: la pista del enlazador (§522), la posición del índice
 fuera de rango en nativo (§523) y `bridge = "script"` en macOS (§525).
+
+## 530. Revisión previa a la 1.27.130, cuarta tanda: sin graves
+
+Sobre lo que queda (la pista del enlazador, la posición del índice, el puente de script). El
+revisor comparó VM y nativo en unas quince formas de indexado: las posiciones coinciden.
+
+**Corregido.**
+- `remove_at` e `insert_at` daban en nativo el mismo «index N out of range» sin posición: la
+  llevan (la de la llamada, como la VM).
+- La pista del enlazador: la lista de librerías de la toolchain crece (`iconv`, `objc`,
+  `c++`, las de Windows) y se compara sin distinguir mayúsculas; reconoce mold y lld-link; una
+  línea que casa sin dar nombre (`cannot find -l:libfoo.a`) ya no corta la búsqueda; y el ld de
+  Apple exige `' not found` justo tras el nombre.
+- `transpiles_byte_indexing` vuelve a comprobar los paréntesis que su mensaje dice vigilar.
+- MANUAL decía que en nativo el índice fuera de rango tenía otro texto «porque el chequeo lo
+  hace Rust»: ya no era cierto desde §101 #14.
+
+**Sin hacer, anotado.**
+- La pista decide con una lista fija qué librería es de la toolchain. Lo exacto sería pasarle
+  los nombres de los `extern` del programa, que el transpilador conoce.
+- `[native] link_dirs` descarta en silencio una carpeta que no existe, y la pista manda
+  entonces a añadir la carpeta que ya está puesta. Falta un aviso.
+- El contador de peticiones al azar solo lo lleva el shim del mundo aislado, por sustitución de
+  texto (con un test que vigila que la sustitución ocurre). El puente por defecto sigue
+  numerando desde 1 en cada documento en los tres escritorios y en los dos shells: una
+  respuesta tardía tras una recarga puede resolver la petición equivocada. Es anterior a este
+  arco; el arreglo de raíz es sembrar el contador en el shim común.
+- En mundo aislado el shim sigue instalando el oyente de `data-ray-drag` en el DOM de la página
+  ajena: sus órdenes se descartan, pero un `mousedown` sobre un elemento con ese atributo
+  recibe `preventDefault`. Quitarlo del shim de ese mundo es lo limpio.
+- La rama real del mundo aislado no tiene test automático: las pruebas unitarias van por el
+  camino de la clave y el CI no tiene macOS. Lo cubre la sonda manual de §525.

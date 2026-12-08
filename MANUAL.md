@@ -3156,9 +3156,10 @@ Reglas:
   índice fuera de rango, overflow.
 - `try_call` **anida**: el `try_call` más interno gana, y un fallo posterior en el cuerpo de fuera lo
   recupera el de fuera.
-- En el binario nativo, el mensaje de algunos errores de runtime (p. ej. un índice fuera de rango)
-  difiere del de la VM, porque allí el chequeo lo hace el propio Rust. El comportamiento —que se
-  recupere— es idéntico en los tres motores; solo cambia el texto.
+- Lo que llega al `Err` es el mensaje, sin la posición, en los tres motores. Sin `try_call`, un
+  índice fuera de rango termina el programa diciendo dónde: `runtime error at 8:19: index 10 out
+  of range (length 3)` en la VM, y en el binario nativo el mismo mensaje seguido de
+  `at módulo:8:19`.
 - **Una tarea es de un solo consumidor**: `join`/`try_join` la *consumen* (liberan su resultado — así
   un servidor de larga vida no acumula memoria por tarea terminada). Unirla dos veces, o unir una
   tarea cuyo `scope` ya cerró, es un error de ejecución (`task already consumed`).

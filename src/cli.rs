@@ -5448,8 +5448,11 @@ fn native_failure_hint(log: &str, triple: &str) -> Option<String> {
     // Una librería del sistema o de la toolchain que falta (`System`, `gcc_s`, `unwind`…) no es
     // de ningún `extern`: mandar a `link_dirs` sería el remedio equivocado. Para esas no hay
     // pista (el error del enlazador ya nombra lo que falta).
-    const TOOLCHAIN_LIBS: [&str; 14] = ["System", "c", "m", "gcc", "gcc_s", "gcc_eh", "unwind", "pthread", "dl", "rt", "util", "log", "msvcrt", "kernel32"];
-    if let Some(lib) = missing_link_library(log).filter(|lib| !TOOLCHAIN_LIBS.contains(&lib.as_str())) {
+    const TOOLCHAIN_LIBS: [&str; 27] = [
+        "system", "c", "m", "gcc", "gcc_s", "gcc_eh", "unwind", "pthread", "dl", "rt", "util", "log", "iconv", "objc", "resolv", "c++", "c++abi", "stdc++",
+        "msvcrt", "kernel32", "advapi32", "ws2_32", "userenv", "ntdll", "bcrypt", "user32", "ucrt",
+    ];
+    if let Some(lib) = missing_link_library(log).filter(|lib| !TOOLCHAIN_LIBS.contains(&lib.to_ascii_lowercase().as_str())) {
         return Some(format!(
             "the linker could not find the library '{lib}' (-l{lib}). If an `extern` block of the program names it: \
              when the project builds it, add its folder to `[native] link_dirs` in ray.toml; \
@@ -5479,9 +5482,10 @@ fn native_failure_hint(log: &str, triple: &str) -> Option<String> {
 }
 
 /// ray-daw #478: el nombre de la librería que el enlazador no encontró, leído del log de un build
-/// nativo fallido. Reconoce el mensaje de cada enlazador: ld de Apple (`library 'x' not found`,
-/// antes `library not found for -lx`), GNU ld (`cannot find -lx`), lld (`unable to find library
-/// -lx`) y el de MSVC (`LNK1181: cannot open input file 'x.lib'`). `None` si no es ese fallo.
+/// nativo fallido. Reconoce los mensajes de: ld de Apple (`library 'x' not found`, antes
+/// `library not found for -lx`), GNU ld (`cannot find -lx`), lld (`unable to find library -lx`),
+/// mold (`library not found: x`), MSVC (`LNK1181: cannot open input file 'x.lib'`) y lld-link
+/// (`could not open 'x.lib'`). `None` si no es ese fallo o no se reconoce el enlazador.
 fn missing_link_library(log: &str) -> Option<String> {
     // El nombre llega hasta el primer carácter que no puede ser de una librería (`:`, comilla…).
     let name = |s: &str| -> Option<String> {
@@ -5489,22 +5493,24 @@ fn missing_link_library(log: &str) -> Option<String> {
         (!n.is_empty()).then_some(n)
     };
     for line in log.lines() {
-        if let Some(rest) = line.split("library '").nth(1) {
-            if rest.contains("' not found") {
-                return name(rest);
-            }
-        }
-        for marker in ["library not found for -l", "cannot find -l", "unable to find library -l"] {
-            if let Some(rest) = line.split(marker).nth(1) {
-                return name(rest);
-            }
-        }
-        if line.contains("LNK1181") {
-            if let Some(rest) = line.split("cannot open input file '").nth(1) {
-                // El enlazador puede dar la ruta entera (`'C:\libs\x.lib'`): vale el archivo.
+        // Una línea que casa pero de la que no sale un nombre (`cannot find -l:libfoo.a`) no
+        // corta la búsqueda: se sigue con las demás.
+        let found = if let Some(rest) = line.split("library '").nth(1) {
+            // ld de Apple: el nombre va seguido justo de `' not found`.
+            name(rest).filter(|n| rest[n.len()..].starts_with("' not found"))
+        } else if let Some(rest) = ["library not found for -l", "cannot find -l", "unable to find library -l", "library not found: "].iter().find_map(|m| line.split(m).nth(1)) {
+            name(rest)
+        } else if line.contains("LNK1181") || line.contains("lld-link: error: could not open '") {
+            // MSVC y lld-link: el archivo `.lib`, a veces con la ruta entera (`'C:\libs\x.lib'`).
+            line.split("cannot open input file '").nth(1).or_else(|| line.split("could not open '").nth(1)).and_then(|rest| {
                 let file = rest.split('\'').next().unwrap_or(rest).rsplit(['\\', '/']).next().unwrap_or(rest);
-                return name(file).map(|n| n.strip_suffix(".lib").unwrap_or(&n).to_string());
-            }
+                name(file).filter(|n| n.ends_with(".lib")).map(|n| n.strip_suffix(".lib").unwrap_or(&n).to_string())
+            })
+        } else {
+            None
+        };
+        if found.is_some() {
+            return found;
         }
     }
     None
@@ -7986,6 +7992,13 @@ mod tests {
             let hint = native_failure_hint(log, "aarch64-apple-darwin").expect("da el remedio");
             assert!(hint.contains(&format!("'{lib}'")) && hint.contains("[native] link_dirs"), "{hint}");
         }
+        // mold y lld-link; y una línea sin nombre legible no tapa la siguiente.
+        assert_eq!(missing_link_library("mold: fatal: library not found: bridge\n").as_deref(), Some("bridge"));
+        assert_eq!(missing_link_library("lld-link: error: could not open 'bridge.lib': no such file or directory\n").as_deref(), Some("bridge"));
+        assert_eq!(missing_link_library("ld: cannot find -l:libfoo.a\nld: cannot find -lbar\n").as_deref(), Some("bar"));
+        assert_eq!(missing_link_library("ld: library 'x' is fine, but 'y' not found\n"), None);
+        assert_eq!(native_failure_hint("ld: library not found for -liconv\n", "aarch64-apple-darwin"), None);
+        assert_eq!(native_failure_hint("LINK : fatal error LNK1181: cannot open input file 'Kernel32.lib'\n", "x86_64-pc-windows-msvc"), None);
         // Una librería de la toolchain no es de un `extern`: sin pista (no hay otra que casar).
         assert_eq!(native_failure_hint("  = note: ld: library 'System' not found\n", "aarch64-apple-darwin"), None);
         assert_eq!(native_failure_hint("  = note: /usr/bin/ld: cannot find -lgcc_s\n", "x86_64-unknown-linux-gnu"), None);

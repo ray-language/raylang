@@ -4,7 +4,7 @@ Todas las versiones notables de raylang. El formato sigue el espíritu de
 [Keep a Changelog](https://keepachangelog.com/) y el versionado es
 [SemVer](https://semver.org/) (la versión del lenguaje y la de la stdlib van juntas; ver `SPEC.md` §12).
 
-## Sin publicar
+## 1.27.130 — 2026-12-08
 
 - **Build nativo — el fallo por una biblioteca C que el enlazador no encuentra dice el remedio**
   (ray-daw #478): tras el error de cargo (`ld: library 'x' not found`), `ray build --native`
@@ -18,8 +18,9 @@ Todas las versiones notables de raylang. El formato sigue el espíritu de
   el mundo de la página. Necesita macOS 11; en Linux y Windows sigue siendo `Err`.
 - **Nativo — el índice fuera de rango dice dónde**: `runtime error: index 10 out of range
   (length 3)` va seguido de `at módulo:línea:columna`, la misma posición que da la VM, también
-  en `--release`. Vale para arreglos, cadenas, `bytes` y la escritura `a[i] = v`. Medido en
-  nueve bancos: sin diferencia de tiempo fuera del ruido y +0,02 % de tamaño del binario.
+  en `--release`. Vale para arreglos, cadenas, `bytes`, la escritura `a[i] = v`, `remove_at` e
+  `insert_at`. Medido en nueve bancos: sin diferencia de tiempo fuera del ruido y +0,02 % de
+  tamaño del binario.
 
 ## 1.27.129 — 2026-12-08
 

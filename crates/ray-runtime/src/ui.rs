@@ -8938,7 +8938,7 @@ mod mac {
                 let init_world_script: MsgInitUserScriptWorld = std::mem::transmute(msg_send());
                 // Un user script al inicio del documento, solo en el marco principal, en el
                 // mundo de la página o en el aislado.
-                let init_script = |receiver: Id, _selector: Sel, source: Id, time: i64, main_only: u8| -> Id {
+                let init_script = |receiver: Id, source: Id, time: i64, main_only: u8| -> Id {
                     if world.is_null() {
                         init_page_script(receiver, sel(b"initWithSource:injectionTime:forMainFrameOnly:\0"), source, time, main_only)
                     } else {
@@ -8956,7 +8956,6 @@ mod mac {
                 let shim_src = if world.is_null() { shim_src } else { super::script_world_shim(&shim_src) };
                 let script = init_script(
                     alloc(cls(b"WKUserScript\0"), sel(b"alloc\0")),
-                    sel(b"initWithSource:injectionTime:forMainFrameOnly:\0"),
                     nsstring(&shim_src),
                     0,
                     1,
@@ -8972,7 +8971,6 @@ mod mac {
                 if !user_script.is_empty() {
                     let user = init_script(
                         alloc(cls(b"WKUserScript\0"), sel(b"alloc\0")),
-                        sel(b"initWithSource:injectionTime:forMainFrameOnly:\0"),
                         nsstring(&super::user_script_source(&user_script)),
                         0,
                         1,

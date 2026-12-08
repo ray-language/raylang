@@ -360,24 +360,33 @@ mod native {
     pub fn get(service: &str, account: &str) -> Result<Option<String>, String> {
         let s = cf_str(service)?;
         let a = cf_str(account)?;
-        // SAFETY: estáticos de Security/CoreFoundation; el resultado es una referencia propia.
+        // SAFETY: lectura de estáticos exportados por Security.framework.
+        let pairs = unsafe { vec![(kSecClass, kSecClassGenericPassword), (kSecAttrService, s.0), (kSecAttrAccount, a.0)] };
+        copy_secret(pairs, describe)
+    }
+
+    /// Lee el dato del ítem que casa con `pairs` (a los que añade «devuelve el dato, uno solo»):
+    /// `Ok(None)` si no hay ninguno. La comparten `get` y `get_protected`, que solo cambian la
+    /// consulta y cómo se cuenta el fallo.
+    fn copy_secret(mut pairs: Vec<(CFTypeRef, CFTypeRef)>, describe_status: fn(OSStatus) -> String) -> Result<Option<String>, String> {
+        // SAFETY: estáticos de Security/CoreFoundation; el resultado es una referencia propia,
+        // y sus octetos se copian antes de soltarla.
         unsafe {
-            let q = cf_dict(&[
-                (kSecClass, kSecClassGenericPassword),
-                (kSecAttrService, s.0),
-                (kSecAttrAccount, a.0),
-                (kSecReturnData, kCFBooleanTrue),
-                (kSecMatchLimit, kSecMatchLimitOne),
-            ])?;
+            pairs.push((kSecReturnData, kCFBooleanTrue));
+            pairs.push((kSecMatchLimit, kSecMatchLimitOne));
+            let q = cf_dict(&pairs)?;
             let mut out: CFTypeRef = std::ptr::null();
             let st = SecItemCopyMatching(q.0, &mut out);
             if st == ERR_SEC_ITEM_NOT_FOUND {
                 return Ok(None);
             }
             if st != 0 {
-                return Err(describe(st));
+                return Err(describe_status(st));
             }
             let data = Cf(out);
+            if data.0.is_null() {
+                return Ok(None);
+            }
             let n = CFDataGetLength(data.0);
             let p = CFDataGetBytePtr(data.0);
             let bytes = if n > 0 && !p.is_null() { std::slice::from_raw_parts(p, n as usize).to_vec() } else { Vec::new() };
@@ -386,13 +395,15 @@ mod native {
     }
 
     pub fn set(service: &str, account: &str, secret: &str) -> Result<(), String> {
-        set_plain(service, account, secret)?;
         // ray-giftcard #566: en macOS el protegido vive en otro almacén. Si quedara, `get`
-        // daría el nuevo y `get_protected` el viejo. En iOS es el mismo ítem: lo actualizó
-        // `SecItemUpdate` y sigue protegido. Sin grupo de llavero no hay nada que retirar.
+        // daría el nuevo y `get_protected` el viejo. Se retira ANTES de escribir: si la
+        // actualización de abajo alcanzara también ese almacén, borrarlo después se llevaría lo
+        // recién escrito (y actualizar un protegido pide identificarse). En iOS es el mismo
+        // ítem: lo actualiza `SecItemUpdate` y sigue protegido. Sin grupo de llavero no hay
+        // nada que retirar.
         #[cfg(target_os = "macos")]
         let _ = delete_protected(service, account);
-        Ok(())
+        set_plain(service, account, secret)
     }
 
     fn set_plain(service: &str, account: &str, secret: &str) -> Result<(), String> {
@@ -551,27 +562,10 @@ mod native {
         let a = cf_str(account)?;
         let prompt = cf_str(reason)?;
         let mut pairs = protected_base(&s, &a).to_vec();
-        // SAFETY: estáticos de Security/CoreFoundation; el resultado es una referencia propia. La
-        // llamada BLOQUEA este hilo mientras el sistema enseña su diálogo (fuera del proceso).
-        unsafe {
-            pairs.push((kSecReturnData, kCFBooleanTrue));
-            pairs.push((kSecMatchLimit, kSecMatchLimitOne));
-            pairs.push((kSecUseOperationPrompt, prompt.0));
-            let q = cf_dict(&pairs)?;
-            let mut out: CFTypeRef = std::ptr::null();
-            let st = SecItemCopyMatching(q.0, &mut out);
-            if st == ERR_SEC_ITEM_NOT_FOUND {
-                return Ok(None);
-            }
-            if st != 0 {
-                return Err(describe_protected(st));
-            }
-            let data = Cf(out);
-            let n = CFDataGetLength(data.0);
-            let p = CFDataGetBytePtr(data.0);
-            let bytes = if n > 0 && !p.is_null() { std::slice::from_raw_parts(p, n as usize).to_vec() } else { Vec::new() };
-            String::from_utf8(bytes).map(Some).map_err(|_| "keychain: the stored secret is not UTF-8".to_string())
-        }
+        // SAFETY: lectura de un estático de Security.framework.
+        pairs.push((unsafe { kSecUseOperationPrompt }, prompt.0));
+        // La lectura BLOQUEA este hilo mientras el sistema enseña su diálogo (fuera del proceso).
+        copy_secret(pairs, describe_protected)
     }
 }
 

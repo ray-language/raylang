@@ -24695,3 +24695,42 @@ reproducidos por el revisor con el binario.
   secreto guardado con `set` corriente sale sin preguntar.
 
 **Documentos.** SPEC §10.1 y el inventario de `unsafe` de SECURITY.
+
+## 528. Revisión previa a la 1.27.130, segunda tanda: la forma por defecto con tuplas se RETIRA
+
+Segunda tanda de `/code-review high` sobre el mismo rango. Diez hallazgos, cuatro reproducidos
+con el binario; los tres graves, otra vez en la forma por defecto sintetizada (§524):
+
+- **El checker se cuelga con recursión polimórfica.** `struct Nest<T> { items: [T], inner:
+  Option<Nest<[T]>> }` y un `print`: cada nivel es una instancia nueva (`Nest<int>`,
+  `Nest<[int]>`…) y el conjunto de visitados no la encuentra nunca. Sin ninguna tupla. La
+  1.27.129 lo imprime al instante.
+- **ICE en una cadena UFCS.** `h.to_string().len().to_string()`: todos los eslabones comparten
+  posición con el receptor y el sitio, indexado solo por `(línea, col)`, envolvía el
+  `to_string` equivocado. Lo que `ufcs_sites` resolvió con nombre y profundidad (M267).
+- **Una regresión de verdad.** La forma sintetizada es una función raylang recursiva: una lista
+  enlazada de 1500 nodos con una tupla desborda la pila en `to_string` (`1024 frames`), donde
+  el formateador del runtime devolvía la cadena. No tiene arreglo dentro de este diseño.
+
+Además, coste cuadrático-cúbico sin memoización (80 tipos, 3 s de `ray check`), y lo que el
+diseño dejaba fuera de entrada (genéricos, `Map`, constantes). El revisor lo dice sin rodeos:
+el problema nace de que la VM borra la tupla a arreglo, y parchearlo en cuatro registros de
+sitio distintos es la altitud equivocada.
+
+**Decisión: se retira de la 1.27.130.** Dos tandas seguidas con graves y una regresión que el
+diseño no puede cerrar; la regla del proyecto para una pieza así es retirarla. El checker
+vuelve al estado de la 1.27.129 (`core.rs`, `mod.rs`, `lowering.rs`), se van sus dos tests y
+la entrada del CHANGELOG, y SPEC §10.1 conserva el límite que ya decía. El trabajo queda en la
+rama `exp/default-show-tuples`. El camino que queda está en IDEAS §129: marcar la tupla en el
+valor del runtime.
+
+**Lo demás de la tanda, corregido.**
+- `keychain.set` en macOS retira el protegido ANTES de escribir el corriente (si la
+  actualización alcanzara también el llavero de protección de datos, borrarlo después se
+  llevaría lo recién escrito). Sin verificar en una app con grupo de llavero.
+- `tests/keychain_cli.rs`: el secreto protegido tiene su propio programa, solo contra el
+  backend de archivo; el programa común vuelve a valer para `RAY_KEYCHAIN_REAL=1`.
+- La pista del enlazador ya no atribuye la librería a un bloque `extern "x"` que quizá no
+  existe, y de `LNK1181` con una ruta toma el archivo, no la unidad de disco.
+- `get` y `get_protected` comparten la lectura (`copy_secret`); el closure que crea los user
+  scripts ya no recibe un selector que ignoraba.

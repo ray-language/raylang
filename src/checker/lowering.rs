@@ -1401,12 +1401,7 @@ fn lower_fusion_expr(expr: &mut Expr, origin: &PreludeOrigin, local_callees: &Ha
 
 pub(super) type BuiltinValueMap = HashMap<(usize, usize), (String, Vec<Type>, Type)>;
 /// M316: `(línea, col)` del `print`/`eprint` → el diccionario `Show` de su argumento.
-pub(super) struct PrintShowMap<'a> {
-    /// `print`/`eprint` → el diccionario `Show` (o la forma por defecto) de su argumento.
-    pub print: &'a HashMap<(usize, usize), Expr>,
-    /// IDEAS §129: `to_string` → la forma por defecto de su argumento.
-    pub text: &'a HashMap<(usize, usize), Expr>,
-}
+pub(super) type PrintShowMap = HashMap<(usize, usize), Expr>;
 
 pub(super) fn lower_builtin_values(program: &mut Program, sites: &BuiltinValueMap) {
     if sites.is_empty() {
@@ -1528,8 +1523,8 @@ fn lower_builtin_values_expr(expr: &mut Expr, sites: &BuiltinValueMap) {
 /// M316 (findings #79): `print`/`eprint` de un valor cuyo tipo contiene una tupla y tiene diccionario
 /// `Show` — el argumento pasa por el diccionario, para que la tupla salga `(a, b)` en los tres motores
 /// (el runtime la mostraría como el arreglo que es).
-pub(super) fn lower_print_shows(program: &mut Program, sites: &PrintShowMap<'_>) {
-    if sites.print.is_empty() && sites.text.is_empty() {
+pub(super) fn lower_print_shows(program: &mut Program, sites: &PrintShowMap) {
+    if sites.is_empty() {
         return;
     }
     for f in &mut program.functions {
@@ -1537,7 +1532,7 @@ pub(super) fn lower_print_shows(program: &mut Program, sites: &PrintShowMap<'_>)
     }
 }
 
-fn lower_print_shows_block(block: &mut Block, sites: &PrintShowMap<'_>) {
+fn lower_print_shows_block(block: &mut Block, sites: &PrintShowMap) {
     for stmt in &mut block.statements {
         match &mut stmt.kind {
             StmtKind::Let { value, .. } | StmtKind::LetTuple { value, .. } => lower_print_shows_expr(value, sites),
@@ -1567,28 +1562,13 @@ fn lower_print_shows_block(block: &mut Block, sites: &PrintShowMap<'_>) {
     }
 }
 
-/// ¿Es `e` una conversión a texto (`to_string(x)` o `x.to_string()`) en la posición dada?
-fn is_text_conversion_at(e: &Expr, line: usize, col: usize) -> bool {
-    if e.line != line || e.col != col {
-        return false;
-    }
-    match &e.kind {
-        ExprKind::Call { callee, args } => match &callee.kind {
-            ExprKind::Ident(n) => n == "to_string" && args.len() == 1,
-            ExprKind::Field { name, .. } => name == "to_string" && args.is_empty(),
-            _ => false,
-        },
-        _ => false,
-    }
-}
-
-fn lower_print_shows_expr(expr: &mut Expr, sites: &PrintShowMap<'_>) {
+fn lower_print_shows_expr(expr: &mut Expr, sites: &PrintShowMap) {
     // M316 (findings #79): `print(x)` registrado → `print({ let __ps = <dict Show>; __ps(x) })`.
     if let ExprKind::Call { callee, args } = &mut expr.kind
         && let ExprKind::Ident(name) = &callee.kind
         && (name == "print" || name == "eprint")
         && args.len() == 1
-        && let Some(dict) = sites.print.get(&(expr.line, expr.col))
+        && let Some(dict) = sites.get(&(expr.line, expr.col))
     {
         let (line, col) = (expr.line, expr.col);
         let at = |kind: ExprKind| Expr { kind, line, col };
@@ -1597,32 +1577,6 @@ fn lower_print_shows_expr(expr: &mut Expr, sites: &PrintShowMap<'_>) {
         let call = at(ExprKind::Call { callee: Box::new(at(ExprKind::Ident("__ps".into()))), args: vec![arg] });
         args[0] = at(ExprKind::Block(Block { statements: vec![bind], tail: Some(Box::new(call)), line, col, end_line: line }));
         // El argumento original sigue abajo (las demás bajadas lo recorren dentro del bloque).
-    }
-    // IDEAS §129: `to_string(x)` registrado (un struct o enum sin `Show` con una tupla dentro)
-    // → `{ let __ps = <forma por defecto>; __ps(x) }`: la llamada entera se sustituye.
-    // El sitio se registra por posición, y una interpolación (`"${e}"` = `to_string(e)`) comparte
-    // la suya con `e`. Si `e` es a su vez una conversión a texto (`"${to_string(h)}"`,
-    // `"${h.to_string()}"`), el sitio es de la de dentro: la de fuera recibe ya un `string`, y
-    // envolverla también le pasaría un texto a la función del tipo.
-    let (line, col) = (expr.line, expr.col);
-    let receiver: Option<Expr> = match &mut expr.kind {
-        ExprKind::Call { callee, args } if sites.text.contains_key(&(line, col)) => match &mut callee.kind {
-            ExprKind::Ident(name) if name == "to_string" && args.len() == 1 && !is_text_conversion_at(&args[0], line, col) => {
-                Some(std::mem::replace(&mut args[0], Expr { kind: ExprKind::Int(0, crate::token::Radix::DEC), line, col }))
-            }
-            // `x.to_string()`: aún sin bajar a llamada (esta bajada corre antes que la de UFCS).
-            ExprKind::Field { object, name } if name == "to_string" && args.is_empty() => {
-                Some(std::mem::replace(&mut **object, Expr { kind: ExprKind::Int(0, crate::token::Radix::DEC), line, col }))
-            }
-            _ => None,
-        },
-        _ => None,
-    };
-    if let (Some(arg), Some(dict)) = (receiver, sites.text.get(&(line, col))) {
-        let at = |kind: ExprKind| Expr { kind, line, col };
-        let bind = Stmt { kind: StmtKind::Let { name: "__ps".into(), ty: None, value: dict.clone(), mutable: false }, line, col };
-        let call = at(ExprKind::Call { callee: Box::new(at(ExprKind::Ident("__ps".into()))), args: vec![arg] });
-        expr.kind = ExprKind::Block(Block { statements: vec![bind], tail: Some(Box::new(call)), line, col, end_line: line });
     }
     match &mut expr.kind {
         ExprKind::Unary { expr: inner, .. } | ExprKind::Cast { expr: inner, .. } | ExprKind::Try(inner) => lower_print_shows_expr(inner, sites),

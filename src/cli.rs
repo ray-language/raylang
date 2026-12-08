@@ -5447,7 +5447,7 @@ fn native_failure_hint(log: &str, triple: &str) -> Option<String> {
     // (`ld: library 'x' not found`) no dice dónde se le indica la carpeta.
     if let Some(lib) = missing_link_library(log) {
         return Some(format!(
-            "the linker could not find the C library '{lib}' (an `extern \"{lib}\"` block links it with -l{lib}): \
+            "the linker could not find the library '{lib}' (-l{lib}; an `extern` block that names it asks for it): \
              if the project builds it, add its folder to `[native] link_dirs` in ray.toml; \
              if it is a system library, install its development files"
         ));
@@ -5497,7 +5497,9 @@ fn missing_link_library(log: &str) -> Option<String> {
         }
         if line.contains("LNK1181") {
             if let Some(rest) = line.split("cannot open input file '").nth(1) {
-                return name(rest).map(|n| n.strip_suffix(".lib").unwrap_or(&n).to_string());
+                // El enlazador puede dar la ruta entera (`'C:\libs\x.lib'`): vale el archivo.
+                let file = rest.split('\'').next().unwrap_or(rest).rsplit(['\\', '/']).next().unwrap_or(rest);
+                return name(file).map(|n| n.strip_suffix(".lib").unwrap_or(&n).to_string());
             }
         }
     }
@@ -7980,6 +7982,8 @@ mod tests {
             let hint = native_failure_hint(log, "aarch64-apple-darwin").expect("da el remedio");
             assert!(hint.contains(&format!("'{lib}'")) && hint.contains("[native] link_dirs"), "{hint}");
         }
+        // MSVC con la ruta entera: la librería es el archivo, no la unidad de disco.
+        assert_eq!(missing_link_library("LINK : fatal error LNK1181: cannot open input file 'C:\\libs\\bridge.lib'\n").as_deref(), Some("bridge"));
         // Un símbolo que falta en una librería que SÍ se encontró no es este fallo.
         assert_eq!(missing_link_library("  = note: Undefined symbols for architecture arm64:\n  \"_answer\", referenced from:\n"), None);
     }

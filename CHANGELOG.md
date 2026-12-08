@@ -4,6 +4,13 @@ Todas las versiones notables de raylang. El formato sigue el espíritu de
 [Keep a Changelog](https://keepachangelog.com/) y el versionado es
 [SemVer](https://semver.org/) (la versión del lenguaje y la de la stdlib van juntas; ver `SPEC.md` §12).
 
+## Sin publicar
+
+- **Build nativo — el fallo por una biblioteca C que el enlazador no encuentra dice el remedio**
+  (ray-daw #478): tras el error de cargo (`ld: library 'x' not found`), `ray build --native`
+  nombra la biblioteca y apunta a `[native] link_dirs` o a instalar sus archivos de desarrollo.
+  Solo en la vía de cargo, que es la de por defecto.
+
 ## 1.27.129 — 2026-12-08
 
 - **`ffi.library_available` mira en `[native] link_dirs`** (ray-daw #514): con `ray run` devolvía

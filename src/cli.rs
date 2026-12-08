@@ -5443,6 +5443,15 @@ fn run_cargo_teeing(cmd: &mut process::Command) -> std::io::Result<(process::Exi
 /// herramienta ausente y no el programa del usuario. La comprobación previa (arriba) cubre lo que
 /// sabemos enumerar; esto cubre lo que no. Pura —recibe log y target— para testearla.
 fn native_failure_hint(log: &str, triple: &str) -> Option<String> {
+    // ray-daw #478: la librería de un `extern` que el enlazador no encuentra. El error crudo
+    // (`ld: library 'x' not found`) no dice dónde se le indica la carpeta.
+    if let Some(lib) = missing_link_library(log) {
+        return Some(format!(
+            "the linker could not find the C library '{lib}' (an `extern \"{lib}\"` block links it with -l{lib}): \
+             if the project builds it, add its folder to `[native] link_dirs` in ray.toml; \
+             if it is a system library, install its development files"
+        ));
+    }
     let missing = |tool: &str| log.contains(&format!("failed to find tool \"{tool}\""));
     if missing("clang") || missing("clang-cl") {
         return Some(format!(
@@ -5461,6 +5470,36 @@ fn native_failure_hint(log: &str, triple: &str) -> Option<String> {
             "cargo could not find a C compiler for {triple} (the runtime's C dependencies — mimalloc, \
              ring, sqlite — need one); `ray toolchain status` shows what ray sees"
         ));
+    }
+    None
+}
+
+/// ray-daw #478: el nombre de la librería que el enlazador no encontró, leído del log de un build
+/// nativo fallido. Reconoce el mensaje de cada enlazador: ld de Apple (`library 'x' not found`,
+/// antes `library not found for -lx`), GNU ld (`cannot find -lx`), lld (`unable to find library
+/// -lx`) y el de MSVC (`LNK1181: cannot open input file 'x.lib'`). `None` si no es ese fallo.
+fn missing_link_library(log: &str) -> Option<String> {
+    // El nombre llega hasta el primer carácter que no puede ser de una librería (`:`, comilla…).
+    let name = |s: &str| -> Option<String> {
+        let n: String = s.chars().take_while(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.' | '+')).collect();
+        (!n.is_empty()).then_some(n)
+    };
+    for line in log.lines() {
+        if let Some(rest) = line.split("library '").nth(1) {
+            if rest.contains("' not found") {
+                return name(rest);
+            }
+        }
+        for marker in ["library not found for -l", "cannot find -l", "unable to find library -l"] {
+            if let Some(rest) = line.split(marker).nth(1) {
+                return name(rest);
+            }
+        }
+        if line.contains("LNK1181") {
+            if let Some(rest) = line.split("cannot open input file '").nth(1) {
+                return name(rest).map(|n| n.strip_suffix(".lib").unwrap_or(&n).to_string());
+            }
+        }
     }
     None
 }
@@ -7924,6 +7963,25 @@ mod tests {
             .is_some_and(|h| h.contains("C compiler")));
         // Un error del PROGRAMA no se disfraza de problema de herramientas.
         assert_eq!(native_failure_hint("error[E0308]: mismatched types\n", "x86_64-apple-darwin"), None);
+    }
+
+    /// ray-daw #478: la librería de un `extern` que el enlazador no encuentra, con el mensaje de
+    /// cada enlazador; el remedio nombra la librería y `[native] link_dirs`.
+    #[test]
+    fn native_failure_hint_names_the_library_the_linker_did_not_find() {
+        for (log, lib) in [
+            ("  = note: ld: library 'raydawhost' not found\n          clang: error: linker command failed\n", "raydawhost"),
+            ("  = note: ld: library not found for -lanswer\n", "answer"),
+            ("  = note: /usr/bin/ld: cannot find -lanswer: No such file or directory\n", "answer"),
+            ("  = note: rust-lld: error: unable to find library -lsqlite3\n", "sqlite3"),
+            ("  = note: LINK : fatal error LNK1181: cannot open input file 'zlib1.lib'\n", "zlib1"),
+        ] {
+            assert_eq!(missing_link_library(log).as_deref(), Some(lib), "{log}");
+            let hint = native_failure_hint(log, "aarch64-apple-darwin").expect("da el remedio");
+            assert!(hint.contains(&format!("'{lib}'")) && hint.contains("[native] link_dirs"), "{hint}");
+        }
+        // Un símbolo que falta en una librería que SÍ se encontró no es este fallo.
+        assert_eq!(missing_link_library("  = note: Undefined symbols for architecture arm64:\n  \"_answer\", referenced from:\n"), None);
     }
 
     #[test]

@@ -24495,3 +24495,13 @@ una del sistema se abre y se suelta, como hacía M417: preguntar por `gtk-4` y l
 no deja las dos mapeadas. La búsqueda quedó en dos mitades (`load_project_lib`,
 `load_system_lib`) que el `extern` y la pregunta recorren en el mismo orden; `cached_or_load` ya
 no hace falta.
+
+## 522. El enlazador no encuentra la librería de un `extern`: el remedio (ray-daw #478, dic 2026)
+
+Lo que quedaba del #478. `[native] link_dirs` (§480) existía, pero quien no la conoce seguía
+viendo solo `ld: library 'x' not found` y el `cargo failed`. `native_failure_hint`, que ya
+traducía las herramientas ausentes (M184), reconoce ahora ese fallo en el log con el mensaje de
+cada enlazador (ld de Apple en sus dos redacciones, GNU ld, lld, MSVC) y dice la librería y la
+clave. No se sustituye el error del enlazador: se añade una línea `hint:` debajo, como con las
+herramientas. La vía de `rustc` pelado (`--without mimalloc,ahash,fibers`) no captura el log y
+se queda sin la pista.

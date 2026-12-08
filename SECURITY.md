@@ -203,9 +203,30 @@ No hay TLS ni autenticación: cualquier proceso local puede leer las páginas, i
 los archivos del proyecto. Un programa con secretos en sus páginas no debe correr en este modo
 en una máquina compartida.
 
-### El puente en modo script (`bridge = "script"`, ray-surf #551): retirado
+### El puente en modo script (`bridge = "script"`, ray-surf #551): mundo aislado en macOS
 
-**Estado: no disponible.** Abrir con `bridge = "script"` es `Err`. La revisión previa a la
+**Estado: disponible en macOS; `Err` en Linux y Windows.** En macOS el `user_script` del
+programa, el shim (`window.ray`) y el manejador de mensajes viven en un mundo JavaScript propio
+(`WKContentWorld`, macOS 11 o posterior; antes es `Err`):
+
+- **Qué garantiza.** La página no puede hacer llegar un mensaje al programa (en su mundo no
+  existe `window.webkit.messageHandlers.ray`) ni leer o falsificar la respuesta a una petición
+  del script (`ui.reply` se evalúa en el mundo aislado, donde está el `window.ray` del script).
+  Lo que la página haga con sus built-ins (`JSON`, `Promise`, `Object.prototype`) no llega al
+  script: cada mundo tiene los suyos. No hay clave, así que no hay nada que robar.
+- **Qué no garantiza.** El script y la página comparten el DOM: lo que el script lea de ahí es
+  palabra de la página, y lo que escriba, la página lo ve. Un evento que el script escuche en
+  el DOM puede dispararlo la página. `ui.eval_js` evalúa en el mundo de la página, como siempre:
+  no sirve para hablar con el script (para eso, que el script pida con `ray.request`).
+- **Comprobado** en un WKWebView real, en una ventana y en una vista, con una página hostil
+  que intenta mandar por el canal nativo (directo y con forma de petición), desde un iframe
+  propio, instalar un `window.ray` falso para recibir la respuesta, sustituir `JSON.stringify`
+  y `Promise`, poner setters en `Object.prototype` y reescribir el documento con
+  `document.open()`: al programa solo le llegan los mensajes del script y la página no recibe
+  nada.
+
+Lo que sigue describe el mecanismo anterior, de clave, que sigue retirado y es el único
+posible en Windows (WebView2 no tiene mundos aislados). La revisión previa a la
 1.27.125 encontró, en seis tandas seguidas, una forma nueva de que la página consiguiera la
 clave o un mensaje firmado; la última se reprodujo en un WKWebView real: WebKit reinyecta el
 user script en el MISMO global tras `document.open()` + `document.write()`, cuando la página ya

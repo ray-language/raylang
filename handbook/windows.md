@@ -495,9 +495,13 @@ sesión OAuth, un lector. Estas opciones de `WindowOptions` están pensadas para
   `message`. Con `"off"` la página no recibe `window.ray` y lo que envíe se descarta. Ponlo en
   cualquier ventana con web ajena, y no pases los eventos de una ventana así a código que actúe
   sobre ellos, como el puente de `elements`.
-- **`bridge = "script"`.** Un canal solo para un `user_script` tuyo dentro de web ajena.
-  Todavía no está disponible: abrir con él es un `Err`. Borrar `window.ray` a mano con el puente
-  por defecto no lo sustituye: el canal nativo que hay debajo sigue al alcance de la página.
+- **`bridge = "script"`.** Un canal solo para un `user_script` tuyo dentro de web ajena. En
+  macOS el script corre en un mundo JavaScript propio, con su `window.ray` (`send`, `request`):
+  la página no lo ve, no puede mandar un `message` ni leer una respuesta. El script comparte el
+  DOM con la página (lo que lea de ahí es palabra de la página) pero no sus variables globales,
+  y `eval_js` sigue evaluando en el mundo de la página. En Linux y Windows abrir con él es
+  todavía un `Err`. Borrar `window.ray` a mano con el puente por defecto no lo sustituye: el
+  canal nativo que hay debajo sigue al alcance de la página.
 - **`page_events = true`.** La ventana cuenta lo que hace su página: `load` con tag `start`,
   `finish` o `fail`; `navigation` con la URL, también cuando la página la cambia sin recargar
   (`history.pushState`); y `title` con el título cada vez que cambia.

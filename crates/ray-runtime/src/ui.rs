@@ -171,7 +171,8 @@ pub fn reply(window: i64, id: i64, value: &str, as_json: bool) -> Result<(), Str
     js.push(',');
     js_string_literal(value, &mut js);
     js.push(')');
-    eval_js(window, &js)
+    // En mundo aislado el `window.ray` del script no existe en el mundo de la página.
+    eval_js_in(window, &js, in_script_world(window))
 }
 
 /// M159: cota dura de la cola de eventos. Red de seguridad contra una página hostil o rota
@@ -680,11 +681,32 @@ fn transparent_ids() -> &'static Mutex<std::collections::HashSet<i64>> {
 /// la página). Volverá sobre mundos aislados. El código se queda, con sus pruebas unitarias,
 /// pero nada lo enciende fuera de ellas: ni una opción ni el entorno (una variable lo
 /// reactivaría también en el binario de una app, en la máquina de su usuario).
+///
+/// ray-surf #551, segunda vuelta (DESIGN §525): en macOS vuelve sobre un MUNDO AISLADO
+/// (`WKContentWorld`): el script y su canal viven en un global de JavaScript que la página no
+/// ve, así que no hay clave que robar. Linux y Windows siguen en `Err`.
 fn script_bridge_enabled() -> bool {
-    cfg!(test)
+    cfg!(test) || cfg!(target_os = "macos")
 }
 
-const SCRIPT_BRIDGE_WITHDRAWN: &str = "ui: bridge = \"script\" is not available yet (use \"off\" for a window with foreign web)";
+/// ¿Va el modo script por mundo aislado (sin clave)? En macOS, fuera de las pruebas unitarias
+/// (que ejercitan el camino de la clave sobre ventanas sin pantalla).
+fn uses_script_world() -> bool {
+    cfg!(all(target_os = "macos", not(test)))
+}
+
+const SCRIPT_BRIDGE_WITHDRAWN: &str = "ui: bridge = \"script\" is only available on macOS for now (use \"off\" for a window with foreign web)";
+
+/// Las ventanas (y vistas) cuyo modo script va por mundo aislado: su `user_script` y su
+/// `window.ray` viven en el mundo `ray` de WebKit, y `reply` evalúa ahí.
+fn script_worlds() -> &'static Mutex<std::collections::HashSet<i64>> {
+    static SET: OnceLock<Mutex<std::collections::HashSet<i64>>> = OnceLock::new();
+    SET.get_or_init(Default::default)
+}
+
+fn in_script_world(id: i64) -> bool {
+    script_worlds().lock().unwrap().contains(&id)
+}
 
 /// Las peticiones (`ray.request`) que llegaron firmadas de una ventana en modo script y aún no
 /// se contestaron: (ventana, nº de petición). Ver `reply`.
@@ -814,6 +836,15 @@ fn accepted_page_message(id: i64, body: &str) -> Option<&str> {
 /// Arma el modo script de una ventana o vista: guarda su clave y devuelve el `user_script` que
 /// hay que inyectar en lugar del que dio el programa.
 fn arm_private_bridge(id: i64, user_script: &str) -> String {
+    // Mundo aislado: el script se inyecta tal cual (el backend lo pone en su mundo, con el
+    // shim de siempre) y no hay clave.
+    if uses_script_world() {
+        script_worlds().lock().unwrap().insert(id);
+        if ui_trace() {
+            eprintln!("[ui] bridge {id} script (isolated world)");
+        }
+        return user_script.to_string();
+    }
     let key = random_key();
     let source = private_script_source(&key, user_script);
     bridge_keys().lock().unwrap().insert(id, key);
@@ -919,6 +950,7 @@ fn forget_window(id: i64) {
     page_server::close(id);
     bridge_off().lock().unwrap().remove(&id);
     bridge_keys().lock().unwrap().remove(&id);
+    script_worlds().lock().unwrap().remove(&id);
     transparent_ids().lock().unwrap().remove(&id);
     script_requests().lock().unwrap().retain(|(window, _)| *window != id);
     page_setups().lock().unwrap().remove(&id);
@@ -3391,6 +3423,13 @@ fn traced_js(id: i64, js: &str) -> std::borrow::Cow<'_, str> {
 }
 
 pub fn eval_js(id: i64, js: &str) -> Result<(), String> {
+    eval_js_in(id, js, false)
+}
+
+/// `eval_js` en el mundo de la página o, con `script_world`, en el mundo aislado del modo
+/// script (solo macOS lo distingue; solo `reply` lo pide).
+fn eval_js_in(id: i64, js: &str, script_world: bool) -> Result<(), String> {
+    let _ = script_world;
     let id = shell_window_alias(id);
     // Su webview existe pero no se enseña: lo que cargara no se vería.
     if pageless().lock().unwrap().contains(&id) {
@@ -3440,7 +3479,7 @@ pub fn eval_js(id: i64, js: &str) -> Result<(), String> {
                 }
                 #[cfg(target_os = "macos")]
                 if let Some(h) = native {
-                    mac::view_eval_js(h, js);
+                    mac::view_eval_js(h, js, script_world);
                 }
                 // En GTK el widget de una vista con página ES su webview; `alive` es la señal
                 // de la VISTA (la apagan su cierre y la destrucción de su ventana).
@@ -3460,7 +3499,7 @@ pub fn eval_js(id: i64, js: &str) -> Result<(), String> {
             Win::Mac { webview, .. } => {
                 let wv = *webview;
                 drop(map);
-                mac::eval_js(wv, js);
+                mac::eval_js(wv, js, script_world);
                 Ok(())
             }
             #[cfg(target_os = "linux")]
@@ -8626,18 +8665,69 @@ mod mac {
     }
 
     /// JS a la página de una vista, fire-and-forget, si la vista sigue viva cuando le toca.
-    pub(super) fn view_eval_js(h: ViewHandles, js: &str) {
+    pub(super) fn view_eval_js(h: ViewHandles, js: &str, script_world: bool) {
         let js = js.to_string();
         on_main(move || {
             if h.webview == 0 || !live_views().lock().unwrap().contains(&h.id) {
                 return;
             }
             // SAFETY: hilo principal; el webview es nuestro (+1) mientras la vista está viva.
-            unsafe {
-                let eval: MsgIdIdId = std::mem::transmute(msg_send());
-                eval(h.webview as Id, sel(b"evaluateJavaScript:completionHandler:\0"), nsstring(&js), std::ptr::null_mut());
-            }
+            unsafe { evaluate(h.webview as Id, &js, script_world) };
         });
+    }
+
+    /// El handler del modo script vive en el mundo aislado y `removeScriptMessageHandlerForName:`
+    /// solo quita el del mundo de la página: sin esto el controller seguiría reteniendo al
+    /// delegate de una ventana cerrada.
+    unsafe fn remove_world_handler(ucc: Id) {
+        // SAFETY: (del llamador) hilo principal; el controller es el del webview vivo.
+        unsafe {
+            if let Some(world) = script_world() {
+                let remove: MsgVoidIdId = std::mem::transmute(msg_send());
+                remove(ucc, sel(b"removeScriptMessageHandlerForName:contentWorld:\0"), nsstring("ray"), world);
+            }
+        }
+    }
+
+    /// ray-surf #551: el mundo JavaScript aislado del modo script, el mismo objeto cada vez
+    /// (`worldWithName:` devuelve el mundo de ese nombre). `None` antes de macOS 11.
+    unsafe fn script_world() -> Option<Id> {
+        // SAFETY: (del llamador) hilo principal; mensaje de clase estándar de WebKit.
+        unsafe {
+            let class = cls(b"WKContentWorld\0");
+            if class.is_null() {
+                return None;
+            }
+            let named: MsgIdId = std::mem::transmute(msg_send());
+            let world = named(class, sel(b"worldWithName:\0"), nsstring("ray"));
+            (!world.is_null()).then_some(world)
+        }
+    }
+
+    /// Evalúa `js` en el webview, sin esperar resultado: en el mundo de la página o, con
+    /// `in_script_world`, en el mundo aislado (marco principal).
+    unsafe fn evaluate(webview: Id, js: &str, in_script_world: bool) {
+        // SAFETY: (del llamador) hilo principal y webview vivo; mensajes estándar de WebKit.
+        unsafe {
+            if in_script_world {
+                // Sin el mundo no hay dónde entregar: evaluar en el de la página daría a la
+                // página lo que era para el script.
+                let Some(world) = script_world() else { return };
+                type MsgEvalWorld = unsafe extern "C" fn(Id, Sel, Id, Id, Id, Id);
+                let eval: MsgEvalWorld = std::mem::transmute(msg_send());
+                eval(
+                    webview,
+                    sel(b"evaluateJavaScript:inFrame:inContentWorld:completionHandler:\0"),
+                    nsstring(js),
+                    std::ptr::null_mut(),
+                    world,
+                    std::ptr::null_mut(),
+                );
+                return;
+            }
+            let eval: MsgIdIdId = std::mem::transmute(msg_send());
+            eval(webview, sel(b"evaluateJavaScript:completionHandler:\0"), nsstring(js), std::ptr::null_mut());
+        }
     }
 
     /// Las órdenes de una vista, en el hilo principal.
@@ -8754,6 +8844,7 @@ mod mac {
                         let ucc = get(cfg, sel(b"userContentController\0"));
                         if !ucc.is_null() {
                             set_id(ucc, sel(b"removeScriptMessageHandlerForName:\0"), nsstring("ray"));
+                            remove_world_handler(ucc);
                         }
                     }
                 }
@@ -8805,14 +8896,40 @@ mod mac {
                 }
                 let get_ucc: MsgId = std::mem::transmute(msg_send());
                 let ucc = get_ucc(cfg, sel(b"userContentController\0"));
-                let add_handler: MsgVoidIdId = std::mem::transmute(msg_send());
-                add_handler(
-                    ucc,
-                    sel(b"addScriptMessageHandler:name:\0"),
-                    delegate,
-                    nsstring("ray"),
-                );
-                let init_script: MsgInitUserScript = std::mem::transmute(msg_send());
+                // ray-surf #551: en modo script el canal y los scripts van en un mundo
+                // JavaScript propio. La página no tiene `window.webkit.messageHandlers.ray`
+                // ni ve el `window.ray` del script: no hay nada que firmar ni clave que robar.
+                let world: Id = if bridge == "script" {
+                    match script_world() {
+                        Some(w) => w,
+                        None => {
+                            plain(cfg, sel(b"release\0"));
+                            return Err("ui: bridge = \"script\" needs macOS 11 or later".to_string());
+                        }
+                    }
+                } else {
+                    std::ptr::null_mut()
+                };
+                if world.is_null() {
+                    let add_handler: MsgVoidIdId = std::mem::transmute(msg_send());
+                    add_handler(ucc, sel(b"addScriptMessageHandler:name:\0"), delegate, nsstring("ray"));
+                } else {
+                    type MsgAddHandlerWorld = unsafe extern "C" fn(Id, Sel, Id, Id, Id);
+                    let add_handler: MsgAddHandlerWorld = std::mem::transmute(msg_send());
+                    add_handler(ucc, sel(b"addScriptMessageHandler:contentWorld:name:\0"), delegate, world, nsstring("ray"));
+                }
+                let init_page_script: MsgInitUserScript = std::mem::transmute(msg_send());
+                type MsgInitUserScriptWorld = unsafe extern "C" fn(Id, Sel, Id, i64, u8, Id) -> Id;
+                let init_world_script: MsgInitUserScriptWorld = std::mem::transmute(msg_send());
+                // Un user script al inicio del documento, solo en el marco principal, en el
+                // mundo de la página o en el aislado.
+                let init_script = |receiver: Id, _selector: Sel, source: Id, time: i64, main_only: u8| -> Id {
+                    if world.is_null() {
+                        init_page_script(receiver, sel(b"initWithSource:injectionTime:forMainFrameOnly:\0"), source, time, main_only)
+                    } else {
+                        init_world_script(receiver, sel(b"initWithSource:injectionTime:forMainFrameOnly:inContentWorld:\0"), source, time, main_only, world)
+                    }
+                };
                 // injectionTime 0 = WKUserScriptInjectionTimeAtDocumentStart; 1 = solo main frame.
                 // M328: el shim lleva la altura de la barra que la página tiene encima (0 salvo
                 // `full_content`), para que reserve ese margen con `window.ray.titlebar_height`.
@@ -8829,8 +8946,8 @@ mod mac {
                     1,
                 );
                 // ray-surf #529: con el puente apagado la página no recibe `window.ray`; en
-                // modo script tampoco (#551: lo recibe el user script, privado).
-                if bridge.is_empty() {
+                // modo script tampoco (#551): el shim va al mundo aislado, para el user script.
+                if bridge.is_empty() || !world.is_null() {
                     set_id(ucc, sel(b"addUserScript:\0"), script);
                 }
                 plain(script, sel(b"release\0")); // el controller lo retiene
@@ -9152,17 +9269,9 @@ mod mac {
     }
 
     /// Ejecuta JS en el webview, fire-and-forget (completionHandler nil), en el hilo principal.
-    pub(super) fn eval_js(webview: usize, js: &str) {
+    pub(super) fn eval_js(webview: usize, js: &str, script_world: bool) {
         let js = js.to_string();
-        on_main(move || unsafe {
-            let eval: MsgIdIdId = std::mem::transmute(msg_send());
-            eval(
-                webview as Id,
-                sel(b"evaluateJavaScript:completionHandler:\0"),
-                nsstring(&js),
-                std::ptr::null_mut(),
-            );
-        });
+        on_main(move || unsafe { evaluate(webview as Id, &js, script_world) });
     }
 
     /// Cierra y LIBERA la ventana en el hilo principal, asíncrono (llamable desde un Drop).
@@ -9616,6 +9725,7 @@ mod mac {
                 let ucc = get_id(cfg, sel(b"userContentController\0"));
                 if !ucc.is_null() {
                     set_id(ucc, sel(b"removeScriptMessageHandlerForName:\0"), nsstring("ray"));
+                    remove_world_handler(ucc);
                 }
             }
             plain(window as Id, sel(b"close\0"));

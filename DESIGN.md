@@ -24576,3 +24576,45 @@ no alcanza una tupla va al `to_string` del runtime, como antes.
 **Verificación.** `default_form_shows_tuples_as_tuples_on_all_engines` (VM, intérprete y
 nativo): struct, enum, genérico, arreglo, `Option`, tipo recursivo, tipo de otro módulo,
 `to_string`, interpolación, y lo que no debe cambiar (un tipo sin tuplas, uno con `Show`).
+
+## 525. `bridge = "script"` vuelve en macOS, sobre un mundo aislado (ray-surf #551, dic 2026)
+
+**De dónde viene.** La primera versión (§515) firmaba los mensajes del script con una clave
+guardada dentro del mundo JavaScript de la página, y la revisión previa a la 1.27.125 le
+encontró una fuga distinta en seis tandas seguidas (§517). Se retiró. El diagnóstico era que un
+secreto dentro del mundo de la página no converge; el arreglo, no tener secreto.
+
+**Qué se hace.** En macOS, con `bridge = "script"`:
+
+- El manejador de mensajes se registra con `addScriptMessageHandler:contentWorld:name:` en el
+  mundo `[WKContentWorld worldWithName:@"ray"]`. En el mundo de la página no existe
+  `window.webkit.messageHandlers.ray`.
+- El shim de siempre (`RAY_JS_SHIM`) y el `user_script` del programa se inyectan en ese mundo
+  (`initWithSource:injectionTime:forMainFrameOnly:inContentWorld:`). El script ve un
+  `window.ray` normal; no hay envoltorio, ni clave, ni función de entrega privada.
+- `ui.reply` evalúa en ese mundo (`evaluateJavaScript:inFrame:inContentWorld:completionHandler:`),
+  donde está el `window.ray` del script. `ui.eval_js` sigue en el mundo de la página.
+- Al cerrar, además de `removeScriptMessageHandlerForName:` se llama a la variante con mundo: el
+  controller retiene fuerte al delegate, y la primera solo quita el del mundo de la página.
+- El punto común de entrada (`accepted_page_message`) no cambia: sin clave registrada deja
+  pasar todo, y ahora «todo» solo puede venir del mundo del script.
+
+`uses_script_world()` decide el camino: macOS fuera de las pruebas unitarias. Las pruebas
+unitarias siguen ejercitando el camino de la clave, que es el que le quedaría a Windows
+(WebView2 no tiene mundos aislados) y sigue retirado. Linux tiene el mismo modelo que macOS
+(mundos de script de WebKitGTK 2.22+) y queda para una fase propia; hoy es `Err`, con el
+mensaje «only available on macOS for now». En el teléfono no existe `user_script`.
+
+**Lo que no cubre, y está documentado.** El script y la página comparten el DOM. Y el programa
+no puede llamar al script con `eval_js` (evalúa en el otro mundo): el script pregunta con
+`ray.request`. Si hace falta lo contrario, la pieza natural es un `ui.eval_script`.
+
+**Verificación.** Una sonda en un WKWebView real (macOS 26), en una ventana y en una vista, con
+una página hostil que: manda por el canal nativo, directo y con forma de petición (lanza: no
+hay manejador); lo intenta desde un iframe propio (igual); instala un `window.ray` falso con
+`_deliver` para recibir la respuesta (no recibe nada); sustituye `JSON.stringify` y `Promise` y
+pone un setter en `Object.prototype` (el script manda `{"a":1}` intacto y su promesa se
+resuelve); y reescribe el documento con `document.open()` (WebKit reinyecta el script, en su
+mundo: mismo resultado). El script no ve las globales de la página. El puente por defecto
+sigue igual (probado con una página propia). Sin probar: macOS anterior a 11, y un binario
+nativo (comparte el runtime, pero la sonda corrió con `ray run`).

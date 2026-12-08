@@ -2831,10 +2831,11 @@ fn main() {
     }
 }
 
-/// ray-surf #551: `bridge = "script"` está retirado (DESIGN §517): abrir una ventana o crear
-/// una vista con él es `Err`, y ninguna variable de entorno lo enciende. En VM e intérprete.
+/// ray-surf #551: `bridge = "script"` solo existe en macOS, sobre un mundo aislado (DESIGN §525).
+/// En Linux y Windows abrir una ventana o crear una vista con él es `Err`, y ninguna variable
+/// de entorno lo enciende. En VM e intérprete.
 #[test]
-fn the_script_bridge_is_not_available() {
+fn the_script_bridge_is_only_available_on_macos() {
     let base = tmp("bridge_script");
     std::fs::write(
         base.join("prog.ray"),
@@ -2854,7 +2855,7 @@ fn main() {
 "##,
     )
     .unwrap();
-    let gone = "ui: bridge = \"script\" is not available yet (use \"off\" for a window with foreign web)\n";
+    let gone = if cfg!(target_os = "macos") { "opened\n" } else { "ui: bridge = \"script\" is only available on macOS for now (use \"off\" for a window with foreign web)\n" };
     for engine in [&["run", "prog.ray"][..], &["run", "--interp", "prog.ray"][..]] {
         let out = Command::new(env!("CARGO_BIN_EXE_ray")).args(engine).current_dir(&base).env("RAY_UI_BACKEND", "headless").env("RAY_UI_EXPERIMENTAL_SCRIPT_BRIDGE", "1").output().unwrap();
         assert_eq!(String::from_utf8_lossy(&out.stdout), format!("{gone}{gone}"), "{engine:?}\n{}", String::from_utf8_lossy(&out.stderr));

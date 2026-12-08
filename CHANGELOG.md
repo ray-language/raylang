@@ -10,6 +10,12 @@ Todas las versiones notables de raylang. El formato sigue el espíritu de
   (ray-daw #478): tras el error de cargo (`ld: library 'x' not found`), `ray build --native`
   nombra la biblioteca y apunta a `[native] link_dirs` o a instalar sus archivos de desarrollo.
   Solo en la vía de cargo, que es la de por defecto.
+- **`std/ui` — `bridge = "script"` vuelve, en macOS** (ray-surf #551): un `user_script` tuyo
+  dentro de una ventana o una vista con web ajena recibe un `window.ray` (`send`, `request`) en
+  un mundo JavaScript propio. La página no lo ve, no puede mandar un `message` ni leer una
+  respuesta, y lo que haga con sus built-ins no afecta al script. Ya no hay clave: fue lo que
+  falló en la 1.27.125. El script comparte el DOM con la página, y `eval_js` sigue evaluando en
+  el mundo de la página. Necesita macOS 11; en Linux y Windows sigue siendo `Err`.
 - **Una tupla dentro de un struct o un enum se muestra como tupla también con `ray run`**:
   `print`, `to_string` y la interpolación de un tipo SIN `Show` que lleva una tupla (un campo, un
   payload, dentro de un arreglo, de un `Option` o de un genérico) daban `H { t: [1, z] }` en la

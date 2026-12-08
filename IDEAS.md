@@ -5073,7 +5073,7 @@ Tres piezas, de menor a mayor:
 superficie nueva; no se excluyen. Decidir cuál con un segundo consumidor (ray-elements #558 pide
 un `ray-qr-scanner` que podría apoyarse en cualquiera de las dos).
 
-## Un canal solo para el `user_script` en una ventana con web ajena (`bridge = "script"`), de ray-surf #551 (dic 2026) — RETIRADO de la 1.27.125, PENDIENTE
+## Un canal solo para el `user_script` en una ventana con web ajena (`bridge = "script"`), de ray-surf #551 (dic 2026) — macOS ✅ por mundo aislado (DESIGN §525); Linux y Windows, PENDIENTE
 
 Un navegador hecho con `std/ui` inyecta un `user_script` en páginas que no escribió y necesita
 que ese script hable con el programa sin que la página pueda hacerse pasar por él. La primera
@@ -5086,7 +5086,7 @@ sigue en el árbol con sus pruebas unitarias; nada lo enciende fuera de ellas.
 
 El camino, por coste:
 
-1. **macOS: `WKContentWorld`.** El user script y su `WKScriptMessageHandler` se registran en un
+1. ✅ HECHO (DESIGN §525). **macOS: `WKContentWorld`.** El user script y su `WKScriptMessageHandler` se registran en un
    mundo propio (`addScriptMessageHandler:contentWorld:name:`, macOS 11+). La página no ve ni el
    script ni el canal: no hace falta clave. Las respuestas, con
    `evaluateJavaScript:inFrame:inContentWorld:`. Es el arreglo de raíz y el de menor riesgo.

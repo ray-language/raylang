@@ -197,7 +197,11 @@ pub fn open(title: string, url: string, width: int, height: int) -> Result<int, 
 /// document it loads, in the main frame, before the page's own scripts and with `window.ray`
 /// already there (unless `bridge` is `"off"`): the way to prepare a page you did not write
 /// without polling `eval_js`. `bridge = "script"` (a channel only for a `user_script` of yours inside a
-/// window with foreign web, ray-surf #551) is NOT available yet: opening with it is an `Err`.
+/// window with foreign web, ray-surf #551) works on macOS: the script runs in a JavaScript world
+/// of its own, with a `window.ray` (`send`, `request`) the page can neither see nor reach, so the
+/// page cannot post a `message` or read a reply; the script still shares the DOM with the page
+/// (what it reads there is the page's word) but not its globals, and `eval_js` keeps running in
+/// the page's world. On Linux and Windows opening with it is an `Err` for now.
 /// Deleting `window.ray` from a script under the default bridge does not isolate it: the native
 /// channel under it stays within the page's reach (`window.webkit.messageHandlers.ray` on macOS
 /// and Linux, `window.chrome.webview` on Windows), and whatever the page posts there arrives as

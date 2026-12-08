@@ -2278,23 +2278,6 @@ keychain.set("mi-app", "anthropic_api_key", "sk-…")?;   // crea o reemplaza
 keychain.delete("mi-app", "anthropic_api_key")?;        // Ok(true) si existía
 ```
 
-En macOS e iOS un secreto puede quedar atado al dueño del dispositivo: el sistema pide Face ID,
-Touch ID o el código antes de devolverlo, con su propio diálogo. Es lo que `ui.authenticate` no
-da (ahí la app solo recibe un sí o un no y sigue teniendo el secreto a mano):
-
-```rust
-keychain.set_protected("mi-app", "session", token)?;
-match (keychain.get_protected("mi-app", "session", "Unlock your session")) {
-    Result.Ok(Option.Some(t)) => use_token(t),
-    Result.Ok(Option.None) => sign_in(),
-    Result.Err(e) => print(e),                          // "keychain: cancelled", sin código…
-}
-```
-
-La app tiene que ir firmada con un grupo de llavero (una app de iOS lo lleva; en macOS, una app
-firmada con ese entitlement: con `ray run` es `Err`) y el dispositivo, tener código. La llamada
-bloquea hasta que el usuario contesta: hazla fuera de la fibra que atiende la ventana.
-
 El resto del sistema sigue siendo un proceso:
 
 ```rust

@@ -314,27 +314,6 @@ el llavero por un archivo plano (0600 en unix) SOLO para tests y CI: quien lo po
 está guardando secretos en claro. Sin llavero disponible el resultado es `Err`, nunca un
 almacenamiento alternativo silencioso.
 
-**Secretos protegidos (`keychain.set_protected` / `get_protected`, ray-giftcard #566; macOS e
-iOS).** El ítem se guarda en el llavero de protección de datos con
-`kSecAttrAccessibleWhenPasscodeSetThisDeviceOnly` y un control de acceso
-`kSecAccessControlUserPresence`: el SISTEMA, no la app, exige biometría o el código del
-dispositivo en cada lectura, y enseña su diálogo con el motivo que da la app.
-
-- **Qué garantiza.** Que el secreto no sale del llavero sin que alguien dado de alta en ese
-  dispositivo se identifique en ese momento, aunque el código de la app esté alterado o se
-  salte sus propias comprobaciones. No se sincroniza con iCloud ni pasa a otro dispositivo en
-  una copia, y desaparece si se quita el código del dispositivo.
-- **Qué no garantiza.** `get_protected` lee lo que haya bajo ese nombre: en iOS, donde los dos
-  comparten almacén, un secreto guardado con `set` corriente sale sin preguntar. La garantía es
-  de lo que guardó `set_protected`. Una vez leído, el secreto está en la memoria del programa
-  como cualquier otro valor. No distingue personas: vale cualquier huella o cara dada de alta, y el
-  código (`UserPresence`; se eligió que sobreviva a dar de alta huellas nuevas en vez de
-  invalidarse). `RAY_KEYCHAIN_FILE` lo guarda como un secreto corriente, en claro.
-- **Dónde no existe.** Linux, Windows y Android: `Err`. En macOS hace falta una app firmada
-  con un grupo de llavero; un programa lanzado con `ray run` recibe `Err` (OSStatus −34018).
-- **Sin comprobar todavía**: el diálogo en un dispositivo real. El simulador de iOS guarda y
-  devuelve el secreto pero no hace cumplir el control de acceso (no pregunta).
-
 ### Autenticar al dueño del dispositivo (`ui.authenticate`, ray-giftcard #566)
 
 `ui.authenticate(reason)` le pide al sistema que compruebe que quien tiene el dispositivo es su
@@ -350,7 +329,7 @@ momento. La app no ve la huella, la cara ni el código: solo el sí o el no.
 - **No protege datos.** Es una puerta de interfaz. Lo que la app guardó (su base, sus archivos,
   lo que tenga en `std/keychain`) sigue legible para el propio programa y para quien pueda leer
   el almacenamiento de la app. Un secreto que solo deba salir tras la biometría necesita que el
-  llavero lo exija al leer: `keychain.set_protected` (macOS e iOS; ver arriba).
+  llavero lo exija al leer (`kSecAccessControl…`), que `std/keychain` no hace todavía (IDEAS).
 - **No distingue personas.** Cualquier huella o cara dada de alta vale, y también el código:
   quien lo conozca pasa. En un teléfono compartido con el código compartido, no separa a nadie.
 - **El resultado es un `bool` en el proceso.** Un dispositivo con jailbreak o root, o un
@@ -755,10 +734,6 @@ documentada:
   crates**: en macOS e iOS (`target_vendor = "apple"`, el mismo código desde 1.27.117),
   `SecItemAdd`/`SecItemCopyMatching`/`SecItemUpdate`/`SecItemDelete` con
   diccionarios CoreFoundation propios (RAII sobre `CFRelease`, lectura de los estáticos `kSec*`);
-  para los secretos protegidos (ray-giftcard #566), además `SecAccessControlCreateWithFlags`
-  (la referencia devuelta y su `CFError` se sueltan por el mismo RAII) y las mismas llamadas
-  sobre el llavero de protección de datos; `SecItemCopyMatching` bloquea ahí el hilo mientras
-  el sistema enseña su diálogo;
   en Linux, `dlopen("libsecret-1.so.0")` + `transmute` de `secret_password_{store,lookup,clear}_sync`
   a sus firmas variádicas (lista de atributos terminada en NULL) y liberación con
   `secret_password_free`/`g_error_free`; en Windows, `CredWriteW`/`CredReadW`/`CredDeleteW` sobre un

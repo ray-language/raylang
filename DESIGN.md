@@ -24734,3 +24734,42 @@ valor del runtime.
   existe, y de `LNK1181` con una ruta toma el archivo, no la unidad de disco.
 - `get` y `get_protected` comparten la lectura (`copy_secret`); el closure que crea los user
   scripts ya no recibe un selector que ignoraba.
+
+## 529. Revisión previa a la 1.27.130, tercera tanda: el llavero protegido se RETIRA
+
+Tercera tanda de `/code-review high`. Diez hallazgos; seis del llavero protegido (§526), y por
+tercera vez con graves:
+
+- `set` corriente en macOS borraba el protegido antes de escribir y, si la escritura fallaba,
+  el secreto se perdía (el arreglo de la segunda tanda cambió un fallo por otro).
+- `kSecUseDataProtectionKeychain` es de macOS 10.15 y entraba como import fuerte: el `ray` de
+  x86_64 (mínimo 10.12) y cualquier app con `std/keychain` no cargarían en 10.13 ni 10.14, usen
+  o no el secreto protegido. El mismo tipo de fallo que `TaskDialogIndirect` en Windows.
+- `delete` decía `Ok(true)` sin haber podido borrar el protegido, y `Err` donde antes decía
+  `Ok(false)`.
+- En iOS, `set` sobre un secreto protegido bloquea en un diálogo sin motivo o falla.
+- La comprobación previa de `set_protected` usaba una cuenta de prueba fija: dos llamadas a la
+  vez chocan; y entre el borrado y el alta seguía habiendo una ventana de pérdida.
+- El test nuevo tocaba el llavero real de la máquina en cada `cargo test`.
+
+Casi todo sale de una decisión de diseño: el secreto protegido compartía nombre con el
+corriente, en dos almacenes en macOS y en uno en iOS, así que `set` y `delete` tenían que
+saber del otro y cada arreglo abría otro caso. Y nada de esto se puede probar de verdad aquí:
+el simulador de iOS no hace cumplir el control de acceso y macOS exige una app con grupo de
+llavero.
+
+**Decisión: se retira de la 1.27.130**, por la misma regla que §528. `keychain.rs`,
+`std/keychain.ray` y su test vuelven al estado de la 1.27.129, y REFERENCE, MANUAL, `llms.txt`
+y SECURITY pierden lo que lo describía. El trabajo queda en la rama `exp/keychain-protected` y
+el rediseño, en IDEAS (`ui.authenticate`, punto 2).
+
+**Lo demás de la tanda, corregido.**
+- El puente de script: el `Err` de «necesita macOS 11» sale al validar las opciones (antes, con
+  la ventana y su delegate ya creados y sin soltar); el backend de macOS toma la decisión de
+  «mundo aislado» de la capa común en vez de la suya; y el mensaje de `bridge` no admitido ya
+  nombra `script`.
+- La pista del enlazador calla ante una librería de la toolchain (`System`, `gcc_s`,
+  `unwind`…) y no afirma que la pide un `extern`.
+
+**Lo que lleva entonces la 1.27.130**: la pista del enlazador (§522), la posición del índice
+fuera de rango en nativo (§523) y `bridge = "script"` en macOS (§525).

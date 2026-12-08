@@ -5123,7 +5123,15 @@ tres motores reales, no solo en node.
    huella, la cara o el PIN de Windows. Hay que activar una API de WinRT desde el crate
    `windows` y darle la ventana dueña (`IUserConsentVerifierInterop`). Hoy `authenticate` es
    `Err` en Windows.
-2. ✅ HECHO en macOS e iOS (DESIGN §526); Android pendiente (antes necesita su llavero).
+2. INTENTADO y RETIRADO de la 1.27.130 (DESIGN §526, §529; rama `exp/keychain-protected`).
+   Tres tandas de revisión con graves, casi todos del mismo origen: el secreto protegido
+   compartía nombre (`service`, `account`) con el corriente, en dos almacenes en macOS y en uno
+   en iOS, y `set`/`delete` tenían que saber del otro. **Para la próxima**: un espacio de
+   nombres propio (que `set`/`get`/`delete` no toquen nunca lo protegido, y un
+   `delete_protected` aparte), `kSecUseDataProtectionKeychain` resuelto en ejecución (es de
+   macOS 10.15 y como import fuerte impide cargar el binario en 10.13/10.14), una escritura
+   que no pierda lo anterior, y probarlo en un iPhone antes de publicar (el simulador no hace
+   cumplir el control de acceso).
    **Un secreto que solo sale tras la biometría**: `keychain.set_protected(service, account,
    secret)`, con `kSecAccessControlUserPresence` en macOS e iOS y una clave del Keystore con
    `setUserAuthenticationRequired` en Android. Es la protección de datos de verdad: lo que

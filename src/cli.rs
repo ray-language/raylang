@@ -5445,11 +5445,15 @@ fn run_cargo_teeing(cmd: &mut process::Command) -> std::io::Result<(process::Exi
 fn native_failure_hint(log: &str, triple: &str) -> Option<String> {
     // ray-daw #478: la librería de un `extern` que el enlazador no encuentra. El error crudo
     // (`ld: library 'x' not found`) no dice dónde se le indica la carpeta.
-    if let Some(lib) = missing_link_library(log) {
+    // Una librería del sistema o de la toolchain que falta (`System`, `gcc_s`, `unwind`…) no es
+    // de ningún `extern`: mandar a `link_dirs` sería el remedio equivocado. Para esas no hay
+    // pista (el error del enlazador ya nombra lo que falta).
+    const TOOLCHAIN_LIBS: [&str; 14] = ["System", "c", "m", "gcc", "gcc_s", "gcc_eh", "unwind", "pthread", "dl", "rt", "util", "log", "msvcrt", "kernel32"];
+    if let Some(lib) = missing_link_library(log).filter(|lib| !TOOLCHAIN_LIBS.contains(&lib.as_str())) {
         return Some(format!(
-            "the linker could not find the library '{lib}' (-l{lib}; an `extern` block that names it asks for it): \
-             if the project builds it, add its folder to `[native] link_dirs` in ray.toml; \
-             if it is a system library, install its development files"
+            "the linker could not find the library '{lib}' (-l{lib}). If an `extern` block of the program names it: \
+             when the project builds it, add its folder to `[native] link_dirs` in ray.toml; \
+             when it is a system library, install its development files"
         ));
     }
     let missing = |tool: &str| log.contains(&format!("failed to find tool \"{tool}\""));
@@ -7982,6 +7986,9 @@ mod tests {
             let hint = native_failure_hint(log, "aarch64-apple-darwin").expect("da el remedio");
             assert!(hint.contains(&format!("'{lib}'")) && hint.contains("[native] link_dirs"), "{hint}");
         }
+        // Una librería de la toolchain no es de un `extern`: sin pista (no hay otra que casar).
+        assert_eq!(native_failure_hint("  = note: ld: library 'System' not found\n", "aarch64-apple-darwin"), None);
+        assert_eq!(native_failure_hint("  = note: /usr/bin/ld: cannot find -lgcc_s\n", "x86_64-unknown-linux-gnu"), None);
         // MSVC con la ruta entera: la librería es el archivo, no la unidad de disco.
         assert_eq!(missing_link_library("LINK : fatal error LNK1181: cannot open input file 'C:\\libs\\bridge.lib'\n").as_deref(), Some("bridge"));
         // Un símbolo que falta en una librería que SÍ se encontró no es este fallo.

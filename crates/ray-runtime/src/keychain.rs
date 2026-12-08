@@ -48,45 +48,6 @@ pub fn delete(service: &str, account: &str) -> Result<bool, String> {
     native::delete(service, account)
 }
 
-/// ray-giftcard #566: guarda el secreto de `(service, account)` de modo que el SISTEMA exija al
-/// dueño del dispositivo (biometría o su código) para leerlo. Reemplaza lo que hubiera, protegido
-/// o no. Solo macOS e iOS; con `RAY_KEYCHAIN_FILE` es un `set` corriente (tests).
-pub fn set_protected(service: &str, account: &str, secret: &str) -> Result<(), String> {
-    check(service, account)?;
-    if let Some(path) = file_backend() {
-        return file::set(&path, service, account, secret);
-    }
-    #[cfg(target_vendor = "apple")]
-    return native::set_protected(service, account, secret);
-    #[cfg(not(target_vendor = "apple"))]
-    {
-        let _ = secret;
-        Err(PROTECTED_UNSUPPORTED.to_string())
-    }
-}
-
-/// Fuera de macOS e iOS no hay secreto protegido: ni Secret Service ni Credential Manager atan
-/// un secreto a la identificación del usuario, y Android aún no tiene llavero.
-#[cfg(not(target_vendor = "apple"))]
-const PROTECTED_UNSUPPORTED: &str = "keychain: protected secrets are only available on macOS and iOS";
-
-/// Lee un secreto guardado con `set_protected`: el sistema enseña su diálogo con `reason` y solo
-/// entrega el secreto si el dueño se identifica. `Ok(None)` si no existe; `Err` si cancela, si
-/// falla la identificación o si no hay con qué identificarse.
-pub fn get_protected(service: &str, account: &str, reason: &str) -> Result<Option<String>, String> {
-    check(service, account)?;
-    if reason.trim().is_empty() {
-        return Err("keychain: the reason must not be empty (the system shows it in its dialog)".to_string());
-    }
-    if let Some(path) = file_backend() {
-        return file::get(&path, service, account);
-    }
-    #[cfg(target_vendor = "apple")]
-    return native::get_protected(service, account, reason);
-    #[cfg(not(target_vendor = "apple"))]
-    Err(PROTECTED_UNSUPPORTED.to_string())
-}
-
 /// La forma "arreglo etiquetado" que comparten `builtins.rs` (VM/intérprete) y el nativo emitido:
 /// `get` → `["ok", secreto]` / `["none"]`; `set` → `["ok"]`; `delete` → `["ok", "true"|"false"]`;
 /// cualquier fallo → `["err", mensaje]`.
@@ -100,16 +61,6 @@ pub fn op(op: &str, service: &str, account: &str, secret: &str) -> Vec<String> {
         },
         "set" => match set(service, account, secret) {
             Ok(()) => vec!["ok".to_string()],
-            Err(e) => err(e),
-        },
-        // ray-giftcard #566: en `get_protected` el cuarto argumento es el motivo del diálogo.
-        "set_protected" => match set_protected(service, account, secret) {
-            Ok(()) => vec!["ok".to_string()],
-            Err(e) => err(e),
-        },
-        "get_protected" => match get_protected(service, account, secret) {
-            Ok(Some(v)) => vec!["ok".to_string(), v],
-            Ok(None) => vec!["none".to_string()],
             Err(e) => err(e),
         },
         "delete" => match delete(service, account) {
@@ -253,10 +204,6 @@ mod native {
         static kSecReturnData: CFStringRef;
         static kSecMatchLimit: CFStringRef;
         static kSecMatchLimitOne: CFStringRef;
-        static kSecAttrAccessControl: CFStringRef;
-        static kSecAttrAccessibleWhenPasscodeSetThisDeviceOnly: CFStringRef;
-        static kSecUseDataProtectionKeychain: CFStringRef;
-        static kSecUseOperationPrompt: CFStringRef;
         static kCFBooleanTrue: CFTypeRef;
         static kCFTypeDictionaryKeyCallBacks: CFDictionaryKeyCallBacks;
         static kCFTypeDictionaryValueCallBacks: CFDictionaryValueCallBacks;
@@ -264,7 +211,6 @@ mod native {
         fn SecItemCopyMatching(query: CFDictionaryRef, result: *mut CFTypeRef) -> OSStatus;
         fn SecItemUpdate(query: CFDictionaryRef, attributes: CFDictionaryRef) -> OSStatus;
         fn SecItemDelete(query: CFDictionaryRef) -> OSStatus;
-        fn SecAccessControlCreateWithFlags(alloc: *const c_void, protection: CFTypeRef, flags: usize, error: *mut CFTypeRef) -> CFTypeRef;
         fn SecCopyErrorMessageString(status: OSStatus, reserved: *mut c_void) -> CFStringRef;
         fn CFStringCreateWithBytes(alloc: *const c_void, bytes: *const u8, len: isize, encoding: u32, external: u8) -> CFStringRef;
         fn CFStringGetCString(s: CFStringRef, buf: *mut u8, size: isize, encoding: u32) -> u8;
@@ -360,33 +306,24 @@ mod native {
     pub fn get(service: &str, account: &str) -> Result<Option<String>, String> {
         let s = cf_str(service)?;
         let a = cf_str(account)?;
-        // SAFETY: lectura de estáticos exportados por Security.framework.
-        let pairs = unsafe { vec![(kSecClass, kSecClassGenericPassword), (kSecAttrService, s.0), (kSecAttrAccount, a.0)] };
-        copy_secret(pairs, describe)
-    }
-
-    /// Lee el dato del ítem que casa con `pairs` (a los que añade «devuelve el dato, uno solo»):
-    /// `Ok(None)` si no hay ninguno. La comparten `get` y `get_protected`, que solo cambian la
-    /// consulta y cómo se cuenta el fallo.
-    fn copy_secret(mut pairs: Vec<(CFTypeRef, CFTypeRef)>, describe_status: fn(OSStatus) -> String) -> Result<Option<String>, String> {
-        // SAFETY: estáticos de Security/CoreFoundation; el resultado es una referencia propia,
-        // y sus octetos se copian antes de soltarla.
+        // SAFETY: estáticos de Security/CoreFoundation; el resultado es una referencia propia.
         unsafe {
-            pairs.push((kSecReturnData, kCFBooleanTrue));
-            pairs.push((kSecMatchLimit, kSecMatchLimitOne));
-            let q = cf_dict(&pairs)?;
+            let q = cf_dict(&[
+                (kSecClass, kSecClassGenericPassword),
+                (kSecAttrService, s.0),
+                (kSecAttrAccount, a.0),
+                (kSecReturnData, kCFBooleanTrue),
+                (kSecMatchLimit, kSecMatchLimitOne),
+            ])?;
             let mut out: CFTypeRef = std::ptr::null();
             let st = SecItemCopyMatching(q.0, &mut out);
             if st == ERR_SEC_ITEM_NOT_FOUND {
                 return Ok(None);
             }
             if st != 0 {
-                return Err(describe_status(st));
+                return Err(describe(st));
             }
             let data = Cf(out);
-            if data.0.is_null() {
-                return Ok(None);
-            }
             let n = CFDataGetLength(data.0);
             let p = CFDataGetBytePtr(data.0);
             let bytes = if n > 0 && !p.is_null() { std::slice::from_raw_parts(p, n as usize).to_vec() } else { Vec::new() };
@@ -395,18 +332,6 @@ mod native {
     }
 
     pub fn set(service: &str, account: &str, secret: &str) -> Result<(), String> {
-        // ray-giftcard #566: en macOS el protegido vive en otro almacén. Si quedara, `get`
-        // daría el nuevo y `get_protected` el viejo. Se retira ANTES de escribir: si la
-        // actualización de abajo alcanzara también ese almacén, borrarlo después se llevaría lo
-        // recién escrito (y actualizar un protegido pide identificarse). En iOS es el mismo
-        // ítem: lo actualiza `SecItemUpdate` y sigue protegido. Sin grupo de llavero no hay
-        // nada que retirar.
-        #[cfg(target_os = "macos")]
-        let _ = delete_protected(service, account);
-        set_plain(service, account, secret)
-    }
-
-    fn set_plain(service: &str, account: &str, secret: &str) -> Result<(), String> {
         let (query, _s, _a) = base(service, account)?;
         let v = cf_data(secret.as_bytes())?;
         // SAFETY: estáticos de Security; diccionarios propios vivos durante las llamadas.
@@ -441,131 +366,11 @@ mod native {
         let (query, _s, _a) = base(service, account)?;
         // SAFETY: diccionario propio vivo durante la llamada.
         let st = unsafe { SecItemDelete(query.0) };
-        let plain = match st {
-            0 => true,
-            ERR_SEC_ITEM_NOT_FOUND => false,
-            _ => return Err(describe(st)),
-        };
-        // ray-giftcard #566: un secreto protegido vive en el llavero de protección de datos, que
-        // en macOS es otro almacén (en iOS, el mismo: aquí ya no queda nada). Una app sin grupo
-        // de acceso no pudo guardar ahí: no es un error de `delete`.
-        let protected = match delete_protected(service, account) {
-            Ok(found) => found,
-            Err(st) if st == ERR_SEC_MISSING_ENTITLEMENT => false,
-            // El corriente ya se borró: decir `Err` ahora sería decir que no se borró nada.
-            Err(_) if plain => false,
-            Err(st) => return Err(describe_protected(st)),
-        };
-        Ok(plain || protected)
-    }
-
-    /// `kSecAccessControlUserPresence`: biometría o, si no hay o falla, el código del dispositivo.
-    /// El secreto sobrevive a que se den de alta huellas nuevas.
-    const ACCESS_CONTROL_USER_PRESENCE: usize = 1 << 0;
-    const ERR_SEC_USER_CANCELED: OSStatus = -128;
-    const ERR_SEC_AUTH_FAILED: OSStatus = -25293;
-    const ERR_SEC_INTERACTION_NOT_ALLOWED: OSStatus = -25308;
-    const ERR_SEC_NOT_AVAILABLE: OSStatus = -25291;
-
-    fn describe_protected(status: OSStatus) -> String {
-        match status {
-            ERR_SEC_USER_CANCELED => "keychain: cancelled".to_string(),
-            ERR_SEC_AUTH_FAILED => "keychain: authentication failed".to_string(),
-            ERR_SEC_INTERACTION_NOT_ALLOWED => format!("keychain: the system cannot ask right now (the device is locked or the app is in the background) (OSStatus {status})"),
-            ERR_SEC_NOT_AVAILABLE => format!("keychain: no protected keychain is available (OSStatus {status})"),
-            ERR_SEC_MISSING_ENTITLEMENT => format!(
-                "keychain: a protected secret needs an app signed with a keychain access group (a bundled, signed app; not `ray run` nor an unsigned build) (OSStatus {status})"
-            ),
-            _ => describe(status),
-        }
-    }
-
-    /// La consulta base de un secreto protegido: en el llavero de protección de datos.
-    fn protected_base(service: &Cf, account: &Cf) -> [(CFTypeRef, CFTypeRef); 4] {
-        // SAFETY: lectura de estáticos exportados por Security.framework y CoreFoundation.
-        unsafe {
-            [
-                (kSecClass, kSecClassGenericPassword),
-                (kSecAttrService, service.0),
-                (kSecAttrAccount, account.0),
-                (kSecUseDataProtectionKeychain, kCFBooleanTrue),
-            ]
-        }
-    }
-
-    fn delete_protected(service: &str, account: &str) -> Result<bool, OSStatus> {
-        let s = cf_str(service).map_err(|_| -1)?;
-        let a = cf_str(account).map_err(|_| -1)?;
-        let query = cf_dict(&protected_base(&s, &a)).map_err(|_| -1)?;
-        // SAFETY: diccionario propio vivo durante la llamada.
-        match unsafe { SecItemDelete(query.0) } {
+        match st {
             0 => Ok(true),
             ERR_SEC_ITEM_NOT_FOUND => Ok(false),
-            st => Err(st),
+            _ => Err(describe(st)),
         }
-    }
-
-    pub fn set_protected(service: &str, account: &str, secret: &str) -> Result<(), String> {
-        let s = cf_str(service)?;
-        let a = cf_str(account)?;
-        let v = cf_data(secret.as_bytes())?;
-        // SAFETY: estáticos de Security; el control de acceso es una referencia propia.
-        let access = unsafe {
-            let mut error: CFTypeRef = std::ptr::null();
-            let ac = SecAccessControlCreateWithFlags(std::ptr::null(), kSecAttrAccessibleWhenPasscodeSetThisDeviceOnly, ACCESS_CONTROL_USER_PRESENCE, &mut error);
-            let _error = Cf(error);
-            if ac.is_null() {
-                return Err("keychain: could not build the access control of a protected secret".to_string());
-            }
-            Cf(ac)
-        };
-        let add_protected = |account: &Cf, value: &Cf| -> Result<OSStatus, String> {
-            let mut pairs = protected_base(&s, account).to_vec();
-            // SAFETY: estáticos de Security; valores propios vivos durante la llamada.
-            unsafe {
-                pairs.push((kSecValueData, value.0));
-                pairs.push((kSecAttrAccessControl, access.0));
-                let add = cf_dict(&pairs)?;
-                Ok(SecItemAdd(add.0, std::ptr::null_mut()))
-            }
-        };
-        // Reemplazar exige borrar antes (actualizar un secreto protegido pediría identificarse
-        // solo para escribir, y en iOS el corriente es el mismo ítem). Para no perder lo que
-        // había si después no se puede guardar —sin grupo de llavero, sin código en el
-        // dispositivo—, se comprueba primero con un ítem de prueba, bajo otra cuenta, que este
-        // programa SÍ puede guardar un secreto protegido. Solo entonces se toca el de verdad.
-        let probe_name = format!("{account}\u{1f}ray-probe");
-        let probe = cf_str(&probe_name)?;
-        let _ = delete_protected(service, &probe_name);
-        let st = add_protected(&probe, &cf_data(b"")?)?;
-        if st != 0 {
-            return Err(describe_protected(st));
-        }
-        let _ = delete_protected(service, &probe_name);
-        if let Err(st) = delete_protected(service, account) {
-            return Err(describe_protected(st));
-        }
-        let (plain, _s, _a) = base(service, account)?;
-        // SAFETY: diccionario propio vivo durante la llamada.
-        let st = unsafe { SecItemDelete(plain.0) };
-        if st != 0 && st != ERR_SEC_ITEM_NOT_FOUND {
-            return Err(describe(st));
-        }
-        match add_protected(&a, &v)? {
-            0 => Ok(()),
-            st => Err(describe_protected(st)),
-        }
-    }
-
-    pub fn get_protected(service: &str, account: &str, reason: &str) -> Result<Option<String>, String> {
-        let s = cf_str(service)?;
-        let a = cf_str(account)?;
-        let prompt = cf_str(reason)?;
-        let mut pairs = protected_base(&s, &a).to_vec();
-        // SAFETY: lectura de un estático de Security.framework.
-        pairs.push((unsafe { kSecUseOperationPrompt }, prompt.0));
-        // La lectura BLOQUEA este hilo mientras el sistema enseña su diálogo (fuera del proceso).
-        copy_secret(pairs, describe_protected)
     }
 }
 

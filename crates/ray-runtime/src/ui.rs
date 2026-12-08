@@ -695,6 +695,20 @@ fn uses_script_world() -> bool {
     cfg!(all(target_os = "macos", not(test)))
 }
 
+/// ¿Se puede abrir con `bridge = "script"` aquí? Se pregunta al VALIDAR las opciones: el
+/// backend de macOS crea la ventana y su delegate antes que el webview, y un `Err` a esas
+/// alturas los dejaría sin soltar.
+fn script_bridge_available() -> Result<(), String> {
+    if !script_bridge_enabled() {
+        return Err(SCRIPT_BRIDGE_WITHDRAWN.to_string());
+    }
+    #[cfg(all(target_os = "macos", not(test)))]
+    if !headless() && !mac::has_content_worlds() {
+        return Err("ui: bridge = \"script\" needs macOS 11 or later".to_string());
+    }
+    Ok(())
+}
+
 const SCRIPT_BRIDGE_WITHDRAWN: &str = "ui: bridge = \"script\" is only available on macOS for now (use \"off\" for a window with foreign web)";
 
 /// Las ventanas (y vistas) cuyo modo script va por mundo aislado: su `user_script` y su
@@ -1089,11 +1103,11 @@ fn parse_view_options(spec: &str) -> Result<ViewOptions, String> {
     if !o.corners.is_empty() && !o.corners.split(',').all(|c| matches!(c.trim(), "tl" | "tr" | "bl" | "br")) {
         return Err(format!("ui: unsupported corners '{}' (a list of tl, tr, bl, br)", o.corners));
     }
-    if o.bridge == "script" && !script_bridge_enabled() {
-        return Err(SCRIPT_BRIDGE_WITHDRAWN.to_string());
+    if o.bridge == "script" {
+        script_bridge_available()?;
     }
     if !matches!(o.bridge.as_str(), "" | "off" | "script") {
-        return Err(format!("ui: unsupported bridge '{}' (\"\", off)", o.bridge));
+        return Err(format!("ui: unsupported bridge '{}' (\"\", off, script)", o.bridge));
     }
     Ok(o)
 }
@@ -2400,11 +2414,11 @@ pub fn apply_extra(opts: &mut WindowOptions, text: &str) -> Result<(), String> {
     if !opts.corners.is_empty() && !opts.corners.split(',').all(|c| matches!(c.trim(), "tl" | "tr" | "bl" | "br")) {
         return Err(format!("ui: unsupported corners '{}' (a list of tl, tr, bl, br)", opts.corners));
     }
-    if opts.bridge == "script" && !script_bridge_enabled() {
-        return Err(SCRIPT_BRIDGE_WITHDRAWN.to_string());
+    if opts.bridge == "script" {
+        script_bridge_available()?;
     }
     if !matches!(opts.bridge.as_str(), "" | "off" | "script") {
-        return Err(format!("ui: unsupported bridge '{}' (\"\", off)", opts.bridge));
+        return Err(format!("ui: unsupported bridge '{}' (\"\", off, script)", opts.bridge));
     }
     if !matches!(opts.menu_bar.as_str(), "" | "show" | "hide") {
         return Err(format!("ui: unsupported menu_bar '{}' (\"\", show, hide)", opts.menu_bar));
@@ -8691,6 +8705,12 @@ mod mac {
         });
     }
 
+    /// ¿Tiene este macOS mundos de contenido (`WKContentWorld`, macOS 11)? Solo mira si la clase
+    /// existe: vale desde cualquier hilo.
+    pub(super) fn has_content_worlds() -> bool {
+        !cls(b"WKContentWorld\0").is_null()
+    }
+
     /// El handler del modo script vive en el mundo aislado y `removeScriptMessageHandlerForName:`
     /// solo quita el del mundo de la página: sin esto el controller seguiría reteniendo al
     /// delegate de una ventana cerrada.
@@ -8914,7 +8934,9 @@ mod mac {
                 // ray-surf #551: en modo script el canal y los scripts van en un mundo
                 // JavaScript propio. La página no tiene `window.webkit.messageHandlers.ray`
                 // ni ve el `window.ray` del script: no hay nada que firmar ni clave que robar.
-                let world: Id = if bridge == "script" {
+                // La misma decisión que tomó la capa común al armar el puente (`uses_script_world`):
+                // si allí fue la clave, aquí el script privado va al mundo de la página.
+                let world: Id = if bridge == "script" && super::uses_script_world() {
                     match script_world() {
                         Some(w) => w,
                         None => {

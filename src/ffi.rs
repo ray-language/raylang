@@ -461,21 +461,21 @@ pub fn library_available(lib: &str) -> bool {
     if lib == "c" || lib == "m" {
         return true;
     }
-    if let Some(l) = handles().lock().unwrap().get(lib) {
-        let _ = l;
+    // ray-daw #514: la MISMA búsqueda que el `extern` (`load_file_lib`: las carpetas `[native]
+    // link_dirs` del proyecto y después los nombres del sistema), y el handle se GUARDA: quien
+    // pregunta es quien va a llamarla, y soltarla descargaría una librería cuyo inicializador
+    // pudo dejar un hilo o un callback apuntando a ella (y lo correría dos veces).
+    let mut map = handles().lock().unwrap();
+    if map.contains_key(lib) {
         return !fallbacks().lock().unwrap().contains(lib);
     }
-    // ray-daw #514: las carpetas `[native] link_dirs` del proyecto primero, como `open_lib`: la
-    // respuesta tiene que ser la del `extern`, que carga de ahí.
-    // SAFETY: cargar una librería ejecuta sus inicializadores; es el mismo contrato que `open_lib`
-    // (quien pregunta por una librería es quien va a llamarla).
-    let in_project = project_link_dirs().iter().any(|dir| {
-        lib_filenames(lib).iter().map(|name| dir.join(name)).any(|file| file.is_file() && unsafe { libloading::Library::new(&file) }.is_ok())
-    });
-    if in_project {
-        return true;
+    match load_file_lib(lib) {
+        Some(l) => {
+            map.insert(lib.to_string(), Box::leak(Box::new(l)));
+            true
+        }
+        None => false,
     }
-    lib_filenames(lib).iter().any(|name| unsafe { libloading::Library::new(name) }.is_ok())
 }
 #[cfg(any(not(feature = "ffi"), target_arch = "wasm32"))]
 pub fn library_available(_lib: &str) -> bool {
@@ -629,14 +629,24 @@ fn this_process() -> Result<libloading::Library, String> {
     }
 }
 
-// Las carpetas `[native] link_dirs` del proyecto del directorio actual (el `ray.toml` más cercano
-// hacia arriba), absolutas. Se leen una vez; vacío si no hay proyecto o no declara ninguna.
+/// El directorio del proyecto que resolvió el CLI (M366), cuando no es el directorio actual: lo
+/// usa el cargador para encontrar `[native] link_dirs`. Solo vale la primera llamada.
+pub fn set_project_dir(dir: std::path::PathBuf) {
+    let _ = PROJECT_DIR.set(dir);
+}
+static PROJECT_DIR: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
+
+// Las carpetas `[native] link_dirs` del proyecto (el que adoptó el CLI o, si no, el del directorio
+// actual: el `ray.toml` más cercano hacia arriba), absolutas. Se leen una vez; vacío si no hay
+// proyecto o no declara ninguna.
 #[cfg(all(feature = "ffi", not(target_arch = "wasm32")))]
 fn project_link_dirs() -> &'static [std::path::PathBuf] {
     static DIRS: std::sync::OnceLock<Vec<std::path::PathBuf>> = std::sync::OnceLock::new();
     DIRS.get_or_init(|| {
-        let Ok(cwd) = std::env::current_dir() else { return Vec::new() };
-        let Some(root) = crate::manifest::Manifest::find(&cwd).and_then(|toml| toml.parent().map(std::path::Path::to_path_buf)) else {
+        // El proyecto que adoptó el CLI (`ray run tools/src/main.ray` desde un directorio sin
+        // `ray.toml`) manda sobre el directorio actual: el mismo que ve `ray build --native`.
+        let Some(start) = PROJECT_DIR.get().cloned().or_else(|| std::env::current_dir().ok()) else { return Vec::new() };
+        let Some(root) = crate::manifest::Manifest::find(&start).and_then(|toml| toml.parent().map(std::path::Path::to_path_buf)) else {
             return Vec::new();
         };
         match crate::manifest::Manifest::load(&root) {
@@ -644,6 +654,27 @@ fn project_link_dirs() -> &'static [std::path::PathBuf] {
             _ => Vec::new(),
         }
     })
+}
+
+// Carga la librería `lib` de un ARCHIVO: primero las carpetas `[native] link_dirs` del proyecto
+// (ray-daw #478: una librería propia, compilada junto a la app; `ray run` la encuentra sin
+// `DYLD_LIBRARY_PATH`/`LD_LIBRARY_PATH`) y después los nombres de plataforma, que resuelve el
+// sistema. `None` si ninguno carga. La comparten `open_lib` y `library_available` (ray-daw #514:
+// eran dos búsquedas y se desviaron).
+#[cfg(all(feature = "ffi", not(target_arch = "wasm32")))]
+fn load_file_lib(lib: &str) -> Option<libloading::Library> {
+    let names = lib_filenames(lib);
+    let in_project = project_link_dirs().iter().flat_map(|dir| names.iter().map(move |name| dir.join(name))).filter(|file| file.is_file());
+    for file in in_project {
+        // SAFETY: cargar una librería puede ejecutar sus inicializadores; es el contrato del FFI
+        // (declarar la extern fn, o preguntar por su librería, es el acto consciente de abrir la
+        // puerta).
+        if let Ok(l) = unsafe { libloading::Library::new(&file) } {
+            return Some(l);
+        }
+    }
+    // SAFETY: el mismo contrato que arriba.
+    names.iter().find_map(|name| unsafe { libloading::Library::new(name) }.ok())
 }
 
 // Abre (o recupera de caché) el handle de la librería `lib`. Prueba los nombres de plataforma y, si
@@ -654,34 +685,7 @@ fn open_lib(lib: &str) -> Result<&'static libloading::Library, String> {
     if let Some(l) = map.get(lib) {
         return Ok(l);
     }
-    let mut opened: Option<libloading::Library> = None;
-    // ray-daw #478: primero las carpetas `[native] link_dirs` del proyecto (una librería propia,
-    // compilada junto a la app): `ray run` la encuentra sin `DYLD_LIBRARY_PATH`/`LD_LIBRARY_PATH`.
-    'dirs: for dir in project_link_dirs() {
-        for name in lib_filenames(lib) {
-            let file = dir.join(&name);
-            if !file.is_file() {
-                continue;
-            }
-            // SAFETY: el mismo contrato que abajo.
-            if let Ok(l) = unsafe { libloading::Library::new(&file) } {
-                opened = Some(l);
-                break 'dirs;
-            }
-        }
-    }
-    for name in lib_filenames(lib) {
-        if opened.is_some() {
-            break;
-        }
-        // SAFETY: cargar una librería puede ejecutar sus inicializadores; es el contrato del FFI
-        // (declarar la extern fn es el acto consciente de abrir la puerta).
-        if let Ok(l) = unsafe { libloading::Library::new(&name) } {
-            opened = Some(l);
-            break;
-        }
-    }
-    let l = match opened {
+    let l = match load_file_lib(lib) {
         Some(l) => l,
         // Handle global del proceso: símbolos ya cargados (libc/libm que enlaza el propio binario).
         None => {

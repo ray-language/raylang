@@ -24460,3 +24460,22 @@ el aviso de negativa dice también qué página había arriba; `[android] record
 micrófono como no requerido; y el handbook avisa de que la app de desarrollo declara siempre
 cámara y micrófono. Queda sin resolver, por raro: si la Activity se recrea con el diálogo de
 permiso abierto (pantalla dividida, plegar), la petición de la página recargada se niega.
+
+## 521. `ffi.library_available` y `--notary none` (ray-daw #514, #515, dic 2026)
+
+**#514.** `library_available` y el cargador de los `extern` tenían cada uno su búsqueda, y al
+añadir `[native] link_dirs` (§480) solo se tocó la del cargador: la pregunta decía `false` para
+una librería que la llamada sí cargaba. Ahora hay una sola (`load_file_lib`). La revisión previa
+a la release señaló dos cosas del primer arreglo. Una: abría la librería del proyecto y la
+soltaba, así que su inicializador corría dos veces y un hilo o un callback que dejara quedaba
+apuntando a memoria descargada; ahora el handle se guarda, que además es lo que dice el contrato
+(«quien pregunta es quien va a llamarla»). Dos: el proyecto se buscaba solo desde el directorio
+actual, y `ray run tools/src/main.ray` desde un directorio sin `ray.toml` no encontraba las
+carpetas; el CLI le pasa ahora al cargador el proyecto que adoptó. Límite que se queda: el helper
+del binario nativo pregunta al sistema por el nombre, y una librería enlazada estáticamente
+(`.a` en `link_dirs`) responde `false` aunque el `extern` funcione.
+
+**#515.** `--notary none` (o `""`, o `RAY_NOTARY_PROFILE=none`) apaga la notarización como
+`--sign none` apaga la firma. Como antes ese valor fallaba con ruido (notarytool no encontraba el
+perfil `none`) y ahora publicaría sin notarizar en silencio, `ray bundle` escribe una línea cuando
+el proyecto declara un perfil y se ha apagado.

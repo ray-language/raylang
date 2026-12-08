@@ -64,6 +64,19 @@ fn the_vm_loads_a_project_library_from_link_dirs() {
     let _ = std::fs::remove_dir_all(d);
 }
 
+/// Desde FUERA del proyecto (un directorio sin `ray.toml`), con el archivo por su ruta: el
+/// cargador usa el proyecto que adoptó el CLI, no el directorio actual.
+#[test]
+fn the_vm_finds_link_dirs_when_run_from_outside_the_project() {
+    let Some(d) = project("outside") else { return };
+    let outside = std::env::temp_dir().join(format!("ray_link_dirs_cwd_{}", std::process::id()));
+    std::fs::create_dir_all(&outside).unwrap();
+    let (out, err, ok) = run(&outside, BIN, &["run", d.join("src/main.ray").to_str().unwrap()]);
+    assert!(ok && out == "true\n42\n", "{out}{err}");
+    let _ = std::fs::remove_dir_all(outside);
+    let _ = std::fs::remove_dir_all(d);
+}
+
 #[test]
 fn a_native_build_links_a_project_library_from_link_dirs() {
     if !has("rustc") {

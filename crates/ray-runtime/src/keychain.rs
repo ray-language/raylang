@@ -386,6 +386,16 @@ mod native {
     }
 
     pub fn set(service: &str, account: &str, secret: &str) -> Result<(), String> {
+        set_plain(service, account, secret)?;
+        // ray-giftcard #566: en macOS el protegido vive en otro almacén. Si quedara, `get`
+        // daría el nuevo y `get_protected` el viejo. En iOS es el mismo ítem: lo actualizó
+        // `SecItemUpdate` y sigue protegido. Sin grupo de llavero no hay nada que retirar.
+        #[cfg(target_os = "macos")]
+        let _ = delete_protected(service, account);
+        Ok(())
+    }
+
+    fn set_plain(service: &str, account: &str, secret: &str) -> Result<(), String> {
         let (query, _s, _a) = base(service, account)?;
         let v = cf_data(secret.as_bytes())?;
         // SAFETY: estáticos de Security; diccionarios propios vivos durante las llamadas.
@@ -431,7 +441,9 @@ mod native {
         let protected = match delete_protected(service, account) {
             Ok(found) => found,
             Err(st) if st == ERR_SEC_MISSING_ENTITLEMENT => false,
-            Err(st) => return Err(describe(st)),
+            // El corriente ya se borró: decir `Err` ahora sería decir que no se borró nada.
+            Err(_) if plain => false,
+            Err(st) => return Err(describe_protected(st)),
         };
         Ok(plain || protected)
     }
@@ -496,10 +508,29 @@ mod native {
             }
             Cf(ac)
         };
-        // Reemplazar: fuera lo que hubiera, protegido o no. Actualizar un secreto protegido
-        // pediría identificarse solo para escribir, y uno sin proteger quedaría como estaba.
-        // Primero el protegido: sin grupo de acceso falla aquí, antes de tocar el que hubiera
-        // sin proteger (que si no se perdería sin haber guardado nada).
+        let add_protected = |account: &Cf, value: &Cf| -> Result<OSStatus, String> {
+            let mut pairs = protected_base(&s, account).to_vec();
+            // SAFETY: estáticos de Security; valores propios vivos durante la llamada.
+            unsafe {
+                pairs.push((kSecValueData, value.0));
+                pairs.push((kSecAttrAccessControl, access.0));
+                let add = cf_dict(&pairs)?;
+                Ok(SecItemAdd(add.0, std::ptr::null_mut()))
+            }
+        };
+        // Reemplazar exige borrar antes (actualizar un secreto protegido pediría identificarse
+        // solo para escribir, y en iOS el corriente es el mismo ítem). Para no perder lo que
+        // había si después no se puede guardar —sin grupo de llavero, sin código en el
+        // dispositivo—, se comprueba primero con un ítem de prueba, bajo otra cuenta, que este
+        // programa SÍ puede guardar un secreto protegido. Solo entonces se toca el de verdad.
+        let probe_name = format!("{account}\u{1f}ray-probe");
+        let probe = cf_str(&probe_name)?;
+        let _ = delete_protected(service, &probe_name);
+        let st = add_protected(&probe, &cf_data(b"")?)?;
+        if st != 0 {
+            return Err(describe_protected(st));
+        }
+        let _ = delete_protected(service, &probe_name);
         if let Err(st) = delete_protected(service, account) {
             return Err(describe_protected(st));
         }
@@ -509,16 +540,9 @@ mod native {
         if st != 0 && st != ERR_SEC_ITEM_NOT_FOUND {
             return Err(describe(st));
         }
-        let mut pairs = protected_base(&s, &a).to_vec();
-        // SAFETY: estáticos de Security; valores propios vivos durante la llamada.
-        unsafe {
-            pairs.push((kSecValueData, v.0));
-            pairs.push((kSecAttrAccessControl, access.0));
-            let add = cf_dict(&pairs)?;
-            match SecItemAdd(add.0, std::ptr::null_mut()) {
-                0 => Ok(()),
-                st => Err(describe_protected(st)),
-            }
+        match add_protected(&a, &v)? {
+            0 => Ok(()),
+            st => Err(describe_protected(st)),
         }
     }
 

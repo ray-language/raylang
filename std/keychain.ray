@@ -45,13 +45,17 @@ pub fn delete(service: string, account: string) -> Result<bool, string> {
 /// must have a passcode. The secret survives enrolling new fingerprints or faces, and it never
 /// leaves the device (no iCloud Keychain, no backup to another device). Read it with
 /// `get_protected`; a plain `get` of a protected secret makes the system ask without a reason,
-/// or fails. With `RAY_KEYCHAIN_FILE` it behaves like `set` (tests).
+/// or fails. Nothing is lost if it cannot be stored: it first checks, with a throwaway item,
+/// that this program can store a protected secret at all. With `RAY_KEYCHAIN_FILE` it behaves
+/// like `set` (tests).
 pub fn set_protected(service: string, account: string, secret: string) -> Result<int, string> {
     let r = __keychain("set_protected", service, account, secret);
     if (r[0] == "ok") { Result.Ok(0) } else { Result.Err(r[1]) }
 }
 
-/// Reads a secret stored with `set_protected`. The system shows its dialog with `reason` (a
+/// Reads a secret stored with `set_protected` (it reads whatever is under that name: on iOS a
+/// secret stored with plain `set` comes back without a question, so store with `set_protected`
+/// what must be guarded). The system shows its dialog with `reason` (a
 /// short sentence saying why, e.g. `"Unlock your gift cards"`; it must not be empty) and returns
 /// the secret only if the owner authenticates: `Ok(Some(secret))`, `Ok(None)` when there is
 /// none, `Err("keychain: cancelled")` when the user dismisses the dialog, and another `Err` when

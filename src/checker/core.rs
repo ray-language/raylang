@@ -49,6 +49,7 @@ impl Checker {
             uint_literal_sites: HashMap::new(),
             builtin_value_sites: HashMap::new(),
             print_show_sites: HashMap::new(),
+            default_show_sites: HashMap::new(),
             default_show_fns: Default::default(),
             traits: HashMap::new(),
             methods: HashMap::new(),
@@ -2353,10 +2354,11 @@ impl Checker {
                 if seen.contains(&key) {
                     return false;
                 }
+                // `seen` son los tipos ya VISITADOS, no el camino: sin quitarlos al volver. Con
+                // una familia de tipos que se referencian entre sí (un AST), recorrer cada
+                // camino simple es factorial; la alcanzabilidad no lo necesita.
                 seen.push(key);
-                let reaches = self.member_types(t).iter().any(|m| self.default_show_reaches_tuple(m, line, seen));
-                seen.pop();
-                reaches
+                self.member_types(t).iter().any(|m| self.default_show_reaches_tuple(m, line, seen))
             }
             _ => false,
         }
@@ -2382,10 +2384,9 @@ impl Checker {
                 } else if !self.structs.contains_key(n) && !self.enums.contains_key(n) {
                     return false;
                 }
+                // Visitados, como arriba: un tipo ya visto no vuelve a recorrerse.
                 seen.push(key);
-                let ok = self.member_types(t).iter().all(|m| self.default_show_supported(m, line, seen));
-                seen.pop();
-                ok
+                self.member_types(t).iter().all(|m| self.default_show_supported(m, line, seen))
             }
             _ => false,
         }
@@ -2972,6 +2973,16 @@ impl Checker {
                 Ok(ret) => {
                     let ret = self.resolve_type(&ret);
                     self.builtin_value_sites.insert((expr.line, expr.col), (b.name.to_string(), params.clone(), ret.clone()));
+                    // IDEAS §129: `xs.map(to_string)` sobre un tipo con tuplas dentro. El closure
+                    // que envuelve al builtin llama a `to_string($bv0)` en ESTA posición; con el
+                    // sitio registrado, la bajada lo cambia por la forma compuesta.
+                    if b.name == "to_string"
+                        && let [p] = params.as_slice()
+                        && matches!(p, Type::Struct(_, _) | Type::Enum(_, _))
+                        && let Some(dict) = self.default_show_dict(p, expr.line, expr.col)
+                    {
+                        self.default_show_sites.insert((expr.line, expr.col), dict);
+                    }
                     Ok(Type::Fn(params, Box::new(ret)))
                 }
                 Err((_, msg)) => Err(self.err(expr.line, expr.col, format!(
@@ -4188,6 +4199,17 @@ impl Checker {
         let mut all_args = Vec::with_capacity(args.len() + 1);
         all_args.push(object.clone());
         all_args.extend_from_slice(args);
+        // IDEAS §129: `x.to_string()` sobre un struct o un enum sin `Show` con una tupla dentro:
+        // la misma forma compuesta que `to_string(x)` (la bajada de sitios la aplica antes que
+        // la de UFCS).
+        if target == "to_string"
+            && args.is_empty()
+            && matches!(recv_ty, Type::Struct(_, _) | Type::Enum(_, _))
+            && type_key_of(recv_ty).is_some_and(|k| self.visible_method(&k, "show", line).is_none())
+            && let Some(dict) = self.default_show_dict(recv_ty, line, col)
+        {
+            self.default_show_sites.insert((line, col), dict);
+        }
         let ty = self.check_named_call_recv(&target, &all_args, line, col, None, recv_ty)?;
         // M10.2g: hover del **método UFCS** en su nombre — la firma de la función libre resuelta
         // (map/filter/fold, funciones propias). Los builtins (len/trim/…) no tienen FnSig → se omiten.
@@ -4434,7 +4456,7 @@ impl Checker {
             if matches!(at, Type::Struct(_, _) | Type::Enum(_, _))
                 && let Some(dict) = self.default_show_dict(&at, line, col)
             {
-                self.print_show_sites.insert((line, col), dict);
+                self.default_show_sites.insert((line, col), dict);
                 return Ok(Type::String);
             }
             // #359: `to_string(p)` (y `"${p}"`) con `p: P` y `P: Show` es `p.show()`: se llama al

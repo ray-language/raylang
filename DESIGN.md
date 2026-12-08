@@ -24655,3 +24655,43 @@ uno que no existe, borrar y volver a leer dan lo esperado. **Sin comprobar: el d
 simulador no hace cumplir el control de acceso del llavero (devuelve el secreto sin preguntar,
 con Face ID dado de alta o sin él), y en macOS hace falta una app firmada con el entitlement de
 llavero y su perfil. Falta un iPhone real: ver el diálogo con el motivo, cancelar y fallar.
+
+## 527. Revisión previa a la 1.27.130, primera tanda
+
+`/code-review high` sobre `4c045c61..HEAD` (la pista del enlazador, las dos diferencias
+VM/nativo, el puente de script en macOS y el llavero protegido). Diez hallazgos; tres
+reproducidos por el revisor con el binario.
+
+**La forma por defecto con tuplas (§524).**
+- *Tiempo factorial.* Decidir si un tipo alcanza una tupla recorría cada camino simple del grafo
+  de tipos (`seen` con push y pop). Diez structs que se referencian entre sí: un segundo de
+  `ray check`; trece, no terminaba. `seen` pasa a ser un conjunto de visitados: la
+  alcanzabilidad no necesita más. Test con cuarenta tipos.
+- *ICE con `"${to_string(h)}"`.* El sitio se registraba por posición y una interpolación
+  comparte la suya con su operando: se envolvían la conversión de fuera y la de dentro, y la
+  función del tipo recibía un texto. Los sitios de `to_string` tienen ahora su propio mapa, y
+  la de fuera se deja si su operando es otra conversión a texto en la misma posición.
+- *Lo que seguía divergiendo.* `h.to_string()` (el sitio no se bajaba: esta bajada corre antes
+  que la de UFCS y solo miraba un callee identificador) y `xs.map(to_string)` (el builtin como
+  valor): hechos. `fn dump<T>(x: T) { print(x); }` no: el tipo no se conoce en el sitio. Queda
+  como límite en SPEC §10.1, que seguía diciendo el límite viejo.
+
+**El puente de script en mundo aislado (§525).**
+- *Arrastre y zoom.* El shim completo lleva el oyente de `data-ray-drag`, y el DOM es
+  compartido: la página podía mover y maximizar la ventana con un `mousedown` sintético. En
+  este modo esas dos órdenes se descartan.
+- *Ids de petición.* El contador del shim empieza en 1 en cada documento; una respuesta tardía a
+  la petición 1 del documento anterior resolvía la petición 1 del nuevo, y la página decide
+  cuándo se navega. En el mundo aislado el contador arranca al azar por documento.
+
+**El llavero protegido (§526).**
+- *Perder el secreto anterior.* `set_protected` borraba antes de añadir; si el añadir fallaba
+  (un iPhone sin código), el token que hubiera se perdía. Ahora comprueba primero, con un ítem
+  de prueba bajo otra cuenta, que el programa puede guardar un secreto protegido.
+- *`set` corriente tras `set_protected` en macOS* dejaba el protegido viejo en el otro almacén:
+  `set` lo retira. *`delete`* ya no devuelve `Err` por un fallo del segundo almacén cuando el
+  corriente sí se borró.
+- *Sin cambiar, documentado:* `get_protected` lee lo que haya bajo ese nombre; en iOS, un
+  secreto guardado con `set` corriente sale sin preguntar.
+
+**Documentos.** SPEC §10.1 y el inventario de `unsafe` de SECURITY.

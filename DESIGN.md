@@ -24505,3 +24505,36 @@ cada enlazador (ld de Apple en sus dos redacciones, GNU ld, lld, MSVC) y dice la
 clave. No se sustituye el error del enlazador: se añade una línea `hint:` debajo, como con las
 herramientas. La vía de `rustc` pelado (`--without mimalloc,ahash,fibers`) no captura el log y
 se queda sin la pista.
+
+## 523. Nativo: el índice fuera de rango lleva su posición (IDEAS §123, dic 2026)
+
+La VM decía `runtime error at 39:22: index 10 out of range (length 10)`; el binario nativo, que
+es el que corre en producción, solo el mensaje. `panic` y `assert` ya llevaban la posición
+(`__ray_rt_err_at`); el indexado no, por la duda de si engordaría el camino caliente.
+
+`__ray_idx` y `__ray_index_err` reciben un tercer argumento, `at: &'static str`, con la etiqueta
+que ya usan `panic` y `assert` (`position_label`: `módulo:línea:columna`, con las bandas del
+loader). `__ray_idx` sigue siendo `inline(always)` con una comparación sin signo; la cadena es
+una constante del binario y solo se toca en la rama fría. Lo llevan los seis sitios de emisión:
+lectura (por guarda izada, por variable local y general), escritura, cadena, `bytes` y el split
+fusionado. La posición es la del `Index` (donde empieza el arreglo), la misma que da la VM.
+
+**Medición** (`--release`, mínimo de 9 corridas alternadas, antes = 1.27.129):
+
+| Banco | Antes ms | Después ms | Tamaño |
+|---|---|---|---|
+| grid | 14,7 | 14,6 | +0,02 % |
+| matrixmul | 9,0 | 8,9 | +0,02 % |
+| sortst | 172,1 | 173,0 | +0,02 % |
+| queens | 10,4 | 10,3 | +0,02 % |
+| bytesum | 29,6 | 29,5 | 0 |
+| arrays | 4,6 | 4,7 | 0 |
+| arr_while | 5,3 | 5,3 | 0 |
+| bytes_index | 5,0 | 4,8 | +0,02 % |
+| str_index | 39,2 | 38,1 | +0,02 % |
+
+Las diferencias de tiempo están dentro del ruido (los bancos cortos los domina el arranque), así
+que no hace falta la alternativa de llevarla solo sin `--release`. Un `try_call` que captura el
+error sigue recibiendo solo el mensaje, como en la VM.
+
+Lo otro de §123 (`T: Eq` instanciado con un arreglo) sigue pendiente.

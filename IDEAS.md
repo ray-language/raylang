@@ -4702,7 +4702,8 @@ regresiones. Se anotan para decidir con calma, no se han tocado.
    bajo — hay diagnóstico claro y rodeo (`a == b` directo sobre el arreglo sí compila). **Coste**:
    medio — emitir los impls de `Eq`/`Show`/`Ord` del prelude para `[T]`/`Map` como funciones
    genéricas. Clasificación: superficie del nativo, no bloquea nada.
-2. **El error de índice fuera de rango no lleva posición en nativo.** La VM dice `runtime error at
+2. ✅ HECHO (DESIGN §523): la posición va siempre, también en `--release`; medido, no cuesta.
+   **El error de índice fuera de rango no lleva posición en nativo.** La VM dice `runtime error at
    39:22: index 10 out of range (length 10)` con la línea de fuente; el nativo, `runtime error:
    index 10 out of range (length 10)`. `panic`/`assert` sí la llevan (`__ray_rt_err_at`).
    **Impacto**: de diagnóstico, en producción (que es donde corre el nativo). **Coste**: pasar la

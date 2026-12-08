@@ -1079,12 +1079,14 @@ impl Transpiler {
                         // izarlos evita el doble borrow del RefCell (leer + mutar a la vez = panic).
                         // Dentro de un bucle izado el arreglo ya está prestado (`borrow_mut`): se
                         // escribe por su guarda. Índice y valor, a temporales antes, como siempre.
+                        // IDEAS §123: la posición del indexado, para el error fuera de rango (como la VM).
+                        let at = crate::transpile::position_label(target.line, target.col);
                         if let Some(guard) = self.hoisted_guard(array) {
                             out.push_str("{ let __rt_idx = ");
                             self.emit_expr(out, index)?;
                             out.push_str("; let __rt_rhs = ");
                             self.emit_expr(out, value)?;
-                            writeln!(out, "; let __rt_k = __ray_idx(__rt_idx, {guard}.len()); {guard}[__rt_k] = __rt_rhs; }}").unwrap();
+                            writeln!(out, "; let __rt_k = __ray_idx(__rt_idx, {guard}.len(), {at:?}); {guard}[__rt_k] = __rt_rhs; }}").unwrap();
                             return Ok(());
                         }
                         out.push_str("{ let __rt_arr = ");
@@ -1093,7 +1095,7 @@ impl Transpiler {
                         self.emit_expr(out, index)?;
                         out.push_str("; let __rt_rhs = ");
                         self.emit_expr(out, value)?;
-                        out.push_str("; let mut __rt_b = __rt_arr.borrow_mut(); let __rt_k = __ray_idx(__rt_idx, __rt_b.len()); __rt_b[__rt_k] = __rt_rhs; }\n");
+                        writeln!(out, "; let mut __rt_b = __rt_arr.borrow_mut(); let __rt_k = __ray_idx(__rt_idx, __rt_b.len(), {at:?}); __rt_b[__rt_k] = __rt_rhs; }}").unwrap();
                     }
                     ExprKind::Field { object, name } => {
                         // Orden de la VM (SetField consume objeto, valor): objeto ANTES que el valor.
@@ -2023,6 +2025,8 @@ impl Transpiler {
                 }
             }
             ExprKind::Index { array, index } => {
+                // IDEAS §123: la posición del indexado, para el error fuera de rango (como la VM).
+                let at = crate::transpile::position_label(e.line, e.col);
                 match self.type_of(array)? {
                     // string: `s[i]` → el carácter en la posición i (por carácter, como la VM).
                     // M223: vía `__ray_char_at` (caché por cadena: O(1) amortizado, ver runtime.rs);
@@ -2034,7 +2038,7 @@ impl Transpiler {
                         self.emit_expr(out, array)?;
                         out.push_str("); let __rt_i: i64 = ");
                         self.emit_expr(out, index)?;
-                        out.push_str("; __ray_char_at(__rt_s, __rt_i).unwrap_or_else(|| __ray_index_err(__rt_i, __rt_s.chars().count())) }");
+                        write!(out, "; __ray_char_at(__rt_s, __rt_i).unwrap_or_else(|| __ray_index_err(__rt_i, __rt_s.chars().count(), {at:?})) }}").unwrap();
                     }
                     // bytes: `b[i]` → el octeto como int (Rc<[u8]>, sin borrow); OOB = pánico (~error de la VM).
                     // Paréntesis: el `as i64` no puede ir seguido de un método (p. ej. `.ray_show()`).
@@ -2043,7 +2047,7 @@ impl Transpiler {
                         self.emit_expr(out, array)?;
                         out.push_str("; let __rt_i: i64 = ");
                         self.emit_expr(out, index)?;
-                        out.push_str("; __rt_a[__ray_idx(__rt_i, __rt_a.len())] as i64 })");
+                        write!(out, "; __rt_a[__ray_idx(__rt_i, __rt_a.len(), {at:?})] as i64 }})").unwrap();
                     }
                     // arreglo/Map: `a[i]` → el elemento (clon al leer; a través del RefCell).
                     _ => {
@@ -2054,7 +2058,7 @@ impl Transpiler {
                         {
                             write!(
                                 out,
-                                "{p}_{k}.clone().unwrap_or_else(|| __ray_index_err({k}i64, {p}_len as usize))",
+                                "{p}_{k}.clone().unwrap_or_else(|| __ray_index_err({k}i64, {p}_len as usize, {at:?}))",
                                 p = prefix,
                                 k = k
                             )
@@ -2069,7 +2073,7 @@ impl Transpiler {
                             _ if let Some(guard) = self.hoisted_guard(array) => {
                                 write!(out, "{guard}[__ray_idx(").unwrap();
                                 self.emit_expr(out, index)?;
-                                write!(out, ", {guard}.len())].clone()").unwrap();
+                                write!(out, ", {guard}.len(), {at:?})].clone()").unwrap();
                             }
                             // N6a: receptor = variable local (no celda) → `x.borrow()` directo, sin el
                             // `Rc::clone` intermedio (`borrow` toma &self; el clon solo movía refcounts).
@@ -2078,7 +2082,7 @@ impl Transpiler {
                             {
                                 out.push_str("{ let __rt_i: i64 = ");
                                 self.emit_expr(out, index)?;
-                                write!(out, "; let __rt_b = {}.borrow(); __rt_b[__ray_idx(__rt_i, __rt_b.len())].clone() }}", mangle(name)).unwrap();
+                                write!(out, "; let __rt_b = {}.borrow(); __rt_b[__ray_idx(__rt_i, __rt_b.len(), {at:?})].clone() }}", mangle(name)).unwrap();
                             }
                             _ => {
                                 // Orden de la VM: arreglo, luego índice. M391: un const arreglo de
@@ -2089,7 +2093,7 @@ impl Transpiler {
                                 }
                                 out.push_str("; let __rt_i: i64 = ");
                                 self.emit_expr(out, index)?;
-                                out.push_str("; let __rt_b = __rt_a.borrow(); __rt_b[__ray_idx(__rt_i, __rt_b.len())].clone() }");
+                                write!(out, "; let __rt_b = __rt_a.borrow(); __rt_b[__ray_idx(__rt_i, __rt_b.len(), {at:?})].clone() }}").unwrap();
                             }
                         }
                     }

@@ -4,7 +4,7 @@ Todas las versiones notables de raylang. El formato sigue el espíritu de
 [Keep a Changelog](https://keepachangelog.com/) y el versionado es
 [SemVer](https://semver.org/) (la versión del lenguaje y la de la stdlib van juntas; ver `SPEC.md` §12).
 
-## 1.27.129 — 2026-12-07
+## 1.27.129 — 2026-12-08
 
 - **`ffi.library_available` mira en `[native] link_dirs`** (ray-daw #514): con `ray run` devolvía
   `false` para una biblioteca del proyecto que el `extern` sí cargaba desde esas carpetas. Usa la

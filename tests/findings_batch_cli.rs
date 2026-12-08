@@ -1433,6 +1433,13 @@ fn main() {
     print(Own { t: (1, 2) });
     print(Holds { o: Own { t: (1, 2) }, t: (3, 4) });
     eprint(h);
+    // Una interpolación comparte posición con su operando: la conversión de dentro es la
+    // que lleva el tipo (antes la de fuera se envolvía también y la VM moría con un ICE).
+    print("a=${to_string(h)}");
+    print("b=${h.to_string()}");
+    print(h.to_string());
+    print([h, h].map(to_string));
+    print("c=${E.A((5, "v"))} d=${h}");
 }
 "#,
     )
@@ -1447,7 +1454,35 @@ fn main() {
          W { v: (1, 2) }\nW { v: H { t: (1, z) } }\n\
          Tree.Node((1, 2), [Tree.Node((3, 4), []), Tree.Leaf])\n\
          Seg { a: (0, 1), b: (2, 3) }\n\
-         P { a: 7 }\nown\nHolds { o: Own { t: (1, 2) }, t: (3, 4) }\n",
+         P { a: 7 }\nown\nHolds { o: Own { t: (1, 2) }, t: (3, 4) }\n\
+         a=H { t: (1, z) }\nb=H { t: (1, z) }\nH { t: (1, z) }\n\
+         [H { t: (1, z) }, H { t: (1, z) }]\nc=E.A((5, v)) d=H { t: (1, z) }\n",
     );
+}
+
+/// IDEAS §129, revisión previa a la 1.27.130: decidir si la forma por defecto de un tipo alcanza
+/// una tupla recorre el grafo de tipos. Con una familia de structs que se referencian entre sí
+/// (un AST) y recorriendo cada camino simple, el tiempo era factorial: 10 tipos, un segundo; 13,
+/// no terminaba. Aquí 40, con y sin tupla: tiene que comprobarse al momento.
+#[test]
+fn checking_the_default_form_of_a_family_of_types_is_not_factorial() {
+    let d = tmp("default_show_family");
+    let n = 40;
+    let mut src = String::new();
+    for i in 0..n {
+        let fields: Vec<String> = (0..n).map(|j| format!("f{j}: [S{j}]")).collect();
+        let last = if i == n - 1 { ", t: (int, int)" } else { "" };
+        src.push_str(&format!("struct S{i} {{ {}{last} }}\n", fields.join(", ")));
+    }
+    let empty: Vec<String> = (0..n).map(|j| format!("f{j}: []")).collect();
+    src.push_str(&format!(
+        "fn main() {{\n    let s = S0 {{ {} }};\n    print(\"${{s}}\".len() > 0);\n    print(s);\n}}\n",
+        empty.join(", ")
+    ));
+    std::fs::write(d.join("prog.ray"), src).unwrap();
+    let started = std::time::Instant::now();
+    let (out, err, code) = ray(&d, &["check", "prog.ray"]);
+    assert_eq!(code, 0, "{out}{err}");
+    assert!(started.elapsed() < std::time::Duration::from_secs(20), "tardó {:?}", started.elapsed());
 }
 

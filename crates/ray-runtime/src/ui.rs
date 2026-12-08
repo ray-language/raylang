@@ -811,10 +811,25 @@ fn injects_shim(id: i64) -> bool {
 
 /// ¿Se descarta sin mirar lo que la página de `id` mandó por el canal nativo? Sí con el puente
 /// apagado, y en modo script todo lo que no venga firmado: ni mensajes, ni órdenes de arrastre
-/// o zoom, ni sueltas.
+/// o zoom, ni sueltas. En mundo aislado no hay firma y los mensajes solo pueden venir del
+/// script, pero las órdenes de arrastre y zoom las dispara un oyente del DOM, que la página
+/// comparte (`data-ray-drag` y un `mousedown` sintético): ahí se descartan siempre.
 #[allow(dead_code)] // en headless nadie recibe del canal nativo
 fn drops_page_message(id: i64, body: &str) -> bool {
+    if in_script_world(id) && (body == SHIM_DRAG || body == SHIM_ZOOM) {
+        return true;
+    }
     accepted_page_message(id, body).is_none()
+}
+
+/// El shim para el mundo aislado del modo script: el de siempre, salvo que el contador de
+/// peticiones arranca en un número al azar en cada documento. Con el `n=0` de fábrica, la
+/// respuesta tardía a la petición 1 del documento anterior resolvería la petición 1 del nuevo
+/// (la página decide cuándo se navega): el script recibiría, sobre otra página, un dato que
+/// era para la de antes. `Date` y `Math` son los del mundo aislado: la página no los toca.
+#[allow(dead_code)] // solo macOS inyecta en un mundo aislado
+fn script_world_shim(shim: &str) -> String {
+    shim.replacen("var p={},n=0;", "var p={},n=(Date.now()%1000000000)*1000000+((Math.random()*1000000)|0);", 1)
 }
 
 /// Lo que cuenta de un mensaje que la página de `id` mandó por el canal nativo: nada con el
@@ -8938,6 +8953,7 @@ mod mac {
                 } else {
                     super::RAY_JS_SHIM.to_string()
                 };
+                let shim_src = if world.is_null() { shim_src } else { super::script_world_shim(&shim_src) };
                 let script = init_script(
                     alloc(cls(b"WKUserScript\0"), sel(b"alloc\0")),
                     sel(b"initWithSource:injectionTime:forMainFrameOnly:\0"),
@@ -16860,6 +16876,30 @@ window.chrome.webview.postMessageWithAdditionalObjects('\u001fray-drop:'+Math.ro
 #[cfg(test)]
 mod private_bridge_tests {
     use super::*;
+
+    /// ray-surf #551, mundo aislado: el shim que se inyecta ahí numera las peticiones desde un
+    /// punto al azar en cada documento (la respuesta tardía de un documento anterior no puede
+    /// caer en una petición del nuevo), y lo demás es el shim de siempre.
+    #[test]
+    fn the_isolated_world_shim_starts_its_request_ids_at_random() {
+        let shim = script_world_shim(RAY_JS_SHIM);
+        assert!(RAY_JS_SHIM.contains("var p={},n=0;"), "el shim de fábrica cuenta desde cero");
+        assert!(!shim.contains("n=0;") && shim.contains("n=(Date.now()%1000000000)*1000000+((Math.random()*1000000)|0);"), "{shim}");
+        assert_eq!(shim.len(), RAY_JS_SHIM.len() + "(Date.now()%1000000000)*1000000+((Math.random()*1000000)|0)".len() - 1);
+    }
+
+    /// En mundo aislado no hay clave: pasan los mensajes (solo el script puede mandarlos), pero
+    /// las órdenes de arrastre y zoom no, porque las dispara un oyente del DOM compartido.
+    #[test]
+    fn an_isolated_world_window_drops_drag_and_zoom_orders() {
+        let id = 987_654_321;
+        script_worlds().lock().unwrap().insert(id);
+        assert!(drops_page_message(id, SHIM_DRAG) && drops_page_message(id, SHIM_ZOOM));
+        assert!(!drops_page_message(id, "hello") && !drops_page_message(id, "\u{1}q\u{1}7\u{1}ask"));
+        forget_window(id);
+        closed_ids().lock().unwrap().remove(&id);
+        assert!(!in_script_world(id) && !drops_page_message(id, SHIM_DRAG));
+    }
 
     /// Una página hostil que intenta hacerse con la clave o con el `send` privado: corre código
     /// suyo dentro de las funciones privadas (getters en `Object.prototype`) y mira

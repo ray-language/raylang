@@ -224,6 +224,15 @@ programa, el shim (`window.ray`) y el manejador de mensajes viven en un mundo Ja
   y `Promise`, poner setters en `Object.prototype` y reescribir el documento con
   `document.open()`: al programa solo le llegan los mensajes del script y la página no recibe
   nada.
+- **Dos cosas que el DOM compartido obligó a cerrar** (revisión previa a la 1.27.130). Las
+  órdenes de arrastre y zoom de la ventana las dispara un oyente del DOM (`data-ray-drag`), y
+  la página puede fabricar ese atributo y el clic: en este modo se descartan. Y el contador de
+  peticiones del shim arranca en un número al azar en cada documento: con el de fábrica, una
+  respuesta tardía a la petición 1 de la página anterior resolvería la petición 1 de la nueva.
+- **`unsafe`** (`crates/ray-runtime/src/ui.rs`, macOS): `script_world`, `evaluate` y
+  `remove_world_handler` mandan mensajes de `WKContentWorld` y de `WKUserContentController`
+  con `objc_msgSend` moldeado a su firma, en el hilo principal y sobre objetos vivos, como el
+  resto del backend.
 
 Lo que sigue describe el mecanismo anterior, de clave, que sigue retirado y es el único
 posible en Windows (WebView2 no tiene mundos aislados). La revisión previa a la
@@ -315,8 +324,10 @@ dispositivo en cada lectura, y enseña su diálogo con el motivo que da la app.
   dispositivo se identifique en ese momento, aunque el código de la app esté alterado o se
   salte sus propias comprobaciones. No se sincroniza con iCloud ni pasa a otro dispositivo en
   una copia, y desaparece si se quita el código del dispositivo.
-- **Qué no garantiza.** Una vez leído, el secreto está en la memoria del programa como
-  cualquier otro valor. No distingue personas: vale cualquier huella o cara dada de alta, y el
+- **Qué no garantiza.** `get_protected` lee lo que haya bajo ese nombre: en iOS, donde los dos
+  comparten almacén, un secreto guardado con `set` corriente sale sin preguntar. La garantía es
+  de lo que guardó `set_protected`. Una vez leído, el secreto está en la memoria del programa
+  como cualquier otro valor. No distingue personas: vale cualquier huella o cara dada de alta, y el
   código (`UserPresence`; se eligió que sobreviva a dar de alta huellas nuevas en vez de
   invalidarse). `RAY_KEYCHAIN_FILE` lo guarda como un secreto corriente, en claro.
 - **Dónde no existe.** Linux, Windows y Android: `Err`. En macOS hace falta una app firmada
@@ -744,6 +755,10 @@ documentada:
   crates**: en macOS e iOS (`target_vendor = "apple"`, el mismo código desde 1.27.117),
   `SecItemAdd`/`SecItemCopyMatching`/`SecItemUpdate`/`SecItemDelete` con
   diccionarios CoreFoundation propios (RAII sobre `CFRelease`, lectura de los estáticos `kSec*`);
+  para los secretos protegidos (ray-giftcard #566), además `SecAccessControlCreateWithFlags`
+  (la referencia devuelta y su `CFError` se sueltan por el mismo RAII) y las mismas llamadas
+  sobre el llavero de protección de datos; `SecItemCopyMatching` bloquea ahí el hilo mientras
+  el sistema enseña su diálogo;
   en Linux, `dlopen("libsecret-1.so.0")` + `transmute` de `secret_password_{store,lookup,clear}_sync`
   a sus firmas variádicas (lista de atributos terminada en NULL) y liberación con
   `secret_password_free`/`g_error_free`; en Windows, `CredWriteW`/`CredReadW`/`CredDeleteW` sobre un

@@ -457,7 +457,7 @@ documentada:
   firma y `CStr::from_ptr` sobre punteros no-NULL con la `CString` viva. La *carga* ya no lleva
   `unsafe` propio: la hace `libloading` (también en `library_available`, M417: carga la
   librería para saber si está, con la misma búsqueda que un `extern` —las carpetas `[native]
-  link_dirs` del proyecto primero, ray-daw #514— y la deja cargada; cargarla ejecuta sus
+  link_dirs` del proyecto primero, ray-daw #514— ; la del proyecto queda cargada y la del sistema se suelta; cargarla ejecuta sus
   inicializadores, el mismo contrato que llamarla).
   rayhotel #491: `crates/ray-runtime/src/sqlite.rs` llama a `sqlite3_busy_handler` por la API
   de C (un bloque `unsafe` y una función `extern "C"`): instala un handler sin estado que no

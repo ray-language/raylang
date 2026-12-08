@@ -9,8 +9,8 @@ Todas las versiones notables de raylang. El formato sigue el espíritu de
 - **`ffi.library_available` mira en `[native] link_dirs`** (ray-daw #514): con `ray run` devolvía
   `false` para una biblioteca del proyecto que el `extern` sí cargaba desde esas carpetas. Usa la
   misma búsqueda que el `extern`, también con `ray run carpeta/src/main.ray` desde fuera del
-  proyecto, y deja la biblioteca cargada el resto de la ejecución en vez de soltarla (en Windows
-  el archivo de la DLL queda en uso). En un binario nativo sigue
+  proyecto. Una biblioteca de `link_dirs` queda cargada el resto de la ejecución; una del sistema
+  se abre y se suelta, como antes. En un binario nativo sigue
   preguntando al sistema por el nombre: una biblioteca enlazada estáticamente (`.a`) da `false`.
 - **`--notary none` firma sin notarizar** (ray-daw #515): `ray bundle` y `ray release` aceptan
   `--notary none` (o `""`, o `RAY_NOTARY_PROFILE=none`) para apagar la notarización aunque

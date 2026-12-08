@@ -672,8 +672,9 @@ la copia a `Contents/Frameworks` antes de firmar (la firma y la notaría la cubr
 busca ahí por `@rpath`: compila la biblioteca con `-install_name @rpath/libpuente.dylib`.
 **¿Está la biblioteca?** `ffi.library_available("z")
 -> bool` (`import std/ffi;`) la busca como el `extern` (las carpetas de `link_dirs` y después los mismos nombres de archivo),
-sin llamar a nada: la forma de hacer opcional una dependencia C. Si está, queda cargada el resto
-de la ejecución (sus inicializadores corren al preguntar). En un binario nativo pregunta al
+sin llamar a nada: la forma de hacer opcional una dependencia C. Una biblioteca de `link_dirs` queda cargada el resto
+de la ejecución; una del sistema se abre y se suelta (en ambos casos sus inicializadores corren al
+preguntar). En un binario nativo pregunta al
 sistema por el nombre: una biblioteca enlazada estáticamente da `false`. Una biblioteca ausente que sí se llama da en la VM `library 'x' not
 found (tried libx.dylib, x.dylib, x); symbol 'f' is not in the process either` (antes solo hablaba
 del símbolo).

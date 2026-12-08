@@ -461,13 +461,25 @@ pub fn library_available(lib: &str) -> bool {
     if lib == "c" || lib == "m" {
         return true;
     }
-    // ray-daw #514: la MISMA búsqueda que el `extern` (`load_file_lib`: las carpetas `[native]
-    // link_dirs` del proyecto y después los nombres del sistema), y el handle se GUARDA: quien
-    // pregunta es quien va a llamarla, y soltarla descargaría una librería cuyo inicializador
-    // pudo dejar un hilo o un callback apuntando a ella (y lo correría dos veces).
-    let mut map = handles().lock().unwrap();
-    // Un nombre que ya cayó al handle del proceso no es un archivo que se pudo cargar.
-    cached_or_load(&mut map, lib).is_some() && !fallbacks().lock().unwrap().contains(lib)
+    // ray-daw #514: la MISMA búsqueda que el `extern`, en su orden: las carpetas `[native]
+    // link_dirs` del proyecto y después los nombres del sistema.
+    {
+        let mut map = handles().lock().unwrap();
+        if map.contains_key(lib) {
+            // Un nombre que ya cayó al handle del proceso no es un archivo que se pudo cargar.
+            return !fallbacks().lock().unwrap().contains(lib);
+        }
+        // Una librería del PROYECTO se queda cargada: es la que el programa va a llamar, y
+        // soltarla correría su inicializador dos veces y descargaría una imagen a la que un hilo
+        // o un callback suyo pueden seguir apuntando.
+        if let Some(l) = load_project_lib(lib) {
+            map.insert(lib.to_string(), Box::leak(Box::new(l)));
+            return true;
+        }
+    }
+    // Una del SISTEMA se abre y se suelta, como siempre (M417): preguntar por una librería que
+    // luego no se usa no la deja mapeada ni, en Windows, con su archivo en uso.
+    load_system_lib(lib).is_some()
 }
 #[cfg(any(not(feature = "ffi"), target_arch = "wasm32"))]
 pub fn library_available(_lib: &str) -> bool {
@@ -648,25 +660,28 @@ fn project_link_dirs() -> &'static [std::path::PathBuf] {
     })
 }
 
-// Carga la librería `lib` de un ARCHIVO: primero las carpetas `[native] link_dirs` del proyecto
-// (ray-daw #478: una librería propia, compilada junto a la app; `ray run` la encuentra sin
-// `DYLD_LIBRARY_PATH`/`LD_LIBRARY_PATH`) y después los nombres de plataforma, que resuelve el
-// sistema. `None` si ninguno carga. La comparten `open_lib` y `library_available` (ray-daw #514:
-// eran dos búsquedas y se desviaron).
+// Las dos mitades de la búsqueda de una librería como ARCHIVO, que comparten `open_lib` y
+// `library_available` (ray-daw #514: eran dos búsquedas y se desviaron). Primero las carpetas
+// `[native] link_dirs` del proyecto (ray-daw #478: una librería propia, compilada junto a la
+// app; `ray run` la encuentra sin `DYLD_LIBRARY_PATH`/`LD_LIBRARY_PATH`)…
 #[cfg(all(feature = "ffi", not(target_arch = "wasm32")))]
-fn load_file_lib(lib: &str) -> Option<libloading::Library> {
+fn load_project_lib(lib: &str) -> Option<libloading::Library> {
     let names = lib_filenames(lib);
-    let in_project = project_link_dirs().iter().flat_map(|dir| names.iter().map(move |name| dir.join(name))).filter(|file| file.is_file());
-    for file in in_project {
+    project_link_dirs()
+        .iter()
+        .flat_map(|dir| names.iter().map(move |name| dir.join(name)))
+        .filter(|file| file.is_file())
         // SAFETY: cargar una librería puede ejecutar sus inicializadores; es el contrato del FFI
         // (declarar la extern fn, o preguntar por su librería, es el acto consciente de abrir la
         // puerta).
-        if let Ok(l) = unsafe { libloading::Library::new(&file) } {
-            return Some(l);
-        }
-    }
-    // SAFETY: el mismo contrato que arriba.
-    names.iter().find_map(|name| unsafe { libloading::Library::new(name) }.ok())
+        .find_map(|file| unsafe { libloading::Library::new(&file) }.ok())
+}
+
+// … y después los nombres de plataforma, que resuelve el sistema.
+#[cfg(all(feature = "ffi", not(target_arch = "wasm32")))]
+fn load_system_lib(lib: &str) -> Option<libloading::Library> {
+    // SAFETY: el mismo contrato que `load_project_lib`.
+    lib_filenames(lib).iter().find_map(|name| unsafe { libloading::Library::new(name) }.ok())
 }
 
 // Abre (o recupera de caché) el handle de la librería `lib`. Prueba los nombres de plataforma y, si
@@ -674,27 +689,21 @@ fn load_file_lib(lib: &str) -> Option<libloading::Library> {
 #[cfg(all(feature = "ffi", not(target_arch = "wasm32")))]
 fn open_lib(lib: &str) -> Result<&'static libloading::Library, String> {
     let mut map = handles().lock().unwrap();
-    if let Some(l) = cached_or_load(&mut map, lib) {
+    if let Some(l) = map.get(lib) {
         return Ok(l);
     }
-    // Handle global del proceso: símbolos ya cargados (libc/libm que enlaza el propio binario).
-    fallbacks().lock().unwrap().insert(lib.to_string());
-    let l = this_process().map_err(|e| format!("could not load library '{lib}': {e}"))?;
+    let l = match load_project_lib(lib).or_else(|| load_system_lib(lib)) {
+        Some(l) => l,
+        // Handle global del proceso: símbolos ya cargados (libc/libm que enlaza el propio binario).
+        None => {
+            fallbacks().lock().unwrap().insert(lib.to_string());
+            this_process().map_err(|e| format!("could not load library '{lib}': {e}"))?
+        }
+    };
+    // La librería vive para siempre (los punteros a símbolos que retiene la VM lo exigen).
     let l: &'static libloading::Library = Box::leak(Box::new(l));
     map.insert(lib.to_string(), l);
     Ok(l)
-}
-
-// El handle en caché de `lib` o, si no lo hay, el del archivo recién cargado (que entra en la
-// caché). La librería vive para siempre: los punteros a símbolos que retiene la VM lo exigen.
-#[cfg(all(feature = "ffi", not(target_arch = "wasm32")))]
-fn cached_or_load(map: &mut HashMap<String, &'static libloading::Library>, lib: &str) -> Option<&'static libloading::Library> {
-    if let Some(l) = map.get(lib) {
-        return Some(l);
-    }
-    let l: &'static libloading::Library = Box::leak(Box::new(load_file_lib(lib)?));
-    map.insert(lib.to_string(), l);
-    Some(l)
 }
 
 // Resuelve el puntero de un símbolo en una librería.

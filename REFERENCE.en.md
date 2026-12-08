@@ -675,8 +675,8 @@ binary looks there through `@rpath`: build the library with `-install_name @rpat
 **Is the
 library there?** `ffi.library_available("z") -> bool` (`import std/ffi;`) looks it up the way the
 `extern` does (the `link_dirs` folders, then the same file names) without calling anything: the way
-to make a C dependency optional. If it is there, it stays loaded for the rest of the run (its
-initializers run when you ask). A native binary asks the system by name: a statically linked library
+to make a C dependency optional. A library from `link_dirs` stays loaded for the rest of the run; a
+system one is opened and released (either way its initializers run when you ask). A native binary asks the system by name: a statically linked library
 gives `false`. A missing library that
 is called anyway fails on the VM with `library 'x' not found (tried libx.dylib, x.dylib, x); symbol
 'f' is not in the process either` (it used to mention only the symbol).
@@ -900,4 +900,4 @@ orientations) **replaces** it; the rest are added.
 | 101 | ICE (internal compiler error — report it) |
 | 0 / 1 | `ray test` exits with 0 (all green) or 1 (there were failures); 65 if a suite does not compile |
 
-<!-- sync: sha256:15c6f13cc272 -->
+<!-- sync: sha256:1ca6f42def9c -->

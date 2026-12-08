@@ -24488,3 +24488,10 @@ Esa es la contrapartida que se acepta: preguntar por una librería que luego no 
 mapeada (y en Windows, con su archivo en uso). Sin hacer: el helper del binario nativo sigue
 siendo una búsqueda aparte, y los tests de `signing_config_for` leen `RAY_SIGN_IDENTITY` y
 `RAY_NOTARY_PROFILE` del entorno real.
+
+**Decisión del usuario sobre esa contrapartida.** Solo se conserva la librería del PROYECTO (la
+de `link_dirs`, que es la que el programa va a llamar y la que puede dejar hilos o callbacks);
+una del sistema se abre y se suelta, como hacía M417: preguntar por `gtk-4` y luego por `gtk-3`
+no deja las dos mapeadas. La búsqueda quedó en dos mitades (`load_project_lib`,
+`load_system_lib`) que el `extern` y la pregunta recorren en el mismo orden; `cached_or_load` ya
+no hace falta.

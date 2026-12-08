@@ -23,12 +23,6 @@ Todas las versiones notables de raylang. El formato sigue el espíritu de
   respuesta, y lo que haga con sus built-ins no afecta al script. Ya no hay clave: fue lo que
   falló en la 1.27.125. El script comparte el DOM con la página, y `eval_js` sigue evaluando en
   el mundo de la página. Necesita macOS 11; en Linux y Windows sigue siendo `Err`.
-- **Una tupla dentro de un struct o un enum se muestra como tupla también con `ray run`**:
-  `print`, `to_string` y la interpolación de un tipo SIN `Show` que lleva una tupla (un campo, un
-  payload, dentro de un arreglo, de un `Option` o de un genérico) daban `H { t: [1, z] }` en la
-  VM y `H { t: (1, z) }` en el binario nativo. Ahora dan `H { t: (1, z) }` en los dos. Queda
-  igual que antes un tipo con un campo función, `Map` o canal: ahí la VM sigue mostrando las
-  tuplas de dentro como arreglos.
 - **Nativo — el índice fuera de rango dice dónde**: `runtime error: index 10 out of range
   (length 3)` va seguido de `at módulo:línea:columna`, la misma posición que da la VM, también
   en `--release`. Vale para arreglos, cadenas, `bytes` y la escritura `a[i] = v`. Medido en

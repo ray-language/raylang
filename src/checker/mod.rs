@@ -207,8 +207,6 @@ pub fn check(program: &mut Program) -> Result<(), TypeError> {
     // Pasos 2–3: pre-pasada y verificación.
     let mut checker = Checker::new();
     checker.check_program(program)?;
-    // IDEAS §129: las formas por defecto sintetizadas son funciones corrientes del programa.
-    program.functions.extend(std::mem::take(&mut checker.default_show_fns.borrow_mut().1));
     inject_free_fn_aliases(program, &checker.shadowed_free_fns);
     // Paso 3.0 (M311): expandir los alias de tipo en TODAS las posiciones de tipo del AST. El
     // checker ya los resolvió al vuelo (`resolve_type`); los clientes que leen tipos del AST
@@ -225,7 +223,7 @@ pub fn check(program: &mut Program) -> Result<(), TypeError> {
     lower_builtin_values(program, &checker.builtin_value_sites);
     // M316 (findings #79): `print` de tuplas por su diccionario `Show` (antes que el resto: el
     // bloque sintético lleva el argumento original dentro y las demás bajadas lo recorren).
-    lower_print_shows(program, &PrintShowMap { print: &checker.print_show_sites, text: &checker.default_show_sites });
+    lower_print_shows(program, &checker.print_show_sites);
     // Paso 3.4 (M28.2): bajar los `?` que convierten el error — `expr?` (con `impl From<E1> for E2`)
     // a un `match` que aplica la conversión en la rama de error. Front-end puro: el `?` sin conversión
     // sigue siendo nativo; solo los sitios registrados se reescriben. Antes que el resto de bajadas,
@@ -874,15 +872,6 @@ struct Checker {
     builtin_value_sites: HashMap<(usize, usize), (String, Vec<Type>, Type)>,
     /// M316 (findings #79): `print`/`eprint` cuyo argumento contiene una tupla → su diccionario `Show`.
     print_show_sites: HashMap<(usize, usize), Expr>,
-    /// IDEAS §129: `to_string(x)` (y la interpolación, y `x.to_string()`, y `to_string` como
-    /// valor) cuyo argumento es un struct o un enum sin `Show` con una tupla dentro → la función
-    /// que da su forma por defecto. Aparte de `print_show_sites`: una interpolación comparte
-    /// posición con su operando y los dos mapas no deben confundirse.
-    default_show_sites: HashMap<(usize, usize), Expr>,
-    /// IDEAS §129: las funciones `default_show#N` sintetizadas (la forma por defecto de un tipo sin
-    /// `Show` que lleva tuplas dentro): tipo concreto → nombre, y sus cuerpos. `check` las añade
-    /// al programa tras la verificación.
-    default_show_fns: std::cell::RefCell<(HashMap<String, String>, Vec<Function>)>,
     /// Tabla de resolución de métodos de trait (M9): `(clave_de_tipo, método)` → nombre
     /// manglado de la función que lo implementa. La clave de tipo es el nombre del
     /// struct/enum o el primitivo (ver `type_key`). Un mismo `(tipo, método)` solo puede

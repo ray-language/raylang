@@ -224,6 +224,15 @@ programa, el shim (`window.ray`) y el manejador de mensajes viven en un mundo Ja
   y `Promise`, poner setters en `Object.prototype` y reescribir el documento con
   `document.open()`: al programa solo le llegan los mensajes del script y la página no recibe
   nada.
+- **Dos cosas que el DOM compartido obligó a cerrar** (revisión previa a la 1.27.130). Las
+  órdenes de arrastre y zoom de la ventana las dispara un oyente del DOM (`data-ray-drag`), y
+  la página puede fabricar ese atributo y el clic: en este modo se descartan. Y el contador de
+  peticiones del shim arranca en un número al azar en cada documento: con el de fábrica, una
+  respuesta tardía a la petición 1 de la página anterior resolvería la petición 1 de la nueva.
+- **`unsafe`** (`crates/ray-runtime/src/ui.rs`, macOS): `script_world`, `evaluate` y
+  `remove_world_handler` mandan mensajes de `WKContentWorld` y de `WKUserContentController`
+  con `objc_msgSend` moldeado a su firma, en el hilo principal y sobre objetos vivos, como el
+  resto del backend.
 
 Lo que sigue describe el mecanismo anterior, de clave, que sigue retirado y es el único
 posible en Windows (WebView2 no tiene mundos aislados). La revisión previa a la

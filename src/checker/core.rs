@@ -49,7 +49,6 @@ impl Checker {
             uint_literal_sites: HashMap::new(),
             builtin_value_sites: HashMap::new(),
             print_show_sites: HashMap::new(),
-            default_show_fns: Default::default(),
             traits: HashMap::new(),
             methods: HashMap::new(),
             impl_fn_self: HashMap::new(),
@@ -2315,241 +2314,6 @@ impl Checker {
         }
     }
 
-    // ----- IDEAS §129: la forma por defecto de un valor que lleva tuplas dentro -----
-    //
-    // En el runtime de la VM una tupla es un arreglo (erasure) y el formateador por defecto no
-    // tiene el tipo: `H { t: (1, "z") }` salía `H { t: [1, z] }`, y en nativo `H { t: (1, z) }`.
-    // Una tupla suelta ya pasaba por su diccionario `Show` sintetizado (M302/M316); un struct o
-    // un enum SIN `Show` no tiene diccionario. Aquí se sintetiza, por tipo concreto, una función
-    // `default_show#N(v: T) -> string` que da la forma por defecto con las tuplas como `(a, b)`: la
-    // misma en los tres motores, porque los tres ejecutan el mismo AST. Solo donde hay una tupla
-    // que alcanzar; lo demás sigue por el formateador del runtime.
-
-    /// Los tipos de los campos (struct) o de los payloads (enum) de `t`, con sus argumentos de
-    /// tipo ya sustituidos.
-    fn member_types(&self, t: &Type) -> Vec<Type> {
-        let (Type::Struct(n, args) | Type::Enum(n, args)) = t else { return Vec::new() };
-        if let Some(fields) = self.structs.get(n) {
-            let sigma: HashMap<String, Type> = self.struct_tparams.get(n).cloned().unwrap_or_default().into_iter().zip(args.iter().cloned()).collect();
-            return fields.iter().map(|(_, ft)| subst(ft, &sigma)).collect();
-        }
-        if let Some(variants) = self.enums.get(n) {
-            let sigma: HashMap<String, Type> = self.enum_tparams.get(n).cloned().unwrap_or_default().into_iter().zip(args.iter().cloned()).collect();
-            return variants.iter().flat_map(|(_, payload)| payload.iter().map(|pt| subst(pt, &sigma))).collect();
-        }
-        Vec::new()
-    }
-
-    /// ¿Alcanza la forma por defecto de `t` una tupla? A través de arreglos, de `Option`/`Result`
-    /// y de los campos de structs y enums. Un tipo con `show` propio ANIDADO en otro sin `Show`
-    /// también se recorre: la forma por defecto del de fuera no usa el `show` de sus campos (ni
-    /// en la VM ni en nativo), y quien imprime ese tipo directamente pasa antes por su `Show`.
-    fn default_show_reaches_tuple(&self, t: &Type, line: usize, seen: &mut Vec<String>) -> bool {
-        match t {
-            Type::Tuple(_) => true,
-            Type::Array(e) => self.default_show_reaches_tuple(e, line, seen),
-            Type::Struct(_, _) | Type::Enum(_, _) => {
-                let key = t.to_string();
-                if seen.contains(&key) {
-                    return false;
-                }
-                seen.push(key);
-                let reaches = self.member_types(t).iter().any(|m| self.default_show_reaches_tuple(m, line, seen));
-                seen.pop();
-                reaches
-            }
-            _ => false,
-        }
-    }
-
-    /// ¿Sabe la síntesis mostrar `t` entero? Sus hojas tienen que ser lo que `to_string` acepta
-    /// en los tres motores (primitivos, `bytes`, structs y enums); un campo función, un `Map` o
-    /// un canal dejan el tipo entero en manos del formateador del runtime, como antes.
-    fn default_show_supported(&self, t: &Type, line: usize, seen: &mut Vec<String>) -> bool {
-        match t {
-            Type::Int | Type::Float | Type::Bool | Type::String | Type::Char | Type::Bytes | Type::UInt(_) => true,
-            Type::Tuple(ts) => ts.iter().all(|e| self.default_show_supported(e, line, seen)),
-            Type::Array(e) => self.prelude_container_show(t).is_some() && self.default_show_supported(e, line, seen),
-            Type::Struct(n, _) | Type::Enum(n, _) => {
-                let key = t.to_string();
-                if seen.contains(&key) {
-                    return true;
-                }
-                if n == "Option" || n == "Result" {
-                    if self.prelude_container_show(t).is_none() {
-                        return false;
-                    }
-                } else if !self.structs.contains_key(n) && !self.enums.contains_key(n) {
-                    return false;
-                }
-                seen.push(key);
-                let ok = self.member_types(t).iter().all(|m| self.default_show_supported(m, line, seen));
-                seen.pop();
-                ok
-            }
-            _ => false,
-        }
-    }
-
-    /// El nombre de la función `fn(v: T) -> string` que da la forma por defecto de `at` con las
-    /// tuplas como tuplas, como expresión. `None` si no hace falta (no hay tupla que alcanzar),
-    /// si `at` no es concreto o si lleva algo que la síntesis no sabe mostrar.
-    pub(super) fn default_show_dict(&self, at: &Type, line: usize, col: usize) -> Option<Expr> {
-        if type_has_var(at)
-            || !self.default_show_reaches_tuple(at, line, &mut Vec::new())
-            || !self.default_show_supported(at, line, &mut Vec::new())
-        {
-            return None;
-        }
-        Some(ident_expr(&self.default_show_fn(at, line), line, col))
-    }
-
-    /// La función sintetizada para `t` (una por tipo concreto; se crea la primera vez). El
-    /// nombre se reserva ANTES de componer el cuerpo: un tipo recursivo se llama a sí mismo.
-    fn default_show_fn(&self, t: &Type, line: usize) -> String {
-        let key = t.to_string();
-        if let Some(name) = self.default_show_fns.borrow().0.get(&key) {
-            return name.clone();
-        }
-        let name = {
-            use std::sync::atomic::{AtomicUsize, Ordering};
-            // Global, no por checker: el loader verifica por módulo y los nombres no deben chocar.
-            static NEXT: AtomicUsize = AtomicUsize::new(0);
-            format!("default_show#{}", NEXT.fetch_add(1, Ordering::Relaxed))
-        };
-        self.default_show_fns.borrow_mut().0.insert(key, name.clone());
-        let pos = default_show_fresh_line();
-        let body = self.default_show_body(t, ident_expr("__v", pos, 1), line, pos);
-        let function = Function {
-            annotations: Vec::new(),
-            is_pub: false,
-            name: name.clone(),
-            type_params: Vec::new(),
-            bounds: Vec::new(),
-            bound_args: Default::default(),
-            params: vec![Param { name: "__v".into(), ty: t.clone(), line: pos, col: 1 }],
-            return_type: Type::String,
-            body: Block { statements: Vec::new(), tail: Some(Box::new(body)), line: pos, col: 1, end_line: pos },
-            // La función se declara en la línea del sitio que la pidió (la de un usuario: el
-            // nativo salta las del prelude por su línea); sus nodos, en posiciones propias.
-            line,
-            col: 1,
-        };
-        self.default_show_fns.borrow_mut().1.push(function);
-        name
-    }
-
-    /// El cuerpo de la función de `t`: su forma, compuesta con la de sus partes.
-    fn default_show_body(&self, t: &Type, value: Expr, line: usize, pos: usize) -> Expr {
-        let at = |kind: ExprKind| Expr { kind, line: pos, col: 1 };
-        let lit = |s: &str| at(ExprKind::Str(s.to_string()));
-        let add = |l: Expr, r: Expr| at(ExprKind::Binary { op: BinaryOp::Add, left: Box::new(l), right: Box::new(r) });
-        let joined = |parts: Vec<Expr>| {
-            let mut acc: Option<Expr> = None;
-            for p in parts {
-                acc = Some(match acc {
-                    None => p,
-                    Some(prev) => add(add(prev, lit(", ")), p),
-                });
-            }
-            acc
-        };
-        match t {
-            Type::Tuple(ts) => {
-                let parts = ts.iter().enumerate().map(|(i, et)| {
-                    let elem = at(ExprKind::Field { object: Box::new(value.clone()), name: i.to_string() });
-                    self.default_show_part(et, elem, line, pos)
-                }).collect();
-                add(add(lit("("), joined(parts).unwrap_or_else(|| lit(""))), lit(")"))
-            }
-            // Los contenedores del prelude (`[T]`, `Option<T>`, `Result<T, E>`) ya saben mostrarse
-            // dado el `show` de sus elementos: se les pasa la función sintetizada de cada uno.
-            Type::Array(_) | Type::Enum(_, _) if self.prelude_container_show(t).is_some() => {
-                let (mangled, inner) = self.prelude_container_show(t).unwrap_or_else(|| crate::ice!("checked by the guard"));
-                let mut args = vec![value];
-                for it in &inner {
-                    args.push(ident_expr(&self.default_show_fn(it, line), pos, 1));
-                }
-                at(ExprKind::Call { callee: Box::new(ident_expr(&mangled, pos, 1)), args })
-            }
-            Type::Struct(n, _) if self.structs.contains_key(n) => {
-                let shown = n.rsplit("::").next().unwrap_or(n).to_string();
-                let fields = self.structs.get(n).cloned().unwrap_or_default();
-                let types = self.member_types(t);
-                let parts: Vec<Expr> = fields.iter().zip(&types).map(|((fname, _), ft)| {
-                    let fv = at(ExprKind::Field { object: Box::new(value.clone()), name: fname.clone() });
-                    add(lit(&format!("{fname}: ")), self.default_show_part(ft, fv, line, pos))
-                }).collect();
-                add(add(lit(&format!("{shown} {{ ")), joined(parts).unwrap_or_else(|| lit(""))), lit(" }"))
-            }
-            Type::Enum(n, args) if self.enums.contains_key(n) => {
-                let shown = n.rsplit("::").next().unwrap_or(n).to_string();
-                let variants = self.enums.get(n).cloned().unwrap_or_default();
-                let sigma: HashMap<String, Type> = self.enum_tparams.get(n).cloned().unwrap_or_default().into_iter().zip(args.iter().cloned()).collect();
-                let mut arms = Vec::with_capacity(variants.len());
-                for (vname, payload) in &variants {
-                    let mut subpatterns = Vec::with_capacity(payload.len());
-                    let mut parts = Vec::with_capacity(payload.len());
-                    for (i, pt) in payload.iter().enumerate() {
-                        let bound = format!("__p{i}");
-                        subpatterns.push(Pattern { kind: PatternKind::Binding(bound.clone()), line: pos, col: 1 });
-                        parts.push(self.default_show_part(&subst(pt, &sigma), ident_expr(&bound, pos, 1), line, pos));
-                    }
-                    let body = match joined(parts) {
-                        None => lit(&format!("{shown}.{vname}")),
-                        Some(inside) => add(add(lit(&format!("{shown}.{vname}(")), inside), lit(")")),
-                    };
-                    arms.push(MatchArm {
-                        pattern: Pattern { kind: PatternKind::Variant { enum_name: n.clone(), variant: vname.clone(), subpatterns }, line: pos, col: 1 },
-                        guard: None,
-                        body,
-                        line: pos,
-                        col: 1,
-                    });
-                }
-                at(ExprKind::Match { scrutinee: Box::new(value), arms })
-            }
-            _ => default_show_leaf(value),
-        }
-    }
-
-    /// Una parte (un campo, un elemento, un payload) dentro del cuerpo de otra: lo que no
-    /// alcanza una tupla va al formateador del runtime; lo demás, a su función sintetizada.
-    fn default_show_part(&self, t: &Type, value: Expr, line: usize, pos: usize) -> Expr {
-        if !self.default_show_reaches_tuple(t, line, &mut Vec::new()) {
-            // Un arreglo sin tuplas no pasa por `to_string` (el nativo no lo acepta): por el
-            // `show` del prelude, con la función de su elemento.
-            if matches!(t, Type::Array(_)) {
-                return self.default_show_body(t, value, line, pos);
-            }
-            return default_show_leaf(value);
-        }
-        let callee = ident_expr(&self.default_show_fn(t, line), pos, 1);
-        Expr { kind: ExprKind::Call { callee: Box::new(callee), args: vec![value] }, line: pos, col: 1 }
-    }
-
-    /// Para `[T]`, `Option<T>` y `Result<T, E>`: el `show` manglado de su impl del prelude y los
-    /// tipos cuyos diccionarios espera, en orden. `None` para cualquier otro tipo o si el impl
-    /// no tiene la forma esperada (un bound que no sea `Show`).
-    fn prelude_container_show(&self, t: &Type) -> Option<(String, Vec<Type>)> {
-        let is_container = matches!(t, Type::Array(_)) || matches!(t, Type::Enum(n, _) if n == "Option" || n == "Result");
-        if !is_container {
-            return None;
-        }
-        let key = type_key_of(t)?;
-        let gi = self.generic_impls.get(&(key.clone(), "Show".to_string()))?;
-        let mut sigma: HashMap<String, Type> = HashMap::new();
-        unify(&gi.target, t, &mut sigma).ok()?;
-        let mut inner = Vec::with_capacity(gi.bounds.len());
-        for (tp, bound) in &gi.bounds {
-            if bound != "Show" {
-                return None;
-            }
-            inner.push(sigma.get(tp)?.clone());
-        }
-        Some((mangle(&key, "show"), inner))
-    }
-
     pub(super) fn iterator_of(&self, ty: &Type) -> Option<(Type, String)> {
         let key = type_key_of(ty)?;
         if !self.impl_traits.contains(&(key.clone(), "Iterator".to_string())) {
@@ -4429,14 +4193,6 @@ impl Checker {
                 self.ufcs_sites.insert((line, col, name.to_string(), super::lowering::rename_site_depth(args, name, line, col)), show);
                 return Ok(ty);
             }
-            // IDEAS §129: un struct o enum SIN `Show` que lleva una tupla dentro: la forma por
-            // defecto compuesta (ver `default_show_dict`), como en `print`.
-            if matches!(at, Type::Struct(_, _) | Type::Enum(_, _))
-                && let Some(dict) = self.default_show_dict(&at, line, col)
-            {
-                self.print_show_sites.insert((line, col), dict);
-                return Ok(Type::String);
-            }
             // #359: `to_string(p)` (y `"${p}"`) con `p: P` y `P: Show` es `p.show()`: se llama al
             // parámetro-diccionario del bound, como hace el método escrito a mano.
             // Solo el bound `Show`: otro trait con un método `show` no es la conversión a texto.
@@ -4458,10 +4214,6 @@ impl Checker {
             if (type_contains_tuple(&at) || self.has_user_show(&at, line))
                 && let Ok(dict) = self.dict_for(&at, "Show", "show", line, col)
             {
-                self.print_show_sites.insert((line, col), dict);
-            } else if let Some(dict) = self.default_show_dict(&at, line, col) {
-                // IDEAS §129: sin `Show`, pero con una tupla dentro (un campo, un payload): la
-                // forma por defecto se compone aquí, o la VM la mostraría como arreglo.
                 self.print_show_sites.insert((line, col), dict);
             }
         }
@@ -5216,20 +4968,6 @@ fn array_remove_hint(label: &str, at: &Type) -> String {
     } else {
         String::new()
     }
-}
-
-/// IDEAS §129: una línea propia para cada nodo sintetizado de `default_show#N`. Las bajadas por
-/// posición (UFCS, `to_string` de un sitio) no deben confundirlos con código del usuario.
-fn default_show_fresh_line() -> usize {
-    use std::sync::atomic::{AtomicUsize, Ordering};
-    static FRESH: AtomicUsize = AtomicUsize::new(48_000_000);
-    FRESH.fetch_add(1, Ordering::Relaxed)
-}
-
-/// IDEAS §129: una hoja de la forma por defecto — el formateador del runtime (`to_string`).
-fn default_show_leaf(value: Expr) -> Expr {
-    let l = default_show_fresh_line();
-    Expr { kind: ExprKind::Call { callee: Box::new(ident_expr("to_string", l, 1)), args: vec![value] }, line: l, col: 1 }
 }
 
 /// M316 (findings #79): ¿el tipo lleva una tupla en alguna posición (elemento, valor de Map, argumento

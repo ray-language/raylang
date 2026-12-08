@@ -1348,7 +1348,7 @@ fn transpiles_byte_indexing() {
     let rust = transpile_src(
         "fn main() -> int { let b = \"Hi\".to_bytes(); print(to_string(b[0])); b[1] }",
     );
-    assert!(rust.contains("__rt_a[__ray_idx(__rt_i, __rt_a.len(), \""), "b[i] → octeto int con paréntesis: {}", rust);
+    assert!(rust.contains("__rt_a[__ray_idx(__rt_i, __rt_a.len(), \"1:61\")] as i64 })"), "b[i] → octeto int con paréntesis: {}", rust);
     assert!(!rust.contains("b.clone().borrow()"), "bytes no lleva borrow: {}", rust);
 }
 

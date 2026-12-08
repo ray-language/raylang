@@ -24618,3 +24618,190 @@ resuelve); y reescribe el documento con `document.open()` (WebKit reinyecta el s
 mundo: mismo resultado). El script no ve las globales de la página. El puente por defecto
 sigue igual (probado con una página propia). Sin probar: macOS anterior a 11, y un binario
 nativo (comparte el runtime, pero la sonda corrió con `ray run`).
+
+## 526. Un secreto que solo sale tras identificarse: `keychain.set_protected` (ray-giftcard #566, dic 2026)
+
+**Qué faltaba.** `ui.authenticate` (§518) contesta sí o no; la app sigue teniendo el secreto en
+el llavero corriente y lo lee cuando quiere. La protección de verdad es que el llavero exija la
+identificación al leer.
+
+**Decisiones del usuario (8 dic 2026).** Alcance: macOS e iOS. Las otras dos se hicieron como
+se le propuso: la lectura va en una función aparte y el secreto sobrevive a un cambio de huellas.
+
+- **`keychain.set_protected(service, account, secret)`** guarda el ítem en el llavero de
+  protección de datos (`kSecUseDataProtectionKeychain`) con
+  `kSecAttrAccessibleWhenPasscodeSetThisDeviceOnly` y un `SecAccessControl` de
+  `kSecAccessControlUserPresence`. Reemplaza lo que hubiera, protegido o no: borra primero el
+  protegido (sin grupo de llavero falla ahí, antes de tocar nada), después el corriente, y
+  añade. Actualizar en sitio pediría identificarse solo para escribir.
+- **`keychain.get_protected(service, account, reason)`**, aparte de `get`: enseña un diálogo,
+  necesita el motivo (`kSecUseOperationPrompt`; vacío es `Err`) y bloquea el hilo hasta la
+  respuesta. `Ok(None)` si no existe, `Err("keychain: cancelled")` si el usuario lo cierra.
+- **`UserPresence` y no `BiometryCurrentSet`**: vale la biometría o el código, y el secreto
+  sobrevive a dar de alta una huella. La opción estricta lo invalida y obliga a la app a tener
+  un camino de recuperación; se puede añadir como variante si alguien la pide.
+- **`delete`** borra también del llavero de protección de datos (en macOS es otro almacén). Una
+  app sin grupo de llavero no pudo guardar ahí: ese error se trata como «no había».
+- **Sin primitiva nueva.** Son dos operaciones más de `__keychain(op, service, account,
+  secret)`; en `get_protected` el cuarto argumento lleva el motivo. Nada cambia en los motores.
+- **`RAY_KEYCHAIN_FILE`** lo trata como un secreto corriente (tests y CI).
+- **Fuera de Apple** es `Err`: Secret Service y Credential Manager no atan un secreto a la
+  identificación, y Android no tiene llavero todavía (§486).
+
+**Verificación.** Backend de archivo en los tres motores (`tests/keychain_cli.rs`). macOS con
+`ray run`: `Err` con OSStatus −34018 y el secreto corriente intacto. Simulador de iOS (iPhone 17
+Pro, iOS 26.5, app firmada en local): guardar sobre un secreto corriente, leer dos veces, leer
+uno que no existe, borrar y volver a leer dan lo esperado. **Sin comprobar: el diálogo.** El
+simulador no hace cumplir el control de acceso del llavero (devuelve el secreto sin preguntar,
+con Face ID dado de alta o sin él), y en macOS hace falta una app firmada con el entitlement de
+llavero y su perfil. Falta un iPhone real: ver el diálogo con el motivo, cancelar y fallar.
+
+## 527. Revisión previa a la 1.27.130, primera tanda
+
+`/code-review high` sobre `4c045c61..HEAD` (la pista del enlazador, las dos diferencias
+VM/nativo, el puente de script en macOS y el llavero protegido). Diez hallazgos; tres
+reproducidos por el revisor con el binario.
+
+**La forma por defecto con tuplas (§524).**
+- *Tiempo factorial.* Decidir si un tipo alcanza una tupla recorría cada camino simple del grafo
+  de tipos (`seen` con push y pop). Diez structs que se referencian entre sí: un segundo de
+  `ray check`; trece, no terminaba. `seen` pasa a ser un conjunto de visitados: la
+  alcanzabilidad no necesita más. Test con cuarenta tipos.
+- *ICE con `"${to_string(h)}"`.* El sitio se registraba por posición y una interpolación
+  comparte la suya con su operando: se envolvían la conversión de fuera y la de dentro, y la
+  función del tipo recibía un texto. Los sitios de `to_string` tienen ahora su propio mapa, y
+  la de fuera se deja si su operando es otra conversión a texto en la misma posición.
+- *Lo que seguía divergiendo.* `h.to_string()` (el sitio no se bajaba: esta bajada corre antes
+  que la de UFCS y solo miraba un callee identificador) y `xs.map(to_string)` (el builtin como
+  valor): hechos. `fn dump<T>(x: T) { print(x); }` no: el tipo no se conoce en el sitio. Queda
+  como límite en SPEC §10.1, que seguía diciendo el límite viejo.
+
+**El puente de script en mundo aislado (§525).**
+- *Arrastre y zoom.* El shim completo lleva el oyente de `data-ray-drag`, y el DOM es
+  compartido: la página podía mover y maximizar la ventana con un `mousedown` sintético. En
+  este modo esas dos órdenes se descartan.
+- *Ids de petición.* El contador del shim empieza en 1 en cada documento; una respuesta tardía a
+  la petición 1 del documento anterior resolvía la petición 1 del nuevo, y la página decide
+  cuándo se navega. En el mundo aislado el contador arranca al azar por documento.
+
+**El llavero protegido (§526).**
+- *Perder el secreto anterior.* `set_protected` borraba antes de añadir; si el añadir fallaba
+  (un iPhone sin código), el token que hubiera se perdía. Ahora comprueba primero, con un ítem
+  de prueba bajo otra cuenta, que el programa puede guardar un secreto protegido.
+- *`set` corriente tras `set_protected` en macOS* dejaba el protegido viejo en el otro almacén:
+  `set` lo retira. *`delete`* ya no devuelve `Err` por un fallo del segundo almacén cuando el
+  corriente sí se borró.
+- *Sin cambiar, documentado:* `get_protected` lee lo que haya bajo ese nombre; en iOS, un
+  secreto guardado con `set` corriente sale sin preguntar.
+
+**Documentos.** SPEC §10.1 y el inventario de `unsafe` de SECURITY.
+
+## 528. Revisión previa a la 1.27.130, segunda tanda: la forma por defecto con tuplas se RETIRA
+
+Segunda tanda de `/code-review high` sobre el mismo rango. Diez hallazgos, cuatro reproducidos
+con el binario; los tres graves, otra vez en la forma por defecto sintetizada (§524):
+
+- **El checker se cuelga con recursión polimórfica.** `struct Nest<T> { items: [T], inner:
+  Option<Nest<[T]>> }` y un `print`: cada nivel es una instancia nueva (`Nest<int>`,
+  `Nest<[int]>`…) y el conjunto de visitados no la encuentra nunca. Sin ninguna tupla. La
+  1.27.129 lo imprime al instante.
+- **ICE en una cadena UFCS.** `h.to_string().len().to_string()`: todos los eslabones comparten
+  posición con el receptor y el sitio, indexado solo por `(línea, col)`, envolvía el
+  `to_string` equivocado. Lo que `ufcs_sites` resolvió con nombre y profundidad (M267).
+- **Una regresión de verdad.** La forma sintetizada es una función raylang recursiva: una lista
+  enlazada de 1500 nodos con una tupla desborda la pila en `to_string` (`1024 frames`), donde
+  el formateador del runtime devolvía la cadena. No tiene arreglo dentro de este diseño.
+
+Además, coste cuadrático-cúbico sin memoización (80 tipos, 3 s de `ray check`), y lo que el
+diseño dejaba fuera de entrada (genéricos, `Map`, constantes). El revisor lo dice sin rodeos:
+el problema nace de que la VM borra la tupla a arreglo, y parchearlo en cuatro registros de
+sitio distintos es la altitud equivocada.
+
+**Decisión: se retira de la 1.27.130.** Dos tandas seguidas con graves y una regresión que el
+diseño no puede cerrar; la regla del proyecto para una pieza así es retirarla. El checker
+vuelve al estado de la 1.27.129 (`core.rs`, `mod.rs`, `lowering.rs`), se van sus dos tests y
+la entrada del CHANGELOG, y SPEC §10.1 conserva el límite que ya decía. El trabajo queda en la
+rama `exp/default-show-tuples`. El camino que queda está en IDEAS §129: marcar la tupla en el
+valor del runtime.
+
+**Lo demás de la tanda, corregido.**
+- `keychain.set` en macOS retira el protegido ANTES de escribir el corriente (si la
+  actualización alcanzara también el llavero de protección de datos, borrarlo después se
+  llevaría lo recién escrito). Sin verificar en una app con grupo de llavero.
+- `tests/keychain_cli.rs`: el secreto protegido tiene su propio programa, solo contra el
+  backend de archivo; el programa común vuelve a valer para `RAY_KEYCHAIN_REAL=1`.
+- La pista del enlazador ya no atribuye la librería a un bloque `extern "x"` que quizá no
+  existe, y de `LNK1181` con una ruta toma el archivo, no la unidad de disco.
+- `get` y `get_protected` comparten la lectura (`copy_secret`); el closure que crea los user
+  scripts ya no recibe un selector que ignoraba.
+
+## 529. Revisión previa a la 1.27.130, tercera tanda: el llavero protegido se RETIRA
+
+Tercera tanda de `/code-review high`. Diez hallazgos; seis del llavero protegido (§526), y por
+tercera vez con graves:
+
+- `set` corriente en macOS borraba el protegido antes de escribir y, si la escritura fallaba,
+  el secreto se perdía (el arreglo de la segunda tanda cambió un fallo por otro).
+- `kSecUseDataProtectionKeychain` es de macOS 10.15 y entraba como import fuerte: el `ray` de
+  x86_64 (mínimo 10.12) y cualquier app con `std/keychain` no cargarían en 10.13 ni 10.14, usen
+  o no el secreto protegido. El mismo tipo de fallo que `TaskDialogIndirect` en Windows.
+- `delete` decía `Ok(true)` sin haber podido borrar el protegido, y `Err` donde antes decía
+  `Ok(false)`.
+- En iOS, `set` sobre un secreto protegido bloquea en un diálogo sin motivo o falla.
+- La comprobación previa de `set_protected` usaba una cuenta de prueba fija: dos llamadas a la
+  vez chocan; y entre el borrado y el alta seguía habiendo una ventana de pérdida.
+- El test nuevo tocaba el llavero real de la máquina en cada `cargo test`.
+
+Casi todo sale de una decisión de diseño: el secreto protegido compartía nombre con el
+corriente, en dos almacenes en macOS y en uno en iOS, así que `set` y `delete` tenían que
+saber del otro y cada arreglo abría otro caso. Y nada de esto se puede probar de verdad aquí:
+el simulador de iOS no hace cumplir el control de acceso y macOS exige una app con grupo de
+llavero.
+
+**Decisión: se retira de la 1.27.130**, por la misma regla que §528. `keychain.rs`,
+`std/keychain.ray` y su test vuelven al estado de la 1.27.129, y REFERENCE, MANUAL, `llms.txt`
+y SECURITY pierden lo que lo describía. El trabajo queda en la rama `exp/keychain-protected` y
+el rediseño, en IDEAS (`ui.authenticate`, punto 2).
+
+**Lo demás de la tanda, corregido.**
+- El puente de script: el `Err` de «necesita macOS 11» sale al validar las opciones (antes, con
+  la ventana y su delegate ya creados y sin soltar); el backend de macOS toma la decisión de
+  «mundo aislado» de la capa común en vez de la suya; y el mensaje de `bridge` no admitido ya
+  nombra `script`.
+- La pista del enlazador calla ante una librería de la toolchain (`System`, `gcc_s`,
+  `unwind`…) y no afirma que la pide un `extern`.
+
+**Lo que lleva entonces la 1.27.130**: la pista del enlazador (§522), la posición del índice
+fuera de rango en nativo (§523) y `bridge = "script"` en macOS (§525).
+
+## 530. Revisión previa a la 1.27.130, cuarta tanda: sin graves
+
+Sobre lo que queda (la pista del enlazador, la posición del índice, el puente de script). El
+revisor comparó VM y nativo en unas quince formas de indexado: las posiciones coinciden.
+
+**Corregido.**
+- `remove_at` e `insert_at` daban en nativo el mismo «index N out of range» sin posición: la
+  llevan (la de la llamada, como la VM).
+- La pista del enlazador: la lista de librerías de la toolchain crece (`iconv`, `objc`,
+  `c++`, las de Windows) y se compara sin distinguir mayúsculas; reconoce mold y lld-link; una
+  línea que casa sin dar nombre (`cannot find -l:libfoo.a`) ya no corta la búsqueda; y el ld de
+  Apple exige `' not found` justo tras el nombre.
+- `transpiles_byte_indexing` vuelve a comprobar los paréntesis que su mensaje dice vigilar.
+- MANUAL decía que en nativo el índice fuera de rango tenía otro texto «porque el chequeo lo
+  hace Rust»: ya no era cierto desde §101 #14.
+
+**Sin hacer, anotado.**
+- La pista decide con una lista fija qué librería es de la toolchain. Lo exacto sería pasarle
+  los nombres de los `extern` del programa, que el transpilador conoce.
+- `[native] link_dirs` descarta en silencio una carpeta que no existe, y la pista manda
+  entonces a añadir la carpeta que ya está puesta. Falta un aviso.
+- El contador de peticiones al azar solo lo lleva el shim del mundo aislado, por sustitución de
+  texto (con un test que vigila que la sustitución ocurre). El puente por defecto sigue
+  numerando desde 1 en cada documento en los tres escritorios y en los dos shells: una
+  respuesta tardía tras una recarga puede resolver la petición equivocada. Es anterior a este
+  arco; el arreglo de raíz es sembrar el contador en el shim común.
+- En mundo aislado el shim sigue instalando el oyente de `data-ray-drag` en el DOM de la página
+  ajena: sus órdenes se descartan, pero un `mousedown` sobre un elemento con ese atributo
+  recibe `preventDefault`. Quitarlo del shim de ese mundo es lo limpio.
+- La rama real del mundo aislado no tiene test automático: las pruebas unitarias van por el
+  camino de la clave y el CI no tiene macOS. Lo cubre la sonda manual de §525.

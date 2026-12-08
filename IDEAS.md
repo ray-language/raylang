@@ -4803,7 +4803,18 @@ Los bounds `S: Source<V>` están hechos (DESIGN §466). Tres cosas quedaron fuer
   cada llamada. **Impacto**: rompe la regla «el tipo determina los argumentos», sobre la que se
   apoya la inferencia de §466. No hacerlo sin un caso real.
 
-## 129. La forma por defecto de un struct con un campo tupla difiere entre la VM y nativo — ✅ EJECUTADO (DESIGN §524), salvo tipos con un campo función, `Map` o canal
+## 129. La forma por defecto de un struct con un campo tupla difiere entre la VM y nativo — INTENTADO y RETIRADO (DESIGN §524, §528); el arreglo de verdad es marcar la tupla en el runtime
+
+**Dic 2026.** Se probó a sintetizar en el checker una función por tipo (no el `@derive(Show)`
+de abajo, que rechaza campos tupla y genéricos). Dos tandas de revisión seguidas le encontraron
+fallos graves (cuelgue del checker con recursión polimórfica, ICE en cadenas `a.to_string().f()`,
+desbordamiento de pila al mostrar un valor recursivo de más de 1024 niveles, que antes se
+imprimía) y dejaba fuera los genéricos, los tipos con `Map` o función y las constantes. Se
+retiró; el trabajo está en la rama `exp/default-show-tuples`. La divergencia es más ancha que
+este título: también payloads de enum, `Option<(int, int)>` en un campo, genéricos y `[H]`.
+**El camino que queda**: que el valor del runtime de la VM (y del intérprete) distinga una
+tupla de un arreglo, y el formateador por defecto imprima `(a, b)`. Toca los arreglos
+especializados (`IntArray`, `FloatArray`) y cada operación que los trata; arco propio.
 
 Visto en la revisión de 1.27.109. `struct H { t: (int, string) }` sin `Show`: `print(h)` (y desde
 1.27.109 `to_string(h)` y `"${h}"`) da `H { t: [1, z] }` en la VM y el intérprete, y
@@ -5112,7 +5123,16 @@ tres motores reales, no solo en node.
    huella, la cara o el PIN de Windows. Hay que activar una API de WinRT desde el crate
    `windows` y darle la ventana dueña (`IUserConsentVerifierInterop`). Hoy `authenticate` es
    `Err` en Windows.
-2. **Un secreto que solo sale tras la biometría**: `keychain.set_protected(service, account,
+2. INTENTADO y RETIRADO de la 1.27.130 (DESIGN §526, §529; rama `exp/keychain-protected`).
+   Tres tandas de revisión con graves, casi todos del mismo origen: el secreto protegido
+   compartía nombre (`service`, `account`) con el corriente, en dos almacenes en macOS y en uno
+   en iOS, y `set`/`delete` tenían que saber del otro. **Para la próxima**: un espacio de
+   nombres propio (que `set`/`get`/`delete` no toquen nunca lo protegido, y un
+   `delete_protected` aparte), `kSecUseDataProtectionKeychain` resuelto en ejecución (es de
+   macOS 10.15 y como import fuerte impide cargar el binario en 10.13/10.14), una escritura
+   que no pierda lo anterior, y probarlo en un iPhone antes de publicar (el simulador no hace
+   cumplir el control de acceso).
+   **Un secreto que solo sale tras la biometría**: `keychain.set_protected(service, account,
    secret)`, con `kSecAccessControlUserPresence` en macOS e iOS y una clave del Keystore con
    `setUserAuthenticationRequired` en Android. Es la protección de datos de verdad: lo que
    `ui.authenticate` no da (SECURITY.md). Pide decidir qué devuelve `keychain.get` cuando el

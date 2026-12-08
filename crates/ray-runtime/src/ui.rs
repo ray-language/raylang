@@ -695,6 +695,20 @@ fn uses_script_world() -> bool {
     cfg!(all(target_os = "macos", not(test)))
 }
 
+/// ¿Se puede abrir con `bridge = "script"` aquí? Se pregunta al VALIDAR las opciones: el
+/// backend de macOS crea la ventana y su delegate antes que el webview, y un `Err` a esas
+/// alturas los dejaría sin soltar.
+fn script_bridge_available() -> Result<(), String> {
+    if !script_bridge_enabled() {
+        return Err(SCRIPT_BRIDGE_WITHDRAWN.to_string());
+    }
+    #[cfg(all(target_os = "macos", not(test)))]
+    if !headless() && !mac::has_content_worlds() {
+        return Err("ui: bridge = \"script\" needs macOS 11 or later".to_string());
+    }
+    Ok(())
+}
+
 const SCRIPT_BRIDGE_WITHDRAWN: &str = "ui: bridge = \"script\" is only available on macOS for now (use \"off\" for a window with foreign web)";
 
 /// Las ventanas (y vistas) cuyo modo script va por mundo aislado: su `user_script` y su
@@ -811,10 +825,25 @@ fn injects_shim(id: i64) -> bool {
 
 /// ¿Se descarta sin mirar lo que la página de `id` mandó por el canal nativo? Sí con el puente
 /// apagado, y en modo script todo lo que no venga firmado: ni mensajes, ni órdenes de arrastre
-/// o zoom, ni sueltas.
+/// o zoom, ni sueltas. En mundo aislado no hay firma y los mensajes solo pueden venir del
+/// script, pero las órdenes de arrastre y zoom las dispara un oyente del DOM, que la página
+/// comparte (`data-ray-drag` y un `mousedown` sintético): ahí se descartan siempre.
 #[allow(dead_code)] // en headless nadie recibe del canal nativo
 fn drops_page_message(id: i64, body: &str) -> bool {
+    if in_script_world(id) && (body == SHIM_DRAG || body == SHIM_ZOOM) {
+        return true;
+    }
     accepted_page_message(id, body).is_none()
+}
+
+/// El shim para el mundo aislado del modo script: el de siempre, salvo que el contador de
+/// peticiones arranca en un número al azar en cada documento. Con el `n=0` de fábrica, la
+/// respuesta tardía a la petición 1 del documento anterior resolvería la petición 1 del nuevo
+/// (la página decide cuándo se navega): el script recibiría, sobre otra página, un dato que
+/// era para la de antes. `Date` y `Math` son los del mundo aislado: la página no los toca.
+#[allow(dead_code)] // solo macOS inyecta en un mundo aislado
+fn script_world_shim(shim: &str) -> String {
+    shim.replacen("var p={},n=0;", "var p={},n=(Date.now()%1000000000)*1000000+((Math.random()*1000000)|0);", 1)
 }
 
 /// Lo que cuenta de un mensaje que la página de `id` mandó por el canal nativo: nada con el
@@ -1074,11 +1103,11 @@ fn parse_view_options(spec: &str) -> Result<ViewOptions, String> {
     if !o.corners.is_empty() && !o.corners.split(',').all(|c| matches!(c.trim(), "tl" | "tr" | "bl" | "br")) {
         return Err(format!("ui: unsupported corners '{}' (a list of tl, tr, bl, br)", o.corners));
     }
-    if o.bridge == "script" && !script_bridge_enabled() {
-        return Err(SCRIPT_BRIDGE_WITHDRAWN.to_string());
+    if o.bridge == "script" {
+        script_bridge_available()?;
     }
     if !matches!(o.bridge.as_str(), "" | "off" | "script") {
-        return Err(format!("ui: unsupported bridge '{}' (\"\", off)", o.bridge));
+        return Err(format!("ui: unsupported bridge '{}' (\"\", off, script)", o.bridge));
     }
     Ok(o)
 }
@@ -2385,11 +2414,11 @@ pub fn apply_extra(opts: &mut WindowOptions, text: &str) -> Result<(), String> {
     if !opts.corners.is_empty() && !opts.corners.split(',').all(|c| matches!(c.trim(), "tl" | "tr" | "bl" | "br")) {
         return Err(format!("ui: unsupported corners '{}' (a list of tl, tr, bl, br)", opts.corners));
     }
-    if opts.bridge == "script" && !script_bridge_enabled() {
-        return Err(SCRIPT_BRIDGE_WITHDRAWN.to_string());
+    if opts.bridge == "script" {
+        script_bridge_available()?;
     }
     if !matches!(opts.bridge.as_str(), "" | "off" | "script") {
-        return Err(format!("ui: unsupported bridge '{}' (\"\", off)", opts.bridge));
+        return Err(format!("ui: unsupported bridge '{}' (\"\", off, script)", opts.bridge));
     }
     if !matches!(opts.menu_bar.as_str(), "" | "show" | "hide") {
         return Err(format!("ui: unsupported menu_bar '{}' (\"\", show, hide)", opts.menu_bar));
@@ -8676,6 +8705,12 @@ mod mac {
         });
     }
 
+    /// ¿Tiene este macOS mundos de contenido (`WKContentWorld`, macOS 11)? Solo mira si la clase
+    /// existe: vale desde cualquier hilo.
+    pub(super) fn has_content_worlds() -> bool {
+        !cls(b"WKContentWorld\0").is_null()
+    }
+
     /// El handler del modo script vive en el mundo aislado y `removeScriptMessageHandlerForName:`
     /// solo quita el del mundo de la página: sin esto el controller seguiría reteniendo al
     /// delegate de una ventana cerrada.
@@ -8899,7 +8934,9 @@ mod mac {
                 // ray-surf #551: en modo script el canal y los scripts van en un mundo
                 // JavaScript propio. La página no tiene `window.webkit.messageHandlers.ray`
                 // ni ve el `window.ray` del script: no hay nada que firmar ni clave que robar.
-                let world: Id = if bridge == "script" {
+                // La misma decisión que tomó la capa común al armar el puente (`uses_script_world`):
+                // si allí fue la clave, aquí el script privado va al mundo de la página.
+                let world: Id = if bridge == "script" && super::uses_script_world() {
                     match script_world() {
                         Some(w) => w,
                         None => {
@@ -8923,7 +8960,7 @@ mod mac {
                 let init_world_script: MsgInitUserScriptWorld = std::mem::transmute(msg_send());
                 // Un user script al inicio del documento, solo en el marco principal, en el
                 // mundo de la página o en el aislado.
-                let init_script = |receiver: Id, _selector: Sel, source: Id, time: i64, main_only: u8| -> Id {
+                let init_script = |receiver: Id, source: Id, time: i64, main_only: u8| -> Id {
                     if world.is_null() {
                         init_page_script(receiver, sel(b"initWithSource:injectionTime:forMainFrameOnly:\0"), source, time, main_only)
                     } else {
@@ -8938,9 +8975,9 @@ mod mac {
                 } else {
                     super::RAY_JS_SHIM.to_string()
                 };
+                let shim_src = if world.is_null() { shim_src } else { super::script_world_shim(&shim_src) };
                 let script = init_script(
                     alloc(cls(b"WKUserScript\0"), sel(b"alloc\0")),
-                    sel(b"initWithSource:injectionTime:forMainFrameOnly:\0"),
                     nsstring(&shim_src),
                     0,
                     1,
@@ -8956,7 +8993,6 @@ mod mac {
                 if !user_script.is_empty() {
                     let user = init_script(
                         alloc(cls(b"WKUserScript\0"), sel(b"alloc\0")),
-                        sel(b"initWithSource:injectionTime:forMainFrameOnly:\0"),
                         nsstring(&super::user_script_source(&user_script)),
                         0,
                         1,
@@ -16860,6 +16896,30 @@ window.chrome.webview.postMessageWithAdditionalObjects('\u001fray-drop:'+Math.ro
 #[cfg(test)]
 mod private_bridge_tests {
     use super::*;
+
+    /// ray-surf #551, mundo aislado: el shim que se inyecta ahí numera las peticiones desde un
+    /// punto al azar en cada documento (la respuesta tardía de un documento anterior no puede
+    /// caer en una petición del nuevo), y lo demás es el shim de siempre.
+    #[test]
+    fn the_isolated_world_shim_starts_its_request_ids_at_random() {
+        let shim = script_world_shim(RAY_JS_SHIM);
+        assert!(RAY_JS_SHIM.contains("var p={},n=0;"), "el shim de fábrica cuenta desde cero");
+        assert!(!shim.contains("n=0;") && shim.contains("n=(Date.now()%1000000000)*1000000+((Math.random()*1000000)|0);"), "{shim}");
+        assert_eq!(shim.len(), RAY_JS_SHIM.len() + "(Date.now()%1000000000)*1000000+((Math.random()*1000000)|0)".len() - 1);
+    }
+
+    /// En mundo aislado no hay clave: pasan los mensajes (solo el script puede mandarlos), pero
+    /// las órdenes de arrastre y zoom no, porque las dispara un oyente del DOM compartido.
+    #[test]
+    fn an_isolated_world_window_drops_drag_and_zoom_orders() {
+        let id = 987_654_321;
+        script_worlds().lock().unwrap().insert(id);
+        assert!(drops_page_message(id, SHIM_DRAG) && drops_page_message(id, SHIM_ZOOM));
+        assert!(!drops_page_message(id, "hello") && !drops_page_message(id, "\u{1}q\u{1}7\u{1}ask"));
+        forget_window(id);
+        closed_ids().lock().unwrap().remove(&id);
+        assert!(!in_script_world(id) && !drops_page_message(id, SHIM_DRAG));
+    }
 
     /// Una página hostil que intenta hacerse con la clave o con el `send` privado: corre código
     /// suyo dentro de las funciones privadas (getters en `Object.prototype`) y mira

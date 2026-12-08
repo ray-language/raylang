@@ -2588,7 +2588,7 @@ fn main() {
     for engine in [&["run", "prog.ray"][..], &["run", "--interp", "prog.ray"][..]] {
         let out = Command::new(env!("CARGO_BIN_EXE_ray")).args(engine).current_dir(&base).env("RAY_UI_BACKEND", "headless").env("RAY_UI_TRACE", "1").env("RAY_UI_MSG", "hello").output().unwrap();
         let err = String::from_utf8_lossy(&out.stderr);
-        assert_eq!(String::from_utf8_lossy(&out.stdout), "message true false hello\nui: unsupported bridge 'nope' (\"\", off)\n", "{engine:?}\n{err}");
+        assert_eq!(String::from_utf8_lossy(&out.stdout), "message true false hello\nui: unsupported bridge 'nope' (\"\", off, script)\n", "{engine:?}\n{err}");
         assert!(err.contains("[ui] bridge ") && err.contains(" off"), "{engine:?}\n{err}");
     }
 }

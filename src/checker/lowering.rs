@@ -1578,21 +1578,6 @@ fn lower_print_shows_expr(expr: &mut Expr, sites: &PrintShowMap) {
         args[0] = at(ExprKind::Block(Block { statements: vec![bind], tail: Some(Box::new(call)), line, col, end_line: line }));
         // El argumento original sigue abajo (las demás bajadas lo recorren dentro del bloque).
     }
-    // IDEAS §129: `to_string(x)` registrado (un struct o enum sin `Show` con una tupla dentro)
-    // → `{ let __ps = <forma por defecto>; __ps(x) }`: la llamada entera se sustituye.
-    if let ExprKind::Call { callee, args } = &mut expr.kind
-        && let ExprKind::Ident(name) = &callee.kind
-        && name == "to_string"
-        && args.len() == 1
-        && let Some(dict) = sites.get(&(expr.line, expr.col))
-    {
-        let (line, col) = (expr.line, expr.col);
-        let at = |kind: ExprKind| Expr { kind, line, col };
-        let arg = std::mem::replace(&mut args[0], at(ExprKind::Int(0, crate::token::Radix::DEC)));
-        let bind = Stmt { kind: StmtKind::Let { name: "__ps".into(), ty: None, value: dict.clone(), mutable: false }, line, col };
-        let call = at(ExprKind::Call { callee: Box::new(at(ExprKind::Ident("__ps".into()))), args: vec![arg] });
-        expr.kind = ExprKind::Block(Block { statements: vec![bind], tail: Some(Box::new(call)), line, col, end_line: line });
-    }
     match &mut expr.kind {
         ExprKind::Unary { expr: inner, .. } | ExprKind::Cast { expr: inner, .. } | ExprKind::Try(inner) => lower_print_shows_expr(inner, sites),
         ExprKind::Binary { left, right, .. } => {

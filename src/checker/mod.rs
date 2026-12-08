@@ -207,8 +207,6 @@ pub fn check(program: &mut Program) -> Result<(), TypeError> {
     // Pasos 2–3: pre-pasada y verificación.
     let mut checker = Checker::new();
     checker.check_program(program)?;
-    // IDEAS §129: las formas por defecto sintetizadas son funciones corrientes del programa.
-    program.functions.extend(std::mem::take(&mut checker.default_show_fns.borrow_mut().1));
     inject_free_fn_aliases(program, &checker.shadowed_free_fns);
     // Paso 3.0 (M311): expandir los alias de tipo en TODAS las posiciones de tipo del AST. El
     // checker ya los resolvió al vuelo (`resolve_type`); los clientes que leen tipos del AST
@@ -874,10 +872,6 @@ struct Checker {
     builtin_value_sites: HashMap<(usize, usize), (String, Vec<Type>, Type)>,
     /// M316 (findings #79): `print`/`eprint` cuyo argumento contiene una tupla → su diccionario `Show`.
     print_show_sites: HashMap<(usize, usize), Expr>,
-    /// IDEAS §129: las funciones `default_show#N` sintetizadas (la forma por defecto de un tipo sin
-    /// `Show` que lleva tuplas dentro): tipo concreto → nombre, y sus cuerpos. `check` las añade
-    /// al programa tras la verificación.
-    default_show_fns: std::cell::RefCell<(HashMap<String, String>, Vec<Function>)>,
     /// Tabla de resolución de métodos de trait (M9): `(clave_de_tipo, método)` → nombre
     /// manglado de la función que lo implementa. La clave de tipo es el nombre del
     /// struct/enum o el primitivo (ver `type_key`). Un mismo `(tipo, método)` solo puede

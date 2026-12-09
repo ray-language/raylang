@@ -152,7 +152,9 @@ Guarda una copia de esa clave en un gestor de secretos. Si se pierde, las apps y
 pueden aceptar ninguna actualización más, porque solo confían en esa clave. Por eso `ray keygen`
 se niega a sobrescribir una clave existente si no se le pasa `--force`.
 
-**En cada versión**, sube `version` en el `ray.toml` y publica:
+**En cada versión**, sube `version` en el `ray.toml` y publica. Ese es el único sitio donde
+vive el número: la app lo lee con `process.app_version()` (y `process.app_build()` para el
+número de compilación), así que la pantalla de ajustes no se queda con una versión vieja.
 
 ```sh
 ray release -o dist                       # el zip de esta plataforma + update.json firmado

@@ -562,7 +562,7 @@ Y lo que se declara en el `ray.toml`:
 | `[app] name` | el nombre bajo el icono |
 | `[app] id` | el bundle id de iOS y, si no se indica otro, el application id de Android |
 | `[app] icon` | un PNG: el icono de la app en los dos sistemas |
-| `[app] build` | el número de compilación (`CFBundleVersion` y `versionCode`): las tiendas piden uno nuevo en cada subida; `ray bundle --build N` manda |
+| `[app] build` | el número de compilación (`CFBundleVersion` y `versionCode`): las tiendas piden uno nuevo en cada subida; `ray bundle --build N` manda. La app lo lee con `process.app_build()`, y la versión con `process.app_version()` |
 | `[app.plist]` | claves que van tal cual al `Info.plist` de iOS, por ejemplo el texto de un permiso |
 | `[app.plist.<idioma>]` | las mismas claves con su texto en ese idioma (`[app.plist.en]`): los permisos y el nombre salen en el idioma del teléfono |
 | `[ios] devices` | `["iphone"]`, `["ipad"]` o los dos (por defecto, los dos) |

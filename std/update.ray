@@ -48,13 +48,13 @@ pub struct Package {
 
 /// The app id (`[app] id` of ray.toml, baked into a bundle); "" for a plain program.
 pub fn app_id() -> string {
-    __app_info()[0]
+    process.app_id()
 }
 
 /// The running version: `[package] version` baked into the bundle, or `"dev"` under `ray run`,
 /// `ray dev` and `ray test` (anything that is not a packaged native binary).
 pub fn current() -> string {
-    let v = __app_info()[1];
+    let v = process.app_version();
     if (v == "" || process.self_command().len() > 1) { "dev" } else { v }
 }
 

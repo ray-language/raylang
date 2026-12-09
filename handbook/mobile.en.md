@@ -563,7 +563,7 @@ And what is declared in `ray.toml`:
 | `[app] id` | the iOS bundle id and, unless another is given, the Android application id |
 | `[app] icon` | a PNG: the app icon on both systems |
 | `[app.plist]` | keys that go as they are into the iOS `Info.plist`, for example the text of a permission |
-| `[app] build` | the build number (`CFBundleVersion` and `versionCode`): the stores require a new one for every upload; `ray bundle --build N` overrides it |
+| `[app] build` | the build number (`CFBundleVersion` and `versionCode`): the stores require a new one for every upload; `ray bundle --build N` overrides it. The app reads it with `process.app_build()`, and the version with `process.app_version()` |
 | `[app.plist.<lang>]` | the `[app.plist]` keys with their text in that language (`[app.plist.en]`): permission texts and the name show in the phone's language |
 | `[ios] devices` | `["iphone"]`, `["ipad"]` or both (both by default) |
 | `[ios] orientations` | `"portrait"`, `"upside_down"`, `"landscape_left"`, `"landscape_right"` |
@@ -601,5 +601,5 @@ And what is declared in `ray.toml`:
 The same Notes, now also on the **desktop**: macOS, Linux and Windows with native menus, dialogs
 and SQLite, in the [cross-platform app](cross-platform.en.md).
 
-<!-- sync: sha256:89c8d996a77d -->
-<!-- sync: sha256:89c8d996a77d -->
+<!-- sync: sha256:0e31c52eebe4 -->
+<!-- sync: sha256:0e31c52eebe4 -->

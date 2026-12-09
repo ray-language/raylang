@@ -540,6 +540,11 @@ Relaunch / hand-off: `process.self_command() -> [string]` is the command line th
 reproduces this program (`[exe]` in a native binary or bundle, `[ray, "run", entry]` under
 `ray run`); `process.cmd(p, args).spawn_detached() -> Result<int, string>` launches a child that
 OUTLIVES this process (own session, stdio to null, no scope) and returns its pid.
+The app's own identity, never copied into the code: `process.app_version() -> string`
+(`[package] version` of ray.toml), `process.app_build() -> int` (`ray bundle --build N`, else
+`[app] build`, else 1) and `process.app_id() -> string` (`[app] id`). Baked into a bundle or a
+native binary; read from ray.toml under `ray run`/`ray dev`/`ray test`. `""`/0/`""` without a
+manifest. Use these to show "MyApp 1.2.3 (42)" in an About or Settings screen.
 
 App self-update (`import std/update;`): publish `update.json` (`version`, `artifacts` keyed
 by `<platform>-<arch>` = `platform() + "-" + arch()`, each with `url`, hex `sha256`, `size`) plus

@@ -59,6 +59,27 @@ pub struct Cmd {
 /// (since 1.27.66). `cmd(c[0], c.sub(1)).spawn_detached()` relaunches.
 pub fn self_command() -> [string] { __self_command() }
 
+/// The version of the app: `[package] version` of `ray.toml`. A bundle and a native binary carry
+/// it baked in; `ray run`, `ray dev` and `ray test` read it from the project's `ray.toml`. `""`
+/// for a program without a manifest. Unlike `update.current()`, it is never `"dev"`.
+pub fn app_version() -> string {
+    __app_info()[1]
+}
+
+/// The build number of the app: `--build N` of `ray bundle`, else `[app] build` of `ray.toml`,
+/// else 1. It is what `ray bundle` writes as `CFBundleVersion` (iOS) and `versionCode` (Android);
+/// the value is baked at bundle time, so a number changed later in Xcode or Gradle is not seen.
+/// `ray run` only sees `[app] build`. 0 for a program without a manifest.
+pub fn app_build() -> int {
+    parse_int(__app_info()[3]).unwrap_or(0)
+}
+
+/// The app id as declared: `[app] id` of `ray.toml`. `""` when the manifest has none, even though
+/// `ray bundle` then packages the app under a default id (`org.raylang.<name>`) or the `--id` given.
+pub fn app_id() -> string {
+    __app_info()[0]
+}
+
 /// The process id of the running program (`getpid`): what a lock file or a log line carries so
 /// that others can tell a live process from one that died. Total.
 pub fn self_pid() -> int { __self_pid() }

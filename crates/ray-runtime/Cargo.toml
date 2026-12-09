@@ -24,7 +24,7 @@ crypto = ["dep:ring", "dep:x25519-dalek", "dep:subtle"]
 # TLS de PRODUCCIÓN (rustls). El binario transpilado usa hilos de SO reales → I/O TLS BLOQUEANTE
 # (StreamOwned), a diferencia de la VM (no-bloqueante + fibras). ring provee el proveedor de rustls.
 # M124: `tls` arrastra `x509` — todo consumidor de TLS puede inspeccionar el certificado del peer.
-tls = ["dep:rustls", "dep:webpki-roots", "dep:rustls-pki-types", "x509"]
+tls = ["dep:rustls", "dep:webpki-roots", "dep:rustls-pki-types", "dep:ml-kem", "x509"]
 # M124 — resumen del certificado X.509 del peer (`net.tls_peer_cert`): subject/issuer/validez/SAN
 # desde el DER que rustls ya tiene en mano. `x509-parser` (rusticata) en vez de un walk DER a mano:
 # parsear nombres X.500 + GeneralizedTime + GeneralNames es exactamente la clase de código
@@ -114,6 +114,10 @@ subtle = { version = "2.6", default-features = false, optional = true }
 # M19.4 — rustls (proveedor ring, sin OpenSSL): TLS puro Rust+C portable. Mismas versiones/features que
 # usaba el binario `ray` → mismo comportamiento. Las raíces de Mozilla (webpki-roots) verifican certificados.
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"], optional = true }
+# Experimento (IDEAS, cifrado post-cuántico): ML-KEM-768 (FIPS 203) en Rust puro, la mitad post-cuántica del
+# grupo híbrido X25519MLKEM768 de TLS 1.3 (`pqkx.rs`). `hazmat` da el encapsulado con la aleatoriedad
+# puesta por fuera, que aquí sale del CSPRNG de ring. OJO: el crate no tiene auditoría independiente.
+ml-kem = { version = "0.3", default-features = false, features = ["hazmat", "zeroize"], optional = true }
 # M124 — parser X.509 (rusticata) para `net.tls_peer_cert`: subject/issuer/validez/SAN del DER.
 x509-parser = { version = "0.17", optional = true }
 # M195 — std/bigint (feature `bigint`).

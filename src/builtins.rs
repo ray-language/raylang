@@ -3319,7 +3319,7 @@ fn tls_client_config() -> std::sync::Arc<rustls::ClientConfig> {
                 }
             }
         }
-        let cfg = rustls::ClientConfig::builder()
+        let cfg = ray_runtime::pqkx::client_builder()
             .with_root_certificates(roots)
             .with_no_client_auth();
         std::sync::Arc::new(cfg)
@@ -3526,7 +3526,7 @@ pub fn tls_connect_h2(host: &str, port: i64) -> Result<i64, String> {
             }
         }
     }
-    let mut cfg = rustls::ClientConfig::builder()
+    let mut cfg = ray_runtime::pqkx::client_builder()
         .with_root_certificates(roots)
         .with_no_client_auth();
     cfg.alpn_protocols = vec![b"h2".to_vec()];
@@ -3593,7 +3593,7 @@ fn tls_server_config(cert_pem: &str, key_pem: &str, alpn: Vec<Vec<u8>>) -> Resul
     }
     let key = rustls::pki_types::PrivateKeyDer::from_pem_slice(key_pem.as_bytes())
         .map_err(|e| ray_runtime::tls::pem_path_hint("key", key_pem).unwrap_or_else(|| format!("invalid private key: {e}")))?;
-    let mut cfg = rustls::ServerConfig::builder()
+    let mut cfg = ray_runtime::pqkx::server_builder()
         .with_no_client_auth()
         .with_single_cert(certs, key)
         .map_err(|e| e.to_string())?;

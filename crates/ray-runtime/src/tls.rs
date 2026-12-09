@@ -347,7 +347,7 @@ mod imp {
                 }
             }
         }
-        Arc::new(rustls::ClientConfig::builder().with_root_certificates(roots).with_no_client_auth())
+        Arc::new(crate::pqkx::client_builder().with_root_certificates(roots).with_no_client_auth())
     }
 
     /// Config de servidor a partir de los PEM de la cadena de certificados y la clave privada. No se cachea
@@ -363,7 +363,7 @@ mod imp {
         }
         let key = rustls::pki_types::PrivateKeyDer::from_pem_slice(key_pem.as_bytes())
             .map_err(|e| crate::tls::pem_path_hint("key", key_pem).unwrap_or_else(|| format!("invalid private key: {e}")))?;
-        let mut cfg = rustls::ServerConfig::builder()
+        let mut cfg = crate::pqkx::server_builder()
             .with_no_client_auth()
             .with_single_cert(certs, key)
             .map_err(|e| e.to_string())?;
@@ -394,7 +394,7 @@ mod imp {
                 }
             }
         }
-        let mut cfg = rustls::ClientConfig::builder().with_root_certificates(roots).with_no_client_auth();
+        let mut cfg = crate::pqkx::client_builder().with_root_certificates(roots).with_no_client_auth();
         cfg.alpn_protocols = vec![b"h2".to_vec()];
         let sn = rustls::pki_types::ServerName::try_from(host.to_string())
             .map_err(|_| format!("invalid server name for TLS: {host}"))?;
@@ -454,7 +454,7 @@ mod imp {
     pub fn insecure_client_config() -> Arc<rustls::ClientConfig> {
         static C: std::sync::OnceLock<Arc<rustls::ClientConfig>> = std::sync::OnceLock::new();
         C.get_or_init(|| {
-            let provider = Arc::new(rustls::crypto::ring::default_provider());
+            let provider = crate::pqkx::provider();
             let cfg = rustls::ClientConfig::builder_with_provider(provider.clone())
                 .with_safe_default_protocol_versions()
                 .expect("the ring provider supports the default protocol versions")
@@ -499,7 +499,7 @@ mod imp {
                     return Err("the CA text holds no PEM certificate (pass the PEM text, not a path)".to_string());
                 }
             }
-            rustls::ClientConfig::builder().with_root_certificates(roots).with_no_client_auth()
+            crate::pqkx::client_builder().with_root_certificates(roots).with_no_client_auth()
         };
         cfg.alpn_protocols = alpn;
         Ok(Arc::new(cfg))

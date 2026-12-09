@@ -5142,3 +5142,95 @@ tres motores reales, no solo en node.
 Linux queda fuera: no hay un equivalente de escritorio para una app sin privilegios (polkit
 autentica para acciones del sistema, no para una app).
 
+
+## Cifrado post-cuántico: TLS híbrido primero (dic 2026) — EXPERIMENTO HECHO (rama `exp/tls-hybrid-kx`), sin decidir
+
+Un ordenador cuántico rompe el intercambio de claves y las firmas de hoy (X25519, Ed25519,
+P-256, RSA); lo simétrico aguanta (ChaCha20-Poly1305, SHA-2, HMAC, HKDF). Lo urgente es el
+intercambio de claves, porque el tráfico grabado hoy se descifra el día que exista la máquina.
+Las firmas pueden esperar: la WebPKI todavía no emite certificados post-cuánticos.
+
+Los estándares: ML-KEM (FIPS 203) para el intercambio, ML-DSA (FIPS 204) y SLH-DSA (FIPS 205)
+para firmas. En TLS 1.3 lo desplegado es el grupo híbrido `X25519MLKEM768`
+(draft-ietf-tls-ecdhe-mlkem): X25519 y ML-KEM-768 a la vez, y el secreto es la concatenación,
+así que nunca es más débil que el X25519 solo.
+
+**El lenguaje no necesita nada.** Todo son funciones sobre `bytes`. Lo que hay que cuidar es
+la superficie de las librerías (ver «Preparación» abajo).
+
+### El experimento: `X25519MLKEM768` sin cambiar de proveedor
+
+`ring` no trae ML-KEM. El otro proveedor de rustls, `aws-lc-rs`, sí, pero pide cmake y un
+compilador de C en cada destino, que es lo que se evitó al elegir `ring` (y el nativo se
+compila en la máquina del usuario). El experimento mantiene `ring` y añade a rustls un grupo
+propio (`crates/ray-runtime/src/pqkx.rs`, unas 150 líneas): el X25519 es el de `ring` y
+ML-KEM-768 lo pone el crate `ml-kem` de RustCrypto, Rust puro. El grupo va primero en el
+proveedor, para cliente y servidor, en la VM y en el binario nativo. `RAY_TLS_PQ=0` lo quita.
+
+El cliente manda en el mismo `ClientHello` el híbrido y un X25519 suelto con la misma clave
+(rustls lo hace solo si el grupo declara su mitad clásica): un servidor que no conoce el
+híbrido contesta al clásico sin ida y vuelta extra.
+
+**Medido (macOS arm64, 8–9 dic 2026):**
+
+| Qué | Antes | Con el híbrido |
+|---|---|---|
+| `kex` que reporta Cloudflare (`pq.cloudflareresearch.com`) | `X25519` | `X25519MLKEM768` |
+| Intercambio, cliente (generar + completar) | 36 µs | 61 µs |
+| Intercambio, servidor | 37 µs | 50 µs |
+| `ClientHello` | 236 bytes | 1458 bytes |
+| Binario `ray` (release) | 16,87 MB | 16,92 MB (+52 KB) |
+| Nativo de un cliente HTTPS (release) | 2,12 MB | 2,21 MB (+86 KB) |
+| Crates nuevos en el lock | — | 13 |
+
+- Contra OpenSSL 3.5 en los dos sentidos: el servidor raylang negocia el híbrido con un
+  cliente que lo ofrece y sigue atendiendo a uno que solo trae X25519 o P-384; el cliente
+  raylang conecta con un servidor que solo acepta el híbrido, con uno que solo acepta X25519
+  y con uno que solo acepta P-256 (con `HelloRetryRequest`).
+- Diez sitios reales (Google, GitHub, AWS, Let's Encrypt…) responden igual que antes.
+- Las suites `tls_*_cli` pasan en la VM y en nativo. Compila para iOS.
+
+**Lo que frena fusionarlo, por orden:**
+
+1. **`ml-kem` no tiene auditoría independiente** (lo dice su README). `ring` sí es código
+   auditado, y la política de SECURITY.md es esa. El riesgo está acotado por el híbrido: un
+   fallo en ML-KEM deja la sesión con la seguridad del X25519 de hoy, no por debajo. Lo que
+   un fallo sí podría dar es un canal lateral de tiempo sobre la clave efímera de ML-KEM, que
+   solo vale para esa sesión.
+2. **El `ClientHello` de 1458 bytes** queda al borde de un segmento TCP (1460 con MTU 1500;
+   con marcas de tiempo son 1448 y se parte en dos). Chrome y Firefox ya mandan uno así, de
+   modo que la red pública lo tolera, pero una caja intermedia vieja en una red corporativa
+   puede cortarlo. Para eso está `RAY_TLS_PQ=0`; falta decidir si además debe ser una opción
+   por conexión.
+3. **Trece crates nuevos** (`ml-kem`, `kem`, `module-lattice`, `sha3`, `shake`, `keccak`,
+   `hybrid-array`, `typenum`…), todos de RustCrypto y Rust puro. El primer build nativo con
+   TLS los descarga. `ml-kem` pide Rust 1.87.
+4. Sin probar: Linux, Windows y Android (solo se compiló para iOS), el camino no bloqueante
+   de la VM bajo carga, y un servidor real de `net` con clientes de navegador.
+
+**Alternativas a `ml-kem`**, si el punto 1 decide: `aws-lc-rs` solo para ML-KEM (misma
+objeción de cmake), `libcrux-ml-kem` (verificado formalmente con hax/F*, Rust puro; habría
+que mirar su tamaño y su API), o esperar a que `ring` lo traiga.
+
+**Impacto: aditivo.** No cambia ninguna firma ni ningún programa; cambia lo que se negocia
+por el cable, con vuelta atrás por variable de entorno.
+
+### Después, si el híbrido entra
+
+- **`std/crypto` con ML-KEM-768**: `mlkem768_generate() -> (dk, ek)`,
+  `mlkem768_encapsulate(ek) -> (ciphertext, secret)`, `mlkem768_decapsulate(dk, ciphertext)`.
+  No encaja como variante de `x25519_*`: encapsular devuelve dos cosas y no hay «clave
+  pública del otro lado» que combinar. Aditivo.
+- **ML-DSA** solo cuando haya quien la consuma (JWT u `oidc` con algoritmos nuevos,
+  certificados). Hoy no lo hay.
+
+### Preparación de la superficie (vale aunque no se haga nada de lo anterior)
+
+- **Tamaños**: no asumir 32 o 64 bytes en claves y firmas. Una clave de ML-KEM-768 son 1184
+  bytes y una firma ML-DSA-65, unos 3,3 KB. Columnas de base de datos, cabeceras y cookies
+  que guarden claves o firmas tienen que aguantarlo.
+- **Algoritmo por nombre**: lo que elige algoritmo lo recibe como dato, como ya hace
+  `hmac(alg, …)` y `ecdsa_verify(curve, …)`, no con el algoritmo grabado en el formato.
+- **Formatos propios versionados**: sesiones, tokens y cualquier sobre cifrado que definan
+  los paquetes (`web`, `oidc`, `db`) llevan un identificador de versión o de algoritmo, para
+  poder rotar sin romper lo ya emitido.

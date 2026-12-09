@@ -1948,6 +1948,19 @@ recoge datos, su propio `[ios] privacy_manifest` (el shell genera uno con lo que
 El detalle de cada clave está en la tabla de [App móvil](handbook/mobile.md) y en
 [`REFERENCE.md`](REFERENCE.md).
 
+Para **mostrar la versión** en la propia app (un «Acerca de», la pantalla de ajustes), no la
+copies en una constante: `process.app_version()` devuelve `[package] version`,
+`process.app_build()` el número de compilación y `process.app_id()` el `[app] id`. Un bundle y
+un binario nativo los llevan dentro; bajo `ray run`, `ray dev` y `ray test` salen del `ray.toml`.
+
+```ray
+import std/process;
+
+fn about() -> string {
+    "Notes " + process.app_version() + " (" + to_string(process.app_build()) + ")"
+}
+```
+
 Las firmas de `std/ui` y `std/update` están en [`REFERENCE.md`](REFERENCE.md#10-la-biblioteca-estándar-std),
 y `ray doc std/ui` las da con su documentación.
 

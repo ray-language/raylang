@@ -2229,15 +2229,17 @@ pub fn arch_name() -> &'static str {
     std::env::consts::ARCH
 }
 
-/// M247: `[id, version, public_key]` de la app bajo la VM/intérprete — lo fija la CLI desde el
-/// `ray.toml` (`[app] id`, `[package] version`, `[app] public_key`); sin fijar, tres vacíos.
-static APP_INFO: std::sync::OnceLock<[String; 3]> = std::sync::OnceLock::new();
+/// M247: `[id, version, public_key, build]` de la app bajo la VM/intérprete — lo fija la CLI desde
+/// el `ray.toml` (`[app] id`, `[package] version`, `[app] public_key`, `[app] build`); sin fijar,
+/// cuatro vacíos. El número de compilación (ray-giftcard #579) va como texto: el builtin devuelve
+/// `[string]`.
+static APP_INFO: std::sync::OnceLock<[String; 4]> = std::sync::OnceLock::new();
 
-pub fn set_app_info(id: String, version: String, public_key: String) {
-    let _ = APP_INFO.set([id, version, public_key]);
+pub fn set_app_info(id: String, version: String, public_key: String, build: u32) {
+    let _ = APP_INFO.set([id, version, public_key, build.to_string()]);
 }
 
-pub fn app_info() -> [String; 3] {
+pub fn app_info() -> [String; 4] {
     APP_INFO.get().cloned().unwrap_or_default()
 }
 
@@ -5957,7 +5959,7 @@ static BUILTINS: &[Builtin] = &[
         nullary(a, "arch")?;
         Ok(Type::String)
     } },
-    // M247: __app_info() -> [string] ([id, version, public_key]); std/update → current()/app_id().
+    // M247: __app_info() -> [string] ([id, version, public_key, build]); std/update → current()/app_id().
     Builtin { name: "__app_info", opcode: OpCode::AppInfo, check: |a| {
         nullary(a, "__app_info")?;
         Ok(Type::Array(Box::new(Type::String)))

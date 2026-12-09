@@ -24805,3 +24805,28 @@ revisor comparó VM y nativo en unas quince formas de indexado: las posiciones c
   recibe `preventDefault`. Quitarlo del shim de ese mundo es lo limpio.
 - La rama real del mundo aislado no tiene test automático: las pruebas unitarias van por el
   camino de la clave y el CI no tiene macOS. Lo cubre la sonda manual de §525.
+
+## 531. La app lee su propia versión (`process.app_version`, `app_build`, `app_id`), de ray-giftcard #579
+
+ray-giftcard subió `[package] version` a 1.0.0 y la pantalla de ajustes siguió diciendo 0.2.0:
+la versión estaba copiada en una constante. La versión ya llegaba al programa por
+`update.current()`, pero nadie la busca en el módulo de auto-actualización, vale `"dev"` fuera
+de un binario empaquetado (correcto para decidir si actualizar, inútil para pintarla mientras
+se desarrolla) y arrastra `net`, `zip` y `crypto`. El número de compilación no llegaba.
+
+**Decisión.** Tres funciones en `std/process`, junto a `self_command`: `app_version()`,
+`app_build()` y `app_id()`. No se crea un `std/env` para tres funciones. Van sobre el builtin
+que ya existía, `__app_info()`, que gana un cuarto elemento (el número de compilación, como
+texto: el builtin devuelve `[string]`). `update.current()` no cambia.
+
+**El número de compilación** es el de las tiendas: `--build N` de `ray bundle`, o `[app] build`,
+o 1, que es lo que ya escribían el `CFBundleVersion` de iOS y el `versionCode` de Android. Bajo
+`ray run` no hay `--build`: se ve `[app] build`. Un programa sin manifiesto da `""`, 0 y `""`.
+
+**Sin hacer.** El bundle de escritorio de macOS escribe la versión en `CFBundleVersion`, no el
+número de compilación: ahí `app_build()` y el `Info.plist` no dicen lo mismo. Y en
+`ray dev --device` el programa corre en la VM dentro del teléfono: lee el `ray.toml` del
+snapshot por el mismo camino que `ray run` (`configure_embed_with`), pero no se ejecutó en un
+dispositivo; además la identidad se fija una vez por proceso, así que un cambio de versión
+durante la sesión no se ve hasta reiniciar la app.
+

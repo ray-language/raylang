@@ -4,6 +4,15 @@ Todas las versiones notables de raylang. El formato sigue el espíritu de
 [Keep a Changelog](https://keepachangelog.com/) y el versionado es
 [SemVer](https://semver.org/) (la versión del lenguaje y la de la stdlib van juntas; ver `SPEC.md` §12).
 
+## Sin publicar
+
+- **`std/process` — la app lee su propia versión** (ray-giftcard #579): `process.app_version()`
+  devuelve `[package] version` del `ray.toml`, `process.app_build()` el número de compilación
+  (`ray bundle --build N`, o `[app] build`, o 1) y `process.app_id()` el `[app] id`. Un bundle y
+  un binario nativo los llevan dentro; bajo `ray run`, `ray dev` y `ray test` salen del
+  `ray.toml`. Ya no hace falta copiar la versión en una constante. `update.current()` no
+  cambia: sigue valiendo `"dev"` fuera de un binario empaquetado.
+
 ## 1.27.130 — 2026-12-08
 
 - **Build nativo — el fallo por una biblioteca C que el enlazador no encuentra dice el remedio**

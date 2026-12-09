@@ -1847,8 +1847,8 @@ impl Transpiler {
             }
             // M247: la identidad de la app va HORNEADA (no hay ray.toml junto a un binario).
             "app_info" if name.starts_with("__") => {
-                let [id, version, key] = crate::transpile::native_app_info();
-                write!(out, "Rc::new(std::cell::RefCell::new(vec![Rc::<str>::from({id:?}), Rc::<str>::from({version:?}), Rc::<str>::from({key:?})]))").unwrap();
+                let [id, version, key, build] = crate::transpile::native_app_info();
+                write!(out, "Rc::new(std::cell::RefCell::new(vec![Rc::<str>::from({id:?}), Rc::<str>::from({version:?}), Rc::<str>::from({key:?}), Rc::<str>::from({build:?})]))").unwrap();
             }
             // M263: un binario nativo nunca apunta a un dev server… salvo un build con `--devtools`
             // (M309, findings #49): entonces honra `RAY_DEV_FRONTEND_URL` si responde (el runtime

@@ -2574,7 +2574,7 @@ fn cmd_bundle(args: &[String]) {
     check_or_exit(&mut program, &locate, multi);
     // M247: la identidad de la app se hornea antes de CUALQUIER build del bundle. rayfocus #374:
     // estaba solo en la rama de escritorio y `update.current()` valía "dev" en iOS y Android.
-    configure_native_app_info(&path);
+    configure_native_app_info(&path, build_number);
     let work = std::env::temp_dir().join(format!("ray_bundle_{}", process::id()));
     let _ = fs::remove_dir_all(&work);
     if let Err(e) = fs::create_dir_all(&work) {
@@ -4090,7 +4090,7 @@ fn cmd_build(args: &[String]) {
     if native {
         run_frontend_build(&path); // M263
         let embed = collect_embed(&path, embed_arg.as_deref());
-        configure_native_app_info(&path); // M247
+        configure_native_app_info(&path, None); // M247
         build_native(&path, output.as_deref(), release, &exclude, target.as_deref(), fast, stubs, fibers, &embed, lib_mode);
         return;
     }
@@ -4378,7 +4378,7 @@ pub(crate) fn native_test_options(release: bool, stubs: StubPolicy) -> NativeTes
 /// `out_bin`. Los assets embebidos y el `[app]` salen del proyecto de la suite, como en `ray build`.
 pub(crate) fn build_native_test_binary(program: &crate::ast::Program, suite_path: &str, out_bin: &str, opts: &NativeTestOptions) -> String {
     let embed = collect_embed(suite_path, None);
-    configure_native_app_info(suite_path);
+    configure_native_app_info(suite_path, None);
     crate::transpile::set_native_test_mode(true);
     let r = build_native_checked(program, suite_path, Some(out_bin), opts.release, &opts.exclude, None, false, opts.stubs, opts.fibers, &embed, false);
     crate::transpile::set_native_test_mode(false);
@@ -7416,6 +7416,7 @@ pub(crate) fn configure_embed_with(entry: &str, link_web: bool) {
             m.app_id.clone().unwrap_or_default(),
             m.version.clone(),
             m.app_public_key.clone().unwrap_or_default(),
+            m.app_build.unwrap_or(1),
         );
         let dirs = embed_dirs_of(&m);
         // M263: bajo `ray run` sin `ray dev`, la página sale del build embebido — si no existe
@@ -7446,8 +7447,10 @@ pub(crate) fn configure_embed_with(entry: &str, link_web: bool) {
 }
 
 /// M247: hornea `[id, version, public_key]` del `ray.toml` de la entrada en el binario nativo
-/// (`__app_info()`); sin manifiesto, un programa suelto (tres vacíos).
-pub(crate) fn configure_native_app_info(entry: &str) {
+/// (`__app_info()`); sin manifiesto, un programa suelto (vacíos). `build` es el `--build N` de
+/// `ray bundle`, que manda sobre `[app] build`; sin ninguno de los dos, 1 (lo que llevan el
+/// `CFBundleVersion` de iOS y el `versionCode` de Android).
+pub(crate) fn configure_native_app_info(entry: &str, build: Option<u32>) {
     let dir = match Path::new(entry).parent() {
         Some(p) if !p.as_os_str().is_empty() => p.to_path_buf(),
         _ => std::path::PathBuf::from("."),
@@ -7458,6 +7461,7 @@ pub(crate) fn configure_native_app_info(entry: &str) {
             m.app_id.clone().unwrap_or_default(),
             m.version.clone(),
             m.app_public_key.clone().unwrap_or_default(),
+            build.or(m.app_build).unwrap_or(1),
         );
     }
 }

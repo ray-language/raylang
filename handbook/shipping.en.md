@@ -152,7 +152,9 @@ Keep a copy of that key in a secrets manager. If it is lost, the apps already in
 accept any further update, because that key is the only one they trust. That is why `ray keygen`
 refuses to overwrite an existing key unless `--force` is passed.
 
-**For each version**, raise `version` in `ray.toml` and publish:
+**For each version**, raise `version` in `ray.toml` and publish. That is the only place the
+number lives: the app reads it with `process.app_version()` (and `process.app_build()` for the
+build number), so a settings screen never shows a stale version.
 
 ```sh
 ray release -o dist                       # this platform's zip + a signed update.json
@@ -318,4 +320,4 @@ CMD ["notes-api"]
 That is the end of the chapters. For other use cases, [**More examples**](examples.en.md) gathers
 the apps of the ray-language organization, with their full source.
 
-<!-- sync: sha256:15754bce6ad9 -->
+<!-- sync: sha256:bd66fd0852fe -->

@@ -836,7 +836,7 @@ pub enum OpCode {
     ProcSpawnDetached,
     /// M247: `arch()` → `"aarch64"` / `"x86_64"` (como lo nombra Rust); junto a `platform()`.
     Arch,
-    /// M247: `__app_info()` → `[id, version, public_key]` de la app (del `ray.toml` bajo `ray run`;
+    /// M247: `__app_info()` → `[id, version, public_key, build]` de la app (del `ray.toml` bajo `ray run`;
     /// horneado como literal en el nativo/bundle; los tres vacíos = programa suelto).
     AppInfo,
     /// M263: `__ui_frontend_url()` → la URL del dev server del frontend (`[frontend] url`) que

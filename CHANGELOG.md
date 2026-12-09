@@ -4,7 +4,7 @@ Todas las versiones notables de raylang. El formato sigue el espíritu de
 [Keep a Changelog](https://keepachangelog.com/) y el versionado es
 [SemVer](https://semver.org/) (la versión del lenguaje y la de la stdlib van juntas; ver `SPEC.md` §12).
 
-## Sin publicar
+## 1.27.131 — 2026-12-09
 
 - **`std/process` — la app lee su propia versión** (ray-giftcard #579): `process.app_version()`
   devuelve `[package] version` del `ray.toml`, `process.app_build()` el número de compilación

@@ -78,11 +78,50 @@ fn a_test_suite_sees_the_version_of_its_project() {
 #[test]
 fn a_native_binary_carries_them_baked_in() {
     let dir = project("native", "\n[app]\nid = \"org.example.verapp\"\nbuild = 42\n");
-    let bin = dir.join(if cfg!(windows) { "verapp.exe" } else { "verapp" });
+    // El binario va FUERA del proyecto: no hay `ray.toml` junto a él ni en su cwd.
+    let out_dir = std::env::temp_dir().join(format!("ray_app_version_bin_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&out_dir);
+    std::fs::create_dir_all(&out_dir).unwrap();
+    let bin = out_dir.join(if cfg!(windows) { "verapp.exe" } else { "verapp" });
     let (_, err, ok) = ray(&dir, &["build", "--native", "src/main.ray", "-o", bin.to_str().unwrap(), "--without", "mimalloc,ahash,fibers"]);
     assert!(ok, "build --native: {err}");
-    // Desde otro directorio: no hay `ray.toml` que leer, lo que sale va horneado.
-    let out = Command::new(&bin).current_dir(std::env::temp_dir()).output().unwrap();
+    let out = Command::new(&bin).current_dir(&out_dir).output().unwrap();
+    assert!(out.status.success(), "el binario nativo: {}", String::from_utf8_lossy(&out.stderr));
     assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "1.2.3|42|org.example.verapp");
     let _ = std::fs::remove_dir_all(&dir);
+    let _ = std::fs::remove_dir_all(&out_dir);
+}
+
+/// `ray bundle --build N` manda sobre `[app] build`, y el binario del bundle devuelve ese número.
+/// Sin `ray.toml`, el bundle lleva la versión por defecto que escribe en sus metadatos.
+#[test]
+fn a_bundle_bakes_the_build_number_it_was_packaged_with() {
+    if cfg!(windows) || Command::new("rustc").arg("--version").output().is_err() {
+        return;
+    }
+    let exe_of = |out: &Path, name: &str| if cfg!(target_os = "macos") { out.join(format!("{name}.app/Contents/MacOS/{name}")) } else { out.join(name).join(name) };
+    let dir = project("bundle", "\n[app]\nbuild = 42\n");
+    let out_dir = std::env::temp_dir().join(format!("ray_app_version_bundle_out_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&out_dir);
+    std::fs::create_dir_all(&out_dir).unwrap();
+    for (flags, expected) in [(&["--build", "7"][..], "1.2.3|7|"), (&[][..], "1.2.3|42|")] {
+        let mut args = vec!["bundle", "src/main.ray", "--without", "mimalloc,ahash,fibers", "-o", out_dir.to_str().unwrap()];
+        args.extend_from_slice(flags);
+        let (out, err, ok) = ray(&dir, &args);
+        assert!(ok, "ray bundle {flags:?}: {out}{err}");
+        let run = Command::new(exe_of(&out_dir, "verapp")).current_dir(&out_dir).output().unwrap();
+        assert_eq!(String::from_utf8_lossy(&run.stdout).trim(), expected, "con {flags:?}");
+    }
+    // Sin manifiesto: la versión por defecto del bundle y el `--build` dado.
+    let loose = std::env::temp_dir().join(format!("ray_app_version_bundle_loose_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&loose);
+    std::fs::create_dir_all(&loose).unwrap();
+    std::fs::write(loose.join("solo.ray"), PROGRAM).unwrap();
+    let (out, err, ok) = ray(&loose, &["bundle", "solo.ray", "--build", "9", "--without", "mimalloc,ahash,fibers", "-o", out_dir.to_str().unwrap()]);
+    assert!(ok, "ray bundle sin manifiesto: {out}{err}");
+    let run = Command::new(exe_of(&out_dir, "solo")).current_dir(&out_dir).output().unwrap();
+    assert_eq!(String::from_utf8_lossy(&run.stdout).trim(), "0.1.0|9|");
+    for d in [&dir, &out_dir, &loose] {
+        let _ = std::fs::remove_dir_all(d);
+    }
 }

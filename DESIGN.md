@@ -24830,3 +24830,13 @@ snapshot por el mismo camino que `ray run` (`configure_embed_with`), pero no se 
 dispositivo; además la identidad se fija una vez por proceso, así que un cambio de versión
 durante la sesión no se ve hasta reiniciar la app.
 
+**Revisión previa a la 1.27.131** (una tanda, sin graves). Corregido: la regla del número de
+compilación estaba escrita en tres sitios (Android, iOS y lo horneado) y ahora es una función;
+`ray bundle` hornea lo mismo que escribe en sus metadatos, también sin `ray.toml` (antes daba
+`""` y 0 con un `--build` dado); `update.app_id()` y `update.current()` leen de `std/process`;
+los tests cubren la precedencia de `--build` en un bundle. Documentado y no cambiado: el valor
+se fija al empaquetar (un número cambiado después en Xcode o Gradle no se ve; leer el
+`Info.plist` o el `PackageInfo` en ejecución sería lo exacto en móvil); `app_id()` es el id
+declarado, `""` si el `ray.toml` no lo trae aunque el bundle salga con uno por defecto; bajo
+`ray run` la identidad sale del `ray.toml` sobre el archivo de entrada, no del cwd; y el
+builtin sigue siendo un `[string]` posicional en vez de accesores con nombre.

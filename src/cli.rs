@@ -2474,13 +2474,14 @@ fn cmd_bundle(args: &[String]) {
     let entry_dir = entry_dir.canonicalize().unwrap_or(entry_dir);
     let manifest = Manifest::load(&entry_dir).ok().flatten();
     // M458 (pepa #412): `--build N` manda sobre `[app] build`.
-    let build_number: Option<u32> = build_arg.map(|b| match b.parse::<u32>() {
+    let build_flag: Option<u32> = build_arg.map(|b| match b.parse::<u32>() {
         Ok(n) if n > 0 => n,
         _ => {
             eprintln!("'--build' takes a positive integer, not '{b}'\n{BUNDLE_USAGE}");
             process::exit(64);
         }
     });
+    let build_number = effective_build(build_flag, manifest.as_ref().and_then(|m| m.app_build));
     // M208: `--name`/`--icon`/`--id` → `[app] name/icon/id` del ray.toml → defaults. El icono del
     // manifiesto es relativo a la raíz del proyecto (el bundle puede correrse desde cualquier cwd).
     let name_given = name_arg.is_some();
@@ -2574,7 +2575,14 @@ fn cmd_bundle(args: &[String]) {
     check_or_exit(&mut program, &locate, multi);
     // M247: la identidad de la app se hornea antes de CUALQUIER build del bundle. rayfocus #374:
     // estaba solo en la rama de escritorio y `update.current()` valía "dev" en iOS y Android.
-    configure_native_app_info(&path, build_number);
+    // ray-giftcard #579: lo horneado es lo mismo que va a los metadatos del bundle (la versión
+    // por defecto y el número de compilación efectivo), también sin `ray.toml`.
+    crate::transpile::set_native_app_info(
+        manifest.as_ref().and_then(|m| m.app_id.clone()).unwrap_or_default(),
+        version.clone(),
+        manifest.as_ref().and_then(|m| m.app_public_key.clone()).unwrap_or_default(),
+        build_number,
+    );
     let work = std::env::temp_dir().join(format!("ray_bundle_{}", process::id()));
     let _ = fs::remove_dir_all(&work);
     if let Err(e) = fs::create_dir_all(&work) {
@@ -2687,7 +2695,7 @@ fn cmd_bundle(args: &[String]) {
         }
         let abis = abis.join(", ");
         if let Err(e) =
-            crate::bundle_android::write_project(&proj, &name, &app_id, &version, build_number.or(manifest.as_ref().and_then(|m| m.app_build)).unwrap_or(1), &abis, mipmaps.is_some(), devtools, manifest.as_ref().is_some_and(|m| m.android_background_audio), if dev { Some(app_id.as_str()) } else { None }, manifest.as_ref().is_some_and(|m| m.android_exact_alarms), dev || uses_module(&path, "std/alarm"), dev || manifest.as_ref().is_some_and(|m| m.android_record_audio), dev || manifest.as_ref().is_some_and(|m| m.android_camera), manifest.as_ref().is_some_and(|m| m.android_material), manifest.as_ref().and_then(|m| m.app_accent.as_deref().map(|l| (l, m.app_accent_dark.as_deref()))))
+            crate::bundle_android::write_project(&proj, &name, &app_id, &version, build_number, &abis, mipmaps.is_some(), devtools, manifest.as_ref().is_some_and(|m| m.android_background_audio), if dev { Some(app_id.as_str()) } else { None }, manifest.as_ref().is_some_and(|m| m.android_exact_alarms), dev || uses_module(&path, "std/alarm"), dev || manifest.as_ref().is_some_and(|m| m.android_record_audio), dev || manifest.as_ref().is_some_and(|m| m.android_camera), manifest.as_ref().is_some_and(|m| m.android_material), manifest.as_ref().and_then(|m| m.app_accent.as_deref().map(|l| (l, m.app_accent_dark.as_deref()))))
         {
             eprintln!("bundle: could not write the Gradle project: {e}");
             process::exit(74);
@@ -2962,7 +2970,7 @@ fn cmd_bundle(args: &[String]) {
             audio_session,
             sounds,
             alarm,
-            build: build_number.or(manifest.as_ref().and_then(|m| m.app_build)),
+            build: Some(build_number),
             devices: manifest.as_ref().map(|m| m.ios_devices.clone()).unwrap_or_default(),
             orientations: manifest.as_ref().map(|m| m.ios_orientations.clone()).unwrap_or_default(),
             privacy_manifest,
@@ -4090,7 +4098,7 @@ fn cmd_build(args: &[String]) {
     if native {
         run_frontend_build(&path); // M263
         let embed = collect_embed(&path, embed_arg.as_deref());
-        configure_native_app_info(&path, None); // M247
+        configure_native_app_info(&path); // M247
         build_native(&path, output.as_deref(), release, &exclude, target.as_deref(), fast, stubs, fibers, &embed, lib_mode);
         return;
     }
@@ -4378,7 +4386,7 @@ pub(crate) fn native_test_options(release: bool, stubs: StubPolicy) -> NativeTes
 /// `out_bin`. Los assets embebidos y el `[app]` salen del proyecto de la suite, como en `ray build`.
 pub(crate) fn build_native_test_binary(program: &crate::ast::Program, suite_path: &str, out_bin: &str, opts: &NativeTestOptions) -> String {
     let embed = collect_embed(suite_path, None);
-    configure_native_app_info(suite_path, None);
+    configure_native_app_info(suite_path);
     crate::transpile::set_native_test_mode(true);
     let r = build_native_checked(program, suite_path, Some(out_bin), opts.release, &opts.exclude, None, false, opts.stubs, opts.fibers, &embed, false);
     crate::transpile::set_native_test_mode(false);
@@ -7416,7 +7424,7 @@ pub(crate) fn configure_embed_with(entry: &str, link_web: bool) {
             m.app_id.clone().unwrap_or_default(),
             m.version.clone(),
             m.app_public_key.clone().unwrap_or_default(),
-            m.app_build.unwrap_or(1),
+            effective_build(None, m.app_build),
         );
         let dirs = embed_dirs_of(&m);
         // M263: bajo `ray run` sin `ray dev`, la página sale del build embebido — si no existe
@@ -7446,11 +7454,10 @@ pub(crate) fn configure_embed_with(entry: &str, link_web: bool) {
     }
 }
 
-/// M247: hornea `[id, version, public_key]` del `ray.toml` de la entrada en el binario nativo
-/// (`__app_info()`); sin manifiesto, un programa suelto (vacíos). `build` es el `--build N` de
-/// `ray bundle`, que manda sobre `[app] build`; sin ninguno de los dos, 1 (lo que llevan el
-/// `CFBundleVersion` de iOS y el `versionCode` de Android).
-pub(crate) fn configure_native_app_info(entry: &str, build: Option<u32>) {
+/// M247: hornea `[id, version, public_key, build]` del `ray.toml` de la entrada en el binario nativo
+/// (`__app_info()`), con el número de compilación de `[app] build`; sin manifiesto, un programa
+/// suelto (vacíos). `ray bundle` no pasa por aquí: hornea lo que escribe en sus metadatos.
+pub(crate) fn configure_native_app_info(entry: &str) {
     let dir = match Path::new(entry).parent() {
         Some(p) if !p.as_os_str().is_empty() => p.to_path_buf(),
         _ => std::path::PathBuf::from("."),
@@ -7461,9 +7468,16 @@ pub(crate) fn configure_native_app_info(entry: &str, build: Option<u32>) {
             m.app_id.clone().unwrap_or_default(),
             m.version.clone(),
             m.app_public_key.clone().unwrap_or_default(),
-            build.or(m.app_build).unwrap_or(1),
+            effective_build(None, m.app_build),
         );
     }
+}
+
+/// El número de compilación de la app: `--build N` manda sobre `[app] build`; sin ninguno, 1.
+/// Es el que llevan el `CFBundleVersion` de iOS y el `versionCode` de Android, y el que devuelve
+/// `process.app_build()`: una sola regla para los tres.
+fn effective_build(flag: Option<u32>, declared: Option<u32>) -> u32 {
+    flag.or(declared).unwrap_or(1)
 }
 
 fn run_file(path: &str, prog_args: Vec<String>, use_interp: bool, fuel: Option<u64>, heap: Option<usize>) {
@@ -7876,6 +7890,14 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn the_build_flag_wins_over_the_manifest_and_the_default_is_one() {
+        assert_eq!(effective_build(Some(7), Some(42)), 7);
+        assert_eq!(effective_build(None, Some(42)), 42);
+        assert_eq!(effective_build(Some(7), None), 7);
+        assert_eq!(effective_build(None, None), 1);
+    }
 
     #[cfg(all(feature = "watch", any(unix, windows)))]
     #[test]

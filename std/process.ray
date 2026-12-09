@@ -67,13 +67,15 @@ pub fn app_version() -> string {
 }
 
 /// The build number of the app: `--build N` of `ray bundle`, else `[app] build` of `ray.toml`,
-/// else 1. It is what `CFBundleVersion` (iOS) and `versionCode` (Android) carry. `ray run` only
-/// sees `[app] build`. 0 for a program without a manifest.
+/// else 1. It is what `ray bundle` writes as `CFBundleVersion` (iOS) and `versionCode` (Android);
+/// the value is baked at bundle time, so a number changed later in Xcode or Gradle is not seen.
+/// `ray run` only sees `[app] build`. 0 for a program without a manifest.
 pub fn app_build() -> int {
     parse_int(__app_info()[3]).unwrap_or(0)
 }
 
-/// The app id (`[app] id` of `ray.toml`); `""` when the manifest has none or there is no manifest.
+/// The app id as declared: `[app] id` of `ray.toml`. `""` when the manifest has none, even though
+/// `ray bundle` then packages the app under a default id (`org.raylang.<name>`) or the `--id` given.
 pub fn app_id() -> string {
     __app_info()[0]
 }

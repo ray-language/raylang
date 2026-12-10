@@ -16,14 +16,38 @@ Queda declarado en tu `ray.toml` (y fijado en `ray.lock`):
 
 ```toml
 [dependencies]
-db = "^0.8"
+db = "^0.12"
 ```
 
 Dentro del monorepo de raylang, los ejemplos y tests pueden usar la ruta (`db = "path:../ruta/a/packages/db"`).
 
 ## Módulos
 
+**0.12.0** (pide raylang 1.27.132): `query_rows` en `db/sqlite`, `db/postgres` y `db/mysql` — las
+filas con los nombres de sus columnas, para mostrar una consulta que no se conoce de antemano
+(ray-sublime #581, #583); `connect_timeout` en `db/postgres` y `db/mongo` (#583, raycdc #477); y
+en `db/mongo` un `Bson.Raw` mal formado ya no aborta el programa (raycdc #476). Detalle en cada
+módulo.
+
+```ray
+import db/postgres;
+
+let rows = postgres.query_rows(c, "SELECT id, name AS who FROM people WHERE id > $1", ["10"])?;
+print(rows.columns.join(" | "));            // id | who
+for row in rows.rows {                       // [[Option<string>]], como query_opt
+    print(row.map(fn(cell: Option<string>) -> string { cell.unwrap_or("NULL") }).join(" | "));
+}
+```
+
 ### `db/mysql` (M53.1)
+
+0.12.0: **`query_rows(c, sql, params) -> Result<Rows, string>`** devuelve `Rows { columns, rows }`:
+el nombre de cada columna (el alias, si lo hay; el servidor lo manda en las definiciones de
+columna, que antes se saltaban) y las filas de `query_opt`, por los dos protocolos (texto sin
+parámetros, binario con ellos). Vale para `SHOW` y `EXPLAIN`. Una sentencia sin result set (un
+`UPDATE`) da las dos listas vacías, en vez del error `the query returns no rows; use exec` de
+`query`: es lo que necesita quien corre una sentencia que no escribió. `pool_query_rows` lo mismo
+por el pool (reintenta una vez como `pool_query`: úsalo para leer).
 
 0.10.1: **el mismo texto con y sin parámetros** (raycdc #467). Con `?` la consulta va por el
 protocolo binario, y DOUBLE, FLOAT, DATETIME(n) y TIME(n) salían con otro texto que por el de
@@ -115,6 +139,16 @@ fn main() -> int {
 
 ### `db/postgres` (M53.2)
 
+0.12.0: **`query_rows(c, sql, params) -> Result<Rows, string>`** devuelve `Rows { columns, rows }`:
+los nombres que el servidor manda en su `RowDescription` (antes se leían y se tiraban) y las filas
+de `query_opt`. Vale para `SHOW`, `EXPLAIN` y `RETURNING`; los nombres llegan aunque no haya filas,
+y una sentencia sin columnas (un `UPDATE`) da las dos listas vacías. `pool_query_rows` lo mismo por
+el pool. **`connect_timeout` / `connect_tls_timeout(host, port, user, password, database, nonce,
+timeout_ms)`**: el plazo acota el connect de TCP, el `sslRequest`, el handshake TLS, el arranque y
+el SCRAM, así que un host que no contesta falla en ese tiempo y no en los ~75 s del sistema; al
+terminar el socket queda sin plazo (`net.set_read_timeout(postgres.socket(c), ms)` para ponerle
+uno). El pool no lleva plazo de conexión, igual que el de `db/mysql`.
+
 Cliente del protocolo wire v3 de PostgreSQL con **conexión persistente**, autenticación
 **SCRAM-SHA-256** (reusa `net/scram`) y el **protocolo extendido** (Parse/Bind/Describe/Execute/
 Sync) — que trae **parámetros** (`$1`, `$2`, … enlazados aparte del SQL → anti-inyección) y devuelve
@@ -174,6 +208,13 @@ hasta donde llega el cliente (SCRAM-SHA-256: PostgreSQL ≥ 10). Varias réplica
 comparten las sesiones.
 
 ### `db/sqlite` (M53.4)
+
+0.12.0 (pide raylang 1.27.132, que trae el primitivo): **`query_rows(c, sql, params) ->
+Result<Rows, string>`** devuelve `Rows { columns, rows }`: el nombre de cada columna (el alias de
+`AS`, o el texto de la expresión, como los da SQLite) y las filas de `query_opt`. Los nombres
+llegan aunque no haya filas; vale para un `PRAGMA` (`PRAGMA table_info(t)` da `cid, name, type…`);
+una sentencia sin columnas (un `INSERT`) da las dos listas vacías. Ya no hace falta el rodeo de
+`CREATE TEMP VIEW` + `PRAGMA table_info`.
 
 Base de datos **embebida**: sin servidor ni socket. A diferencia de mysql/postgres (protocolo wire
 en raylang puro), SQLite es una librería C: los primitivos `__sqlite_*` viven en el host sobre
@@ -240,6 +281,13 @@ fn main() -> int {
 
 ### `db/bson` (M54.1)
 
+0.12.0: `encode` aborta el programa ante un valor que no puede codificar (un `Raw` que no es un
+documento, un `ObjectId` que no mide 12 octetos…), porque devuelve `bytes`. **`encode_checked(fields)
+-> Result<bytes, string>`** devuelve un `Err` con la ruta del campo (`field 'sub.inner': Raw must
+hold one encoded document`), y **`check(fields)`** dice lo mismo sin codificar.
+`is_encoded_document(bytes)` comprueba la forma de un documento ya codificado. Para valores que
+vienen de fuera de tu código, usa `encode_checked` (raycdc #476).
+
 **BSON** (el formato de documentos de MongoDB, bsonspec.org) en raylang puro — la base del cliente
 MongoDB (M54, en curso). `enum Bson` recursivo (`Double`/`Str`/`Doc`/`Arr`/`Bin`/`ObjectId`/`Bool`/
 `Null`/`Int`) + `encode(doc) -> bytes` y `decode(bytes) -> Result<[Field], string>` (errores como
@@ -288,6 +336,16 @@ con pérdida > 2^53, `ObjectId`/`Bin`/`BinSub` → hex, `Decimal128` → su text
 perdido).
 
 ### `db/mongo` (M54)
+
+0.12.0: **plazo de conexión** (raycdc #477): `connect_timeout`, `connect_auth_timeout`,
+`connect_tls_timeout` y `connect_tls_auth_timeout` toman un `timeout_ms` final que acota el connect
+de TCP, el handshake TLS, el `hello` y el SCRAM; `socket(c)` da el handle para
+`net.set_read_timeout`. **Errores como valores** (raycdc #476): un `Bson.Raw` mal formado en un
+documento, o un elemento de la secuencia de `run_command_seq` que no es un documento codificado,
+es un `Err` y no se envía nada (antes abortaba el programa desde `insert`). `run_command` y
+`run_command_seq` siguen devolviendo `Ok` cuando el servidor contesta `ok: 1` con `writeErrors`
+—convertirlo en `Err` perdería `n` y los índices que fallaron en un lote—; **`write_error(reply)
+-> Option<string>`** saca el primero. `insert`, `update` y `delete` ya lo convertían en su `Err`.
 
 Cliente MongoDB en raylang puro sobre `db/bson`: framing **OP_MSG** (opCode 2013),
 `connect(host, port, user, password, database, nonce)` con `hello` + **SCRAM-SHA-256 vía SASL**

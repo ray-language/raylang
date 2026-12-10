@@ -24869,3 +24869,42 @@ Lección de método: dos de los fallos los introdujeron correcciones de la tanda
 (una caché sugerida por la revisión, una guarda por nombre de clave). En código de seguridad,
 al corregir conviene quitar mecanismo antes que afinarlo, y medir (memoria por conexión, no
 solo profundidad de pila) antes de dar una pieza por cerrada.
+
+## 533. Paquete `db` 0.12.0: nombres de columna, plazos de conexión y errores como valores
+
+**De dónde sale.** Cuatro hallazgos abiertos del paquete: ray-sublime #581 y #583 (un visor de
+bases de datos no puede encabezar una consulta que no conoce: `query` devuelve solo filas, y
+`db/postgres` no tenía plazo de conexión) y raycdc #476 y #477 (un `Bson.Raw` mal formado
+abortaba el programa, y `db/mongo` tampoco tenía plazo).
+
+**Nombres de columna.** `query_rows(c, sql, params) -> Result<Rows, string>` en los tres
+clientes SQL, con `Rows { columns: [string], rows: [[Option<string>]] }`. Una función nueva y no
+un cambio de `query`/`query_opt`, que siguen devolviendo lo mismo. PostgreSQL y MySQL ya
+mandaban los nombres (RowDescription, las definiciones de columna) y el cliente los tiraba; en
+SQLite no llegaban al paquete, así que el lenguaje gana un primitivo, `__sqlite_query_columns`
+(`["ok", ncols, nombre × ncols, mask, celdas…]`), sobre el mismo cuerpo que
+`__sqlite_query_nulls`: por eso `db` 0.12.0 pide raylang 1.27.132. Cada módulo tiene su propio
+`Rows` (los módulos del paquete no comparten tipos). Los tipos de columna quedan fuera: cada
+motor los da distinto y nadie los ha pedido.
+
+Una sentencia sin result set (un `UPDATE`) da columnas y filas vacías en los tres. En MySQL
+`query` da error para ese caso (`use exec`); `query_rows` no, porque quien lo usa corre
+sentencias que no escribió.
+
+**Plazo de conexión.** `connect_timeout` y `connect_tls_timeout` en `db/postgres` y `db/mongo`
+(más las `_auth` de mongo), con la forma de `mysql.connect_timeout` (0.10.1): el plazo cubre el
+connect, el TLS, el saludo y la autenticación, y al terminar el socket queda sin plazo. En
+mongo el TLS se sube con `tls_upgrade` sobre el socket recién conectado, que equivale a
+`tls_connect` y admite el plazo. Los pools no llevan plazo, como el de mysql.
+
+**Errores como valores.** `bson.encode` devuelve `bytes` y solo puede abortar; se añaden
+`encode_checked` y `check`, y `db/mongo` codifica con la primera. Los documentos ya codificados
+de `run_command_seq` se comprueban antes de enviar.
+
+**Decisión distinta a la propuesta inicial.** Se propuso que `run_command_seq` convirtiera
+`writeErrors` en `Err`, como `insert`. No se hizo: en un lote el `Err` perdería `n` (cuántos
+entraron) y los índices que fallaron, y raycdc ya lee esa respuesta. Queda como `Ok`, lo dice
+la documentación, y `mongo.write_error(reply)` saca el primero.
+
+**Probado.** Servidores de juguete del repo (VM e intérprete; SQLite también en nativo) y
+servidores reales: PostgreSQL 16, MySQL 8.4 y un `mongod` local.

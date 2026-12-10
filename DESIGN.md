@@ -24966,3 +24966,7 @@ puesto tras conectar (leído en el código, no reproducido). Queda en IDEAS.
 - No se toca: `sqlite.query_rows("")` da el error críptico de SQLite, igual que `query_opt`
   desde siempre; las condiciones de `bson.check` duplican las de `encode`; `COPY … TO STDOUT`
   no falla pero sus datos se descartan.
+
+**Decisión del usuario sobre el fallo del runtime nativo** (10 dic 2026): el lote se publica así
+y el arreglo de los plazos tras `tls_upgrade` va en un arco aparte (IDEAS). El límite queda
+escrito en la documentación de las tres `connect_tls_timeout` y en el README del paquete.

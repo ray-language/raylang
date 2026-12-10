@@ -237,6 +237,10 @@ pub fn connect_timeout(
 }
 
 /// Like `connect_tls`, with the deadline of `connect_timeout` (it also bounds the TLS handshake).
+/// KNOWN LIMIT: in a native binary built with fibers (the default of `ray build --native`) the
+/// deadline does not bound the TLS handshake nor what follows it: a server that accepts TLS and
+/// then goes silent blocks the call. It holds on `ray run` and in a native build `--without
+/// fibers` (a bug of the native runtime, not of this function).
 pub fn connect_tls_timeout(
     host: string,
     port: int,

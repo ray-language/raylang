@@ -643,6 +643,15 @@ fn main() -> int {{
         Result.Ok(_) => print("no debería"),
         Result.Err(e) => print(e),
     }}
+    // Un elemento puede traer VARIOS documentos ya concatenados (así se aceptaba en db 0.11).
+    // (El servidor de juguete no entiende este insert: lo que se comprueba es que el rechazo, si
+    // lo hay, no es el de la validación local.)
+    let joined = match (mongo.run_command_seq(c, cmd, "documents", [good + good])) {{
+        Result.Ok(_) => "sent",
+        Result.Err(e) => if (e.contains("sequence")) {{ "rejected locally" }} else {{ "sent" }},
+    }};
+    print(joined);
+    print(mongo.run_command_seq(c, cmd, "documents", [good + b"\x01"]));
     // La conexión no quedó a medias: nada se envió.
     print(mongo.find(c, "alumnos", []).is_ok());
     mongo.disconnect(c);
@@ -667,7 +676,9 @@ Result.Err(bson: field 'list.1': an ObjectId has 12 bytes, not 5)\n\
 true\n\
 Result.Err(mongo: bson: field 'documents.0.sub.inner': Raw must hold one encoded document (2 bytes given))\n\
 false\n\
-mongo: document 1 of the 'documents' sequence is not an encoded document (2 bytes given)\n\
+mongo: element 1 of the 'documents' sequence is not made of whole encoded documents (2 bytes given)\n\
+sent\n\
+Result.Err(mongo: element 0 of the 'documents' sequence is not made of whole encoded documents (17 bytes given))\n\
 true\n\
 Option.None\n\
 Option.Some(mongo: E11000 duplicate key)\n";

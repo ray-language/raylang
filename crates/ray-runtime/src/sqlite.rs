@@ -535,7 +535,21 @@ mod imp {
             let mut stmt = conn.prepare(sql).map_err(text)?;
             let ncols = stmt.column_count();
             if let Some(names) = names {
-                names.extend(stmt.column_names().into_iter().map(str::to_string));
+                // rusqlite ABORTA (`expect`) ante un nombre de columna que no es UTF-8 válido, y no
+                // da acceso a los octetos crudos. Una base ajena puede traerlo: se captura y se
+                // devuelve como error, en vez de abortar el programa con el registro de handles
+                // tomado. (El aviso del pánico sale por stderr igualmente.)
+                let read = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    stmt.column_names().into_iter().map(str::to_string).collect::<Vec<String>>()
+                }));
+                match read {
+                    Ok(read) => names.extend(read),
+                    Err(_) => {
+                        drop(stmt);
+                        self.release(owner);
+                        return Err(Fail::Message("a column name is not valid UTF-8".to_string()));
+                    }
+                }
             }
             let mut rows = stmt.query(rusqlite::params_from_iter(params.iter())).map_err(text)?;
             let mut out = Vec::new();

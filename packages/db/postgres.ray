@@ -487,7 +487,7 @@ fn collect_response(c: Conn) -> Result<([[string]], int), string> {
 
 // Las filas con NULL distinguible (raysql #300); `collect_response` las aplana a `""`.
 fn collect_response_opt(c: Conn) -> Result<([[Option<string>]], int), string> {
-    let r = collect_response_full(c)?;
+    let r = collect_response_full(c, false)?;
     Result.Ok((r.rows, r.affected))
 }
 
@@ -499,13 +499,16 @@ struct Response {
 }
 
 // RowDescription ('T'): `[nº campos:2]` y por campo `[nombre NUL][tabla:4][atributo:2][tipo:4]
-// [longitud:2][modificador:4][formato:2]` (18 octetos tras el NUL). Solo se leen los nombres.
-fn parse_row_description(payload: bytes) -> Result<[string], string> {
+// [longitud:2][modificador:4][formato:2]` (18 octetos tras el NUL). Solo se leen los nombres. No
+// falla: un mensaje truncado da los nombres leídos hasta ahí (cortar la respuesta a medias
+// dejaría la conexión desincronizada), y un nombre que no es UTF-8 —una base en LATIN1— conserva
+// sus caracteres ASCII con `?` en los demás.
+fn parse_row_description(payload: bytes) -> [string] {
+    var names: [string] = [];
     if (payload.len() < 2) {
-        return Result.Err("postgres: truncated RowDescription (no field count)");
+        return names;
     }
     let count = payload[0] << 8 | payload[1];
-    var names: [string] = [];
     var pos = 2;
     var i = 0;
     while (i < count) {
@@ -514,21 +517,34 @@ fn parse_row_description(payload: bytes) -> Result<[string], string> {
             end = end + 1;
         }
         if (end + 19 > payload.len()) {
-            return Result.Err("postgres: truncated RowDescription (field)");
+            return names;
         }
-        names.push(match (from_utf8(payload.sub_bytes(pos, end))) {
-            Result.Ok(name) => name,
-            Result.Err(_) => "",
-        });
+        names.push(name_text(payload.sub_bytes(pos, end)));
         pos = end + 19;
         i = i + 1;
     }
-    Result.Ok(names)
+    names
 }
 
-// Recorre la respuesta hasta ReadyForQuery, recogiendo los nombres de las columnas
-// (ray-sublime #583), las filas y el tag.
-fn collect_response_full(c: Conn) -> Result<Response, string> {
+// El texto de un nombre de columna: UTF-8 si lo es; si no, sus ASCII con `?` en el resto.
+fn name_text(raw: bytes) -> string {
+    return match (from_utf8(raw)) {
+        Result.Ok(text) => text,
+        Result.Err(_) => {
+            var ascii: [int] = [];
+            var k = 0;
+            while (k < raw.len()) {
+                ascii.push(if (raw[k] < 128) { raw[k] } else { 63 });
+                k = k + 1;
+            }
+            from_utf8(bytes_of(ascii)).unwrap_or("")
+        },
+    };
+}
+
+// Recorre la respuesta hasta ReadyForQuery, recogiendo las filas y el tag y, si `want_names`
+// (solo `query_rows`, ray-sublime #583), los nombres de las columnas.
+fn collect_response_full(c: Conn, want_names: bool) -> Result<Response, string> {
     var columns: [string] = [];
     var rows: [[Option<string>]] = [];
     var affected = 0;
@@ -554,9 +570,9 @@ fn collect_response_full(c: Conn) -> Result<Response, string> {
                             Response { columns: columns, rows: rows, affected: affected }
                         );
                     }
-                    if (msg.mtype == 84) {
+                    if (msg.mtype == 84 && want_names) {
                         // 'T' RowDescription: llega antes de las filas, también si no hay ninguna.
-                        columns = parse_row_description(msg.payload)?;
+                        columns = parse_row_description(msg.payload);
                     }
                     // '1' ParseComplete, '2' BindComplete, 'n' NoData: se ignoran.
                 }
@@ -609,7 +625,7 @@ pub struct Rows {
 /// ray-sublime #583; same shape as `db/sqlite.query_rows`).
 pub fn query_rows(c: Conn, sql: string, params: [string]) -> Result<Rows, string> {
     let _ = send_extended(c, sql, params)?;
-    let r = collect_response_full(c)?;
+    let r = collect_response_full(c, true)?;
     Result.Ok(Rows { columns: r.columns, rows: r.rows })
 }
 
@@ -766,15 +782,16 @@ pub fn pool_query_opt(
     )
 }
 
-/// `query_rows` through the pool (the rows with their column names): the same single retry as
-/// `pool_query`.
+/// `query_rows` through the pool (the rows with their column names). It never retries, like
+/// `pool_exec` and unlike `pool_query`: `query_rows` is what runs a statement you did not write,
+/// and one that writes (`INSERT … RETURNING`) must not run twice after a wire failure.
 pub fn pool_query_rows(p: Pool, sql: string, params: [string]) -> Result<Rows, string> {
     pool.run(
         p.slots,
         fn() -> Result<Conn, string> { pool_dial(p) },
         fn(c: Conn) { disconnect(c) },
         fn(c: Conn) -> Result<Rows, string> { query_rows(c, sql, params) },
-        true
+        false
     )
 }
 

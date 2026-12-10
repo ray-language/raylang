@@ -71,9 +71,9 @@ fn send_sections(
     };
     var n = 0;
     while (n < docs.len()) {
-        if (!bson.is_encoded_document(docs[n])) {
+        if (!whole_documents(docs[n])) {
             return Result.Err(
-                "mongo: document ${n} of the '${seq_name}' sequence is not an encoded document (${docs[n].len()} bytes given)"
+                "mongo: element ${n} of the '${seq_name}' sequence is not made of whole encoded documents (${docs[n].len()} bytes given)"
             );
         }
         n = n + 1;
@@ -101,6 +101,27 @@ fn send_sections(
     c.req_id = c.req_id + 1;
     let sequence: [bytes] = if (seq_name != "") { docs } else { [] };
     net.socket_write_bytes(c.handle, bytes_concat([bytes_of(head), body, seq_prefix] + sequence))
+}
+
+// ¿Son los octetos UNO O MÁS documentos codificados, uno tras otro, sin nada de sobra? Un elemento
+// de la secuencia puede traer varios ya concatenados (así se aceptaba en db 0.10.1–0.11); lo que no
+// puede es traer otra cosa, que el servidor leería como un mensaje corrupto.
+fn whole_documents(b: bytes) -> bool {
+    if (b.len() == 0) {
+        return false;
+    }
+    var pos = 0;
+    while (pos < b.len()) {
+        if (pos + 5 > b.len()) {
+            return false;
+        }
+        let declared = b[pos] | b[pos + 1] << 8 | b[pos + 2] << 16 | b[pos + 3] << 24;
+        if (declared < 5 || pos + declared > b.len() || b[pos + declared - 1] != 0) {
+            return false;
+        }
+        pos = pos + declared;
+    }
+    true
 }
 
 // Tope de tamaño de un mensaje del servidor (anti-bomba de memoria). El `total` del header lo fija
@@ -184,8 +205,8 @@ pub fn run_command(c: Conn, doc: [bson.Field]) -> Result<[bson.Field], string> {
 /// (db 0.10.1, raycdc #471). `doc` must not carry the `seq_name` field itself. As with
 /// `run_command`, a batch where some documents fail is still `Ok`: the reply carries `n` (how
 /// many were written) and `writeErrors` (which ones failed and why), and turning that into an
-/// `Err` would lose both. Check it with `write_error(reply)`. A document of `docs` that is not
-/// an encoded document is an `Err` and nothing is sent.
+/// `Err` would lose both. Check it with `write_error(reply)`. An element of `docs` that is not
+/// made of whole encoded documents is an `Err` and nothing is sent.
 pub fn run_command_seq(
     c: Conn,
     doc: [bson.Field],

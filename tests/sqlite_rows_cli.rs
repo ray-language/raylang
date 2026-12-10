@@ -109,3 +109,27 @@ fn query_rows_gives_the_same_in_a_native_binary() {
     let _ = std::fs::remove_file(bin);
     let _ = std::fs::remove_dir_all(app);
 }
+
+/// Una base ajena puede traer un nombre de columna que no es UTF-8 válido. `query_rows` lo devuelve
+/// como error (rusqlite aborta al leerlo y antes se llevaba el programa por delante) y la conexión
+/// sigue sirviendo; `query_opt`, que no lee nombres, funciona igual que siempre.
+#[test]
+fn a_column_name_that_is_not_utf8_is_an_error_and_not_an_abort() {
+    let app = project("badname");
+    let db = app.join("bad.db");
+    // Se crea con un nombre ASCII y se parchea el octeto en el archivo: el esquema guarda el SQL
+    // tal cual, y de ahí salen los nombres.
+    let make = "import db/sqlite;\n\nfn main() -> int {\n    let c = sqlite.connect(args()[0]).unwrap();\n    let none: [string] = [];\n    let _ = sqlite.exec(c, \"CREATE TABLE t (aZQZ INT, b TEXT)\", none);\n    let _ = sqlite.exec(c, \"INSERT INTO t VALUES (1, 'x')\", none);\n    sqlite.disconnect(c);\n    0\n}\n";
+    std::fs::write(app.join("src/main.ray"), make).unwrap();
+    stdout_of(Command::new(BIN).args(["run", "src/main.ray", db.to_str().unwrap()]).current_dir(&app).output().unwrap());
+    let mut bytes = std::fs::read(&db).unwrap();
+    let at = bytes.windows(4).position(|w| w == b"aZQZ").expect("el nombre está en el esquema");
+    bytes[at + 1] = 0xff;
+    std::fs::write(&db, bytes).unwrap();
+
+    let read = "import db/sqlite;\n\nfn main() -> int {\n    let c = sqlite.connect(args()[0]).unwrap();\n    let none: [string] = [];\n    print(sqlite.query_opt(c, \"SELECT * FROM t\", none).is_ok());\n    print(sqlite.query_rows(c, \"SELECT * FROM t\", none));\n    print(sqlite.query_rows(c, \"SELECT b AS fine FROM t\", none).unwrap().columns);\n    sqlite.disconnect(c);\n    0\n}\n";
+    std::fs::write(app.join("src/main.ray"), read).unwrap();
+    let out = stdout_of(Command::new(BIN).args(["run", "src/main.ray", db.to_str().unwrap()]).current_dir(&app).output().unwrap());
+    assert_eq!(out, "true\nResult.Err(a column name is not valid UTF-8)\n[fine]\n");
+    let _ = std::fs::remove_dir_all(app);
+}

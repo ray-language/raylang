@@ -798,29 +798,44 @@ struct RawRows {
 
 // El nombre de una columna en su definición (ColumnDefinition41): seis cadenas con longitud
 // —catálogo, esquema, tabla, tabla original, NOMBRE, nombre original—; el quinto es el alias que
-// ve quien consulta.
-fn col_name(p: [int]) -> Result<string, string> {
+// ve quien consulta. No falla: se lee a mitad de un result set, y un error ahí dejaría la sesión
+// desincronizada. Una definición que no se entiende da `""`; un nombre que no es UTF-8 (una sesión
+// en latin1) conserva sus caracteres ASCII con `?` en los demás.
+fn col_name(p: [int]) -> string {
     var i = 0;
     var k = 0;
     while (k < 4) {
-        let ln = lenc_int(p, i)?;
-        i = i + ln.1 + ln.0;
+        match (lenc_int(p, i)) {
+            Result.Ok(ln) => {
+                i = i + ln.1 + ln.0;
+            },
+            Result.Err(_) => {
+                return "";
+            },
+        }
         k = k + 1;
     }
-    let ln = lenc_int(p, i)?;
+    let ln = match (lenc_int(p, i)) {
+        Result.Ok(found) => found,
+        Result.Err(_) => {
+            return "";
+        },
+    };
     i = i + ln.1;
-    if (ln.0 > 0) {
-        let _ = at(p, i + ln.0 - 1)?;  // valida el rango del nombre
+    if (i + ln.0 > p.len()) {
+        return "";
     }
     var name: [int] = [];
+    var ascii: [int] = [];
     var j = 0;
     while (j < ln.0) {
         name.push(p[i + j]);
+        ascii.push(if (p[i + j] < 128) { p[i + j] } else { 63 });
         j = j + 1;
     }
     return match (from_utf8(bytes_of(name))) {
-        Result.Ok(text) => Result.Ok(text),
-        Result.Err(_) => Result.Err("mysql: a column name is not valid UTF-8"),
+        Result.Ok(text) => text,
+        Result.Err(_) => from_utf8(bytes_of(ascii)).unwrap_or(""),
     };
 }
 
@@ -830,16 +845,17 @@ fn query_text(c: Conn, sql: string) -> Result<[[Option<bytes>]], string> {
     Result.Ok(r.rows)
 }
 
-// `no_rows_ok`: una sentencia sin result set (un UPDATE) da un resultado vacío en vez de error;
-// es lo que necesita `query_rows`, que corre sentencias que no conoce.
-fn query_text_full(c: Conn, sql: string, no_rows_ok: bool) -> Result<RawRows, string> {
+// `for_rows` es el modo de `query_rows`, que corre sentencias que no conoce: se leen los nombres de
+// las columnas (los demás los saltan, como siempre) y una sentencia sin result set (un UPDATE) da
+// un resultado vacío en vez de error.
+fn query_text_full(c: Conn, sql: string, for_rows: bool) -> Result<RawRows, string> {
     let first = send_query(c, sql)?;
     if (first[0] == 255) {
         return Result.Err(err_msg(first));
     }
     var columns: [string] = [];
     if (first[0] == 0) {
-        if (no_rows_ok) {
+        if (for_rows) {
             let none: [[Option<bytes>]] = [];
             return Result.Ok(RawRows { columns: columns, rows: none });
         }
@@ -851,7 +867,9 @@ fn query_text_full(c: Conn, sql: string, no_rows_ok: bool) -> Result<RawRows, st
     var k = 0;
     while (k < ncols) {
         let cd = read_packet(c)?;
-        columns.push(col_name(cd)?);
+        if (for_rows) {
+            columns.push(col_name(cd));
+        }
         k = k + 1;
     }
     let eof1 = read_packet(c)?;
@@ -1385,7 +1403,7 @@ fn query_prepared_full(
     c: Conn,
     sql: string,
     params: [Option<string>],
-    no_rows_ok: bool
+    for_rows: bool
 ) -> Result<RawRows, string> {
     let pr = stmt_prepare(c, sql)?;
     let first = stmt_execute(c, pr.0, params)?;
@@ -1396,7 +1414,7 @@ fn query_prepared_full(
     var columns: [string] = [];
     if (first[0] == 0) {
         stmt_close(c, pr.0);
-        if (no_rows_ok) {
+        if (for_rows) {
             let none: [[Option<bytes>]] = [];
             return Result.Ok(RawRows { columns: columns, rows: none });
         }
@@ -1409,7 +1427,9 @@ fn query_prepared_full(
     var k = 0;
     while (k < ncols) {
         let cd = read_packet(c)?;
-        columns.push(col_name(cd)?);
+        if (for_rows) {
+            columns.push(col_name(cd));
+        }
         let tf = col_type_flags(cd)?;
         types.push(tf.0);
         cflags.push(tf.1);
@@ -1643,15 +1663,16 @@ pub fn pool_query_bytes(
     )
 }
 
-/// `query_rows` through the pool (the rows with their column names): the same single retry as
-/// `pool_query`. Use it for statements that read: one that writes could run twice.
+/// `query_rows` through the pool (the rows with their column names). It never retries, like
+/// `pool_exec` and unlike `pool_query`: `query_rows` is what runs a statement you did not write,
+/// and one that writes must not run twice after a wire failure.
 pub fn pool_query_rows(p: Pool, sql: string, params: [string]) -> Result<Rows, string> {
     pool.run(
         p.slots,
         fn() -> Result<Conn, string> { pool_dial(p) },
         fn(c: Conn) { disconnect(c) },
         fn(c: Conn) -> Result<Rows, string> { query_rows(c, sql, params) },
-        true
+        false
     )
 }
 

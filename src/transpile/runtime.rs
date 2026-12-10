@@ -1640,12 +1640,19 @@ pub(super) fn emit_runtime_features(out: &mut String, t: &mut Transpiler) {
             // vencido → "read timeout", byte-idéntico a la VM.
             (
                 "if let Some(__t) = __ray_tls_get(h) { let to = __ray_rd_to(h); let mut buf = __ray_ctx(|c| std::mem::take(&mut c.tls_buf)); if buf.len() < 65536 { buf.resize(65536, 0); } let mut __g = __t.lock().unwrap_or_else(|e| e.into_inner()); let r = __g.read_wait(&mut buf[..], to); drop(__g); let out = match r { Ok(n) => Ok(Rc::<[u8]>::from(&buf[..n])), Err(e) if e.kind() == std::io::ErrorKind::TimedOut => Err(Rc::<str>::from(\"read timeout\")), Err(e) => Err(Rc::<str>::from(e.to_string())) }; __ray_ctx(|c| c.tls_buf = buf); return out; } ",
-                "if let Some(__t) = __ray_tls_get(h) { let to = __ray_wr_to(h); let mut __g = __t.lock().unwrap_or_else(|e| e.into_inner()); return match __g.write_all_wait_timeout(bytes, to) { Ok(()) => Ok(bytes.len() as i64), Err(e) if e.kind() == std::io::ErrorKind::TimedOut => Err(Rc::<str>::from(\"write timeout\")), Err(e) => Err(Rc::<str>::from(e.to_string())) }; } ",
+                // La escritura que CONDUCE el handshake espera la respuesta del peer: sin plazo de
+                // escritura, esa espera la acota el plazo de LECTURA del handle y vence como
+                // "read timeout", igual que en la VM. Con el handshake hecho, solo el de escritura.
+                "if let Some(__t) = __ray_tls_get(h) { let wr = __ray_wr_to(h); let mut __g = __t.lock().unwrap_or_else(|e| e.into_inner()); let hs = wr <= 0 && __g.is_handshaking(); let to = if hs { __ray_rd_to(h) } else { wr }; return match __g.write_all_wait_timeout(bytes, to) { Ok(()) => Ok(bytes.len() as i64), Err(e) if e.kind() == std::io::ErrorKind::TimedOut => Err(Rc::<str>::from(if hs { \"read timeout\" } else { \"write timeout\" })), Err(e) => Err(Rc::<str>::from(e.to_string())) }; } ",
             )
         } else if t.needs_rt_tls {
             (
-                "if let Some(__t) = __ray_tls_get(h) { let mut __g = __t.lock().unwrap(); return __RAY_RDBUF.with(|__b| { let mut buf = __b.borrow_mut(); match __g.read(&mut buf[..]) { Ok(n) => Ok(Rc::<[u8]>::from(&buf[..n])), Err(e) => Err(Rc::<str>::from(e.to_string())) } }); } ",
-                "if let Some(__t) = __ray_tls_get(h) { let mut __g = __t.lock().unwrap(); return match __g.write_all(bytes) { Ok(()) => Ok(bytes.len() as i64), Err(e) if e.kind() == std::io::ErrorKind::WouldBlock || e.kind() == std::io::ErrorKind::TimedOut => Err(Rc::<str>::from(\"write timeout\")), Err(e) => Err(Rc::<str>::from(e.to_string())) }; } ",
+                // Sockets bloqueantes: el SO_RCVTIMEO vencido llega como WouldBlock/TimedOut → el mismo
+                // "read timeout" que la VM (antes salía el texto del sistema operativo).
+                "if let Some(__t) = __ray_tls_get(h) { let mut __g = __t.lock().unwrap(); return __RAY_RDBUF.with(|__b| { let mut buf = __b.borrow_mut(); match __g.read(&mut buf[..]) { Ok(n) => Ok(Rc::<[u8]>::from(&buf[..n])), Err(e) if e.kind() == std::io::ErrorKind::WouldBlock || e.kind() == std::io::ErrorKind::TimedOut => Err(Rc::<str>::from(\"read timeout\")), Err(e) => Err(Rc::<str>::from(e.to_string())) } }); } ",
+                // La escritura que conduce el handshake espera al peer: si vence ahí es el plazo de
+                // LECTURA ("read timeout", como en la VM y en el camino con fibras).
+                "if let Some(__t) = __ray_tls_get(h) { let mut __g = __t.lock().unwrap(); let hs = __g.is_handshaking(); return match __g.write_all(bytes) { Ok(()) => Ok(bytes.len() as i64), Err(e) if e.kind() == std::io::ErrorKind::WouldBlock || e.kind() == std::io::ErrorKind::TimedOut => Err(Rc::<str>::from(if hs { \"read timeout\" } else { \"write timeout\" })), Err(e) => Err(Rc::<str>::from(e.to_string())) }; } ",
             )
         } else {
             ("", "")
@@ -1780,6 +1787,14 @@ pub(super) fn emit_runtime_features(out: &mut String, t: &mut Transpiler) {
             // M96c: mismo fast-path que __ray_sock_clone — si ya está en la caché de ESTE hilo, ni
             // toca el lock global (es el llamador más frecuente: una vez por ciclo de lectura).
             "    if let Some(s) = __RAY_SOCK_CACHE.with(|c| c.borrow().get(&h).cloned()) { let _ = s.set_read_timeout(d); return; }\n",
+            ));
+            // Un handle que ya subió a TLS: el plazo va al socket de la sesión. Sin esto no se
+            // podía poner ni QUITAR un plazo tras `tls_upgrade` (el SO_RCVTIMEO puesto antes se
+            // quedaba para siempre). Va DESPUÉS del fast-path de TCP, que es el camino caliente.
+            if t.needs_rt_tls {
+                out.push_str("    if let Some(__t) = __ray_tls_get(h) { let _ = __t.lock().unwrap_or_else(|e| e.into_inner()).set_read_timeout(d); return; }\n");
+            }
+            out.push_str(concat!(
             "    let reg = __ray_reg().lock().unwrap();\n",
             "    match reg.open.get(&h) {\n",
             "        Some(__RayHandle::Tcp(s)) => { let s2 = std::sync::Arc::clone(s); let _ = s2.set_read_timeout(d); drop(reg);\n",
@@ -1796,6 +1811,11 @@ pub(super) fn emit_runtime_features(out: &mut String, t: &mut Transpiler) {
             // raysec #234: el plazo de escritura, SO_SNDTIMEO real (sockets bloqueantes).
             "fn __ray_set_write_timeout(h: i64, ms: i64) {\n",
             "    let d = if ms <= 0 { None } else { Some(std::time::Duration::from_millis(ms as u64)) };\n",
+            ));
+            if t.needs_rt_tls {
+                out.push_str("    if let Some(__t) = __ray_tls_get(h) { let _ = __t.lock().unwrap_or_else(|e| e.into_inner()).set_write_timeout(d); return; }\n");
+            }
+            out.push_str(concat!(
             "    if let Some(s) = __RAY_SOCK_CACHE.with(|c| c.borrow().get(&h).cloned()) { let _ = s.set_write_timeout(d); return; }\n",
             "    let reg = __ray_reg().lock().unwrap();\n",
             "    match reg.open.get(&h) {\n",
@@ -1964,7 +1984,10 @@ pub(super) fn emit_runtime_features(out: &mut String, t: &mut Transpiler) {
         ));
         // La higiene de la caché de sockets según el modelo: ctx de fibra (--fibers) o thread-local.
         if t.fibers {
-            out.push_str("        Some(__RayHandle::Tcp(s)) => { drop(reg); { __ray_ctx(|c| { c.socks.remove(&h); }); __ray_rd_to_clear(h); __ray_wr_to_clear(h); };\n");
+            // Los plazos del handle NO se tocan: el handle conserva su número al subir a TLS y el
+            // plazo es suyo (así lo hace la VM). Antes se borraban aquí y un `set_read_timeout`
+            // puesto antes de `tls_upgrade` se perdía en silencio.
+            out.push_str("        Some(__RayHandle::Tcp(s)) => { drop(reg); __ray_ctx(|c| { c.socks.remove(&h); });\n");
         } else {
             out.push_str("        Some(__RayHandle::Tcp(s)) => { drop(reg); __RAY_SOCK_CACHE.with(|c| { c.borrow_mut().remove(&h); });\n");
         }

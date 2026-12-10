@@ -57,8 +57,27 @@ mod imp {
             }
         }
 
-        /// ¿El handshake sigue en curso? (el certificado del peer solo está tras completarlo).
-        fn is_handshaking(&self) -> bool {
+        /// El SO_RCVTIMEO del socket (el camino hilo-por-tarea, sockets bloqueantes): para que
+        /// `net.set_read_timeout` alcance un handle que ya subió a TLS.
+        pub fn set_read_timeout(&self, d: Option<std::time::Duration>) -> std::io::Result<()> {
+            match self {
+                TlsStream::Client(s) => s.sock.set_read_timeout(d),
+                TlsStream::Server(s) => s.sock.set_read_timeout(d),
+            }
+        }
+
+        /// El SO_SNDTIMEO del socket (raysec #234; el camino hilo-por-tarea, sockets bloqueantes).
+        pub fn set_write_timeout(&self, d: Option<std::time::Duration>) -> std::io::Result<()> {
+            match self {
+                TlsStream::Client(s) => s.sock.set_write_timeout(d),
+                TlsStream::Server(s) => s.sock.set_write_timeout(d),
+            }
+        }
+
+        /// ¿El handshake sigue en curso? (el certificado del peer solo está tras completarlo). El
+        /// runtime emitido lo consulta al escribir: la escritura que conduce el handshake espera
+        /// al peer, y esa espera la acota el plazo de LECTURA del handle.
+        pub fn is_handshaking(&self) -> bool {
             match self {
                 TlsStream::Client(s) => s.conn.is_handshaking(),
                 TlsStream::Server(s) => s.conn.is_handshaking(),
@@ -207,14 +226,6 @@ mod imp {
             match self {
                 TlsStream::Client(s) => s.sock.set_nonblocking(nb),
                 TlsStream::Server(s) => s.sock.set_nonblocking(nb),
-            }
-        }
-
-        /// El SO_SNDTIMEO del socket (raysec #234; el camino hilo-por-tarea, sockets bloqueantes).
-        pub fn set_write_timeout(&self, d: Option<std::time::Duration>) -> std::io::Result<()> {
-            match self {
-                TlsStream::Client(s) => s.sock.set_write_timeout(d),
-                TlsStream::Server(s) => s.sock.set_write_timeout(d),
             }
         }
 

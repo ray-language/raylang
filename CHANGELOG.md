@@ -4,6 +4,16 @@ Todas las versiones notables de raylang. El formato sigue el espíritu de
 [Keep a Changelog](https://keepachangelog.com/) y el versionado es
 [SemVer](https://semver.org/) (la versión del lenguaje y la de la stdlib van juntas; ver `SPEC.md` §12).
 
+## Sin publicar
+
+- **Binario nativo — los plazos de un socket sobreviven a `net.tls_upgrade`**: un
+  `net.set_read_timeout` puesto antes de subir a TLS se perdía en silencio (con fibras) o ya no
+  se podía quitar ni cambiar (sin fibras), y un servidor que aceptaba el TLS y callaba dejaba el
+  programa colgado. Ahora el plazo acota el handshake y las lecturas siguientes, y se puede
+  poner y quitar sobre un handle TLS, con el mismo `read timeout` que la VM. Afectaba a
+  cualquier STARTTLS con plazo y a `connect_tls_timeout` de `db/mysql`, `db/postgres` y
+  `db/mongo`. Un programa nativo que perdía el plazo sin saberlo empezará a recibirlo.
+
 ## 1.27.132 — 2026-12-10
 
 - **`db/sqlite` puede devolver los nombres de las columnas**: el lenguaje gana el primitivo que

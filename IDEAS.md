@@ -5143,7 +5143,7 @@ Linux queda fuera: no hay un equivalente de escritorio para una app sin privileg
 autentica para acciones del sistema, no para una app).
 
 
-## Nativo: los plazos de un socket no sobreviven a `tls_upgrade` (dic 2026) — BUG, sin arreglar
+## Nativo: los plazos de un socket no sobreviven a `tls_upgrade` (dic 2026) — ARREGLADO (DESIGN §534)
 
 Visto en la revisión de db 0.12.0 (DESIGN §533) y reproducido. `net.set_read_timeout(h, ms)`
 seguido de `net.tls_upgrade(h, host)`:

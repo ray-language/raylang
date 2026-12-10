@@ -238,10 +238,9 @@ pub fn connect_timeout(
 }
 
 /// Like `connect_tls`, with the deadline of `connect_timeout` (it also bounds the TLS handshake).
-/// KNOWN LIMIT: in a native binary (`ray build --native`) the deadline bounds the TCP connect and
-/// what goes in the clear, but not the TLS handshake nor the authentication after it: a server
-/// that accepts TLS and then goes silent blocks the call. Under `ray run` it bounds everything.
-/// It is a bug of the native runtime, not of this function.
+/// With raylang 1.27.132 or older, in a native binary (`ray build --native`) the deadline did not
+/// bound the TLS handshake nor the authentication after it (a bug of the native runtime, fixed in
+/// the release after 1.27.132); under `ray run` it always did.
 pub fn connect_tls_timeout(
     host: string,
     port: int,
@@ -257,9 +256,9 @@ pub fn connect_tls_timeout(
 /// The socket handle of the session, for `net.set_read_timeout(postgres.socket(c), ms)` around a
 /// query that may take long, or `net.peer_addr`. A query that fails with `read timeout` leaves
 /// the connection UNUSABLE: its late reply is still on the wire and the next query would read it
-/// as its own. `disconnect` it and connect again (a pool does it for you). In a native binary
-/// built `--without fibers` a read timeout cannot be set on a TLS session (the limit of
-/// `connect_tls_timeout`).
+/// as its own. `disconnect` it and connect again (a pool does it for you). With raylang 1.27.132
+/// or older, a native binary built `--without fibers` could not set a read timeout on a TLS
+/// session.
 pub fn socket(c: Conn) -> int {
     c.handle
 }

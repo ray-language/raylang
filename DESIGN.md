@@ -25031,3 +25031,43 @@ escrito en la documentación de las tres `connect_tls_timeout` y en el README de
 - No se toca: el arreglo de SQLite sigue apoyándose en capturar el pánico de rusqlite (no da
   acceso al statement crudo; leer los nombres por FFI exigiría preparar la sentencia dos veces
   con `unsafe`), y la definición de columna de MySQL se recorre en tres funciones.
+
+## 534. Nativo: los plazos de un socket sobreviven a `tls_upgrade`
+
+**El fallo** (visto en la revisión de db 0.12.0, §533; IDEAS). `net.set_read_timeout(h, ms)`
+seguido de `net.tls_upgrade(h, host)` funcionaba en la VM y no en el binario nativo:
+
+- Con fibras, `__ray_tls_take_tcp` borraba los plazos del handle al subirlo a TLS, y la
+  escritura que conduce el handshake (`tls_upgrade` no negocia nada: lo hace la primera E/S)
+  solo miraba el plazo de ESCRITURA. Un servidor que aceptaba el TLS y callaba colgaba la fibra.
+- Sin fibras, `__ray_set_read_timeout` y `__ray_set_write_timeout` solo conocían TCP, UDP y
+  listeners: sobre un handle TLS no hacían nada, así que un plazo puesto antes de subir ya no
+  se podía quitar; y una lectura vencida salía con el texto del sistema operativo.
+
+**El arreglo**, en el runtime emitido (`src/transpile/runtime.rs`) y en `ray-runtime/tls.rs`:
+
+1. Los plazos del handle no se tocan al subir a TLS: el handle conserva su número y el plazo
+   es suyo, como en la VM.
+2. Con fibras, una escritura sobre una sesión que aún negocia y sin plazo de escritura usa el
+   de lectura, y vence como `read timeout`: es la espera a la respuesta del peer.
+3. Sin fibras, los dos `set_*_timeout` alcanzan el socket de un handle TLS (después del
+   camino rápido de TCP, que es el caliente), y el vencimiento de una lectura o de un handshake
+   da `read timeout`.
+
+**Probado.** `tests/tls_deadline_cli.rs`, en los tres motores y con la misma salida exigida:
+contra un servidor que acepta TCP y calla, el plazo puesto antes de subir corta la primera
+escritura; contra un servidor TLS que contesta tarde, el plazo se puede quitar, poner después
+de subir, o dejar puesto. Antes del arreglo la VM pasaba las dos y el nativo con fibras se
+colgaba en una y perdía el plazo en la otra. Además: `connect_tls_timeout` de `db/postgres` y
+`db/mongo` contra servidores que callan corta a ~505 ms en los tres motores; las suites de
+TLS, red, web, gRPC, `db` y las del backend nativo pasan.
+
+**Coste.** El punto 2 añade una comprobación por escritura TLS con fibras. Medido con un
+cliente nativo que hace 200 000 escrituras de 64 octetos: 173 ms antes, 172 ms después.
+
+**Cambio visible.** Un programa nativo que ponía un plazo antes de `tls_upgrade` y lo perdía
+sin saberlo empieza a recibirlo. Es lo documentado («el plazo es del handle»).
+
+**El paquete `db`** no cambia de código: desde la 0.12.0 pone el plazo después de subir a
+TLS, que funciona con el runtime de antes y con este. Su documentación deja de hablar de un
+límite conocido y dice desde qué versión de raylang está corregido.

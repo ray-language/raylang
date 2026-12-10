@@ -24972,3 +24972,23 @@ lee ahora una vez por proceso, como en la VM (CHANGELOG); y `=0.3.7` fija solo `
 dependencias, que flotan en un build nativo como las de `ring` y `rustls`, porque el
 `Cargo.lock` del repo no viaja al proyecto generado. Ese hueco es anterior y general: cerrarlo
 es llevar el lock a los builds nativos (IDEAS).
+
+**Quinta tanda** (sin fallos en el intercambio; el usuario decidió seguir y no retirar la
+pieza). El almacén de la cuarta tanda descartaba el recuerdo de X25519 pero conservaba uno
+anterior de P-256 o P-384 para el mismo nombre: tras hablar una vez con un servicio que solo
+acepta P-256, las conexiones a otro puerto de ese nombre mandaban solo la clave P-256. Ahora
+el almacén **no recuerda ningún grupo**: el cliente ofrece siempre el híbrido y el X25519
+juntos. Es la regla sin excepciones que debió ser desde el principio; el coste es un
+`HelloRetryRequest` en cada conexión contra un servidor que solo acepte P-256 o P-384, que
+antes se pagaba solo en la primera.
+
+Además: `post_quantum` escrito en otra sección (`[TLS]`, `[tsl]`, `[native]`) es un error en
+vez de ignorarse; la config de una conexión con CA propia no reserva caché de sesiones; la
+guarda busca por el prefijo `ClientConfig::builder` / `ServerConfig::builder`; el CSPRNG no
+pasa por el proveedor global; y el crate raíz deja de declarar `webpki-roots` y
+`rustls-pki-types`, que ya solo usa `ray-runtime` (vuelven a ser 19 dependencias directas
+contando `ml-kem` y `zeroize`). Sin cambiar: la clave desconocida en `[tls]` sigue siendo un
+error duro aunque un cargador de manifiestos de dependencias se trague ese error (la clave es
+de la app, no de una librería); el borrado de la semilla y de la aleatoriedad cubre las
+variables locales, no las copias que `ml-kem` recibe por valor; y el recorredor de archivos
+de las pruebas de política está repetido en tres archivos.

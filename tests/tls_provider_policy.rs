@@ -25,7 +25,9 @@ fn every_tls_config_is_built_through_pqkx() {
     collect_files(&root.join("crates/ray-runtime/src"), &mut files);
     assert!(files.len() > 20, "no se encontraron las fuentes");
 
-    let needles = ["Config::builder()", "Config::builder_with_provider(", "Config::builder_with_protocol_versions("];
+    // El prefijo cubre `builder()`, `builder_with_provider`, `builder_with_details` y
+    // `builder_with_protocol_versions`.
+    let needles = ["ClientConfig::builder", "ServerConfig::builder"];
     let mut offenders = Vec::new();
     for file in files {
         if file.ends_with("crates/ray-runtime/src/pqkx.rs") {

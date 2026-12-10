@@ -334,24 +334,20 @@ mod imp {
         }
     }
 
-    /// El almacén de sesiones del cliente: el de rustls, salvo que NO recuerda que un servidor eligió
-    /// X25519. rustls guarda por nombre de servidor (sin puerto) el grupo negociado y la siguiente vez
-    /// manda solo esa clave: una sola negociación clásica con un nombre dejaría sin híbrido
-    /// post-cuántico todas las conexiones posteriores a ese nombre, en silencio. Sin el recuerdo el
-    /// cliente manda siempre el híbrido y el X25519 juntos, así que el servidor clásico contesta
-    /// igual, sin ida y vuelta extra. Los demás grupos (P-256, P-384: un servidor que pidió
-    /// `HelloRetryRequest`) sí se recuerdan, que es lo que ahorra el reintento.
+    /// El almacén de sesiones del cliente: el de rustls, pero SIN recordar qué grupo de intercambio
+    /// eligió cada servidor. rustls guarda ese grupo por nombre de servidor (sin puerto) y la vez
+    /// siguiente manda solo esa clave: una negociación clásica con un nombre —X25519, o P-256 con
+    /// otro servicio del mismo host— dejaría sin híbrido post-cuántico las conexiones posteriores a
+    /// ese nombre, en silencio. Sin recuerdo, el cliente ofrece SIEMPRE el híbrido y el X25519
+    /// juntos. El coste: un servidor que solo acepta P-256 o P-384 pide `HelloRetryRequest` en cada
+    /// conexión en vez de solo en la primera.
     #[derive(Debug)]
     struct SessionStore(rustls::client::ClientSessionMemoryCache);
 
     impl rustls::client::ClientSessionStore for SessionStore {
-        fn set_kx_hint(&self, server_name: rustls::pki_types::ServerName<'static>, group: rustls::NamedGroup) {
-            if group != rustls::NamedGroup::X25519 {
-                self.0.set_kx_hint(server_name, group);
-            }
-        }
-        fn kx_hint(&self, server_name: &rustls::pki_types::ServerName<'_>) -> Option<rustls::NamedGroup> {
-            self.0.kx_hint(server_name)
+        fn set_kx_hint(&self, _server_name: rustls::pki_types::ServerName<'static>, _group: rustls::NamedGroup) {}
+        fn kx_hint(&self, _server_name: &rustls::pki_types::ServerName<'_>) -> Option<rustls::NamedGroup> {
+            None
         }
         fn set_tls12_session(&self, server_name: rustls::pki_types::ServerName<'static>, value: rustls::client::Tls12ClientSessionValue) {
             self.0.set_tls12_session(server_name, value);
@@ -538,8 +534,9 @@ mod imp {
             if added == 0 {
                 return Err("the CA text holds no PEM certificate (pass the PEM text, not a path)".to_string());
             }
+            // Config de UNA conexión: no hay nada que reanudar ni caché que reservar.
             let mut own = crate::pqkx::client_builder().with_root_certificates(roots).with_no_client_auth();
-            own.resumption = client_resumption();
+            own.resumption = rustls::client::Resumption::disabled();
             own
         };
         cfg.alpn_protocols = alpn;
@@ -596,16 +593,13 @@ mod imp {
         use rustls::client::ClientSessionStore;
 
         #[test]
-        fn the_session_store_forgets_x25519_and_remembers_the_other_groups() {
+        fn the_session_store_never_remembers_a_key_exchange_group() {
             let store = super::SessionStore(rustls::client::ClientSessionMemoryCache::new(8));
             let name = rustls::pki_types::ServerName::try_from("example.test").unwrap();
-            store.set_kx_hint(name.clone(), rustls::NamedGroup::X25519);
-            assert_eq!(store.kx_hint(&name), None, "un X25519 recordado dejaría al servidor sin híbrido");
-            store.set_kx_hint(name.clone(), rustls::NamedGroup::secp256r1);
-            assert_eq!(store.kx_hint(&name), Some(rustls::NamedGroup::secp256r1));
-            // Un X25519 posterior no borra lo recordado ni lo sustituye.
-            store.set_kx_hint(name.clone(), rustls::NamedGroup::X25519);
-            assert_eq!(store.kx_hint(&name), Some(rustls::NamedGroup::secp256r1));
+            for group in [rustls::NamedGroup::X25519, rustls::NamedGroup::secp256r1, rustls::NamedGroup::X25519MLKEM768] {
+                store.set_kx_hint(name.clone(), group);
+                assert_eq!(store.kx_hint(&name), None, "un grupo recordado puede dejar al servidor sin híbrido");
+            }
         }
 
         #[test]

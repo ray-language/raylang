@@ -58,7 +58,7 @@ móvil de fábrica, y un lenguaje que un agente LLM escribe bien.
 | Núcleo Rust | ~81.900 líneas en `src/` + ~15.800 en `crates/ray-runtime` |
 | Código raylang | 270 archivos `.ray` (185 ejemplos, 30 módulos `std/`, 42 de paquetes, 13 del compilador auto-alojado) |
 | Tests | **172** archivos de integración (~39.700 líneas) más los unitarios por módulo, con oráculo VM↔intérprete, corpus de paridad del binario nativo y diferencial generado |
-| Dependencias de Cargo | el binario `ray` y `ray-runtime` (21 directas, casi todas tras una feature: TLS/`rustls`, cripto/`ring`, SQLite/`rusqlite`, regex acelerada, fibras/`corosensei`, webview, notificación de archivos, `mimalloc`, `ahash`). Inventario y justificación: [SECURITY.md](SECURITY.md#política-de-dependencias) |
+| Dependencias de Cargo | el binario `ray` y `ray-runtime` (19 directas, casi todas tras una feature: TLS/`rustls`, cripto/`ring`, SQLite/`rusqlite`, regex acelerada, fibras/`corosensei`, webview, notificación de archivos, `mimalloc`, `ahash`). Inventario y justificación: [SECURITY.md](SECURITY.md#política-de-dependencias) |
 | Higiene | clippy en CI sin errores (`cargo clippy` como check propio, M333); los `TODO` anotados |
 | `unsafe` | acotado a una docena de archivos, cada bloque con su invariante `SAFETY` documentada e inventariado en SECURITY.md |
 | Motores | VM (producto) · binario nativo (despliegue, byte-idéntico) · intérprete (oráculo) |

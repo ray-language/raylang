@@ -36,7 +36,10 @@ fn classical() -> &'static dyn SupportedKxGroup {
 /// `N` octetos del CSPRNG de `ring` (el del proveedor de rustls), que se borran al soltarlos.
 fn random<const N: usize>() -> Result<Zeroizing<[u8; N]>, Error> {
     let mut buf = Zeroizing::new([0u8; N]);
-    provider().secure_random.fill(&mut buf[..]).map_err(|_| Error::FailedToGetRandomBytes)?;
+    // El CSPRNG de `ring`, tomado una vez; no pasa por [`provider`], que lee `RAY_TLS_PQ`.
+    static RNG: OnceLock<&'static dyn rustls::crypto::SecureRandom> = OnceLock::new();
+    let rng = RNG.get_or_init(|| rustls::crypto::ring::default_provider().secure_random);
+    rng.fill(&mut buf[..]).map_err(|_| Error::FailedToGetRandomBytes)?;
     Ok(buf)
 }
 

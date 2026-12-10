@@ -743,8 +743,6 @@ dependencies = [
  "qrcode",
  "ray-runtime",
  "rustls",
- "rustls-pki-types",
- "webpki-roots 0.26.11",
 ]
 
 [[package]]

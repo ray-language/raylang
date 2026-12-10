@@ -238,10 +238,10 @@ pub fn connect_timeout(
 }
 
 /// Like `connect_tls`, with the deadline of `connect_timeout` (it also bounds the TLS handshake).
-/// KNOWN LIMIT: in a native binary built with fibers (the default of `ray build --native`) the
-/// deadline does not bound the TLS handshake nor what follows it: a server that accepts TLS and
-/// then goes silent blocks the call. It holds on `ray run` and in a native build `--without
-/// fibers` (a bug of the native runtime, not of this function).
+/// KNOWN LIMIT: in a native binary (`ray build --native`) the deadline bounds the TCP connect and
+/// what goes in the clear, but not the TLS handshake nor the authentication after it: a server
+/// that accepts TLS and then goes silent blocks the call. Under `ray run` it bounds everything.
+/// It is a bug of the native runtime, not of this function.
 pub fn connect_tls_timeout(
     host: string,
     port: int,
@@ -284,9 +284,26 @@ fn connect_within(
     if (timeout_ms > 0) {
         net.set_read_timeout(handle, timeout_ms);
     }
+    // El plazo se QUITA antes de `tls_upgrade` y se vuelve a poner después: en un binario nativo sin
+    // fibras `set_read_timeout` no alcanza un handle TLS, así que un plazo puesto antes de subir
+    // ya no se podría quitar y se quedaría en la sesión (una consulta lenta fallaría a los
+    // `timeout_ms`). El precio: en un nativo el handshake TLS y lo que sigue quedan sin acotar
+    // (IDEAS: los plazos de un socket no sobreviven a `tls_upgrade`). La VM lo acota todo.
     let opened = if (tls) {
-        match (request_tls(handle, host)) {
-            Result.Ok(_) => startup_and_auth(handle, user, password, database, nonce),
+        let asked = ask_for_tls(handle);
+        if (timeout_ms > 0) {
+            net.set_read_timeout(handle, 0);
+        }
+        match (asked) {
+            Result.Ok(_) => match (net.tls_upgrade(handle, host)) {
+                Result.Ok(_) => {
+                    if (timeout_ms > 0) {
+                        net.set_read_timeout(handle, timeout_ms);
+                    }
+                    startup_and_auth(handle, user, password, database, nonce)
+                },
+                Result.Err(e) => Result.Err("postgres: " + e),
+            },
             Result.Err(e) => Result.Err(e),
         }
     } else {
@@ -307,17 +324,14 @@ fn connect_within(
 }
 
 // SSLRequest (sin octeto de tipo): [longitud=8][código 80877103]. El servidor responde UN octeto en
-// claro: 'S' (adelante con TLS) o 'N' (no soporta). Sube el MISMO handle a TLS de cliente.
-fn request_tls(handle: int, host: string) -> Result<int, string> {
+// claro: 'S' (adelante con TLS) o 'N' (no soporta). Quien llama sube después el MISMO handle a TLS.
+fn ask_for_tls(handle: int) -> Result<int, string> {
     let _ = net.socket_write_bytes(handle, bytes_of(be32_bytes(8) + be32_bytes(80877103)))?;
     let resp = net.socket_read_bytes(handle)?;
     if (resp.len() < 1 || resp[0] != 83) {
         return Result.Err("postgres: the server does not accept TLS (sslRequest rejected)");
     }
-    match (net.tls_upgrade(handle, host)) {
-        Result.Ok(h) => Result.Ok(h),
-        Result.Err(e) => Result.Err("postgres: " + e),
-    }
+    Result.Ok(0)
 }
 
 // El StartupMessage + handshake SCRAM hasta ReadyForQuery, sobre un handle ya conectado
@@ -332,7 +346,16 @@ fn startup_and_auth(
     let c = Conn { handle: handle, buf: b"" };
 
     // StartupMessage (sin octeto de tipo): [longitud][versión 3.0 = 196608][params NUL][0].
-    var body = be32_bytes(196608) + cstr("user") + cstr(user) + cstr("database") + cstr(database);
+    // `client_encoding = UTF8`: el servidor convierte desde y hacia la codificación de la base.
+    // Sin pedirlo contesta en la de la base: de una en LATIN1, un `José` llegaba como un octeto
+    // suelto que no es UTF-8 y la celda se leía como `""`, y lo escrito se guardaba mal.
+    var body = be32_bytes(196608)
+        + cstr("user")
+        + cstr(user)
+        + cstr("database")
+        + cstr(database)
+        + cstr("client_encoding")
+        + cstr("UTF8");
     body.push(0);
     var startup = be32_bytes(4 + body.len()) + body;
     let _ = net.socket_write_bytes(handle, bytes_of(startup))?;

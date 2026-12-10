@@ -748,3 +748,52 @@ fn main() -> int {{
     let app = project_with(&base, &main);
     assert_eq!(run(&app, &[]), "connected true\nerror: read timeout\nin time: true\n", "VM");
 }
+
+/// raycdc #477: `connect_tls_timeout` conecta por TLS (su camino propio: `tcp_connect_timeout` +
+/// `tls_upgrade`) y el plazo NO se queda en la sesión: la VM y los dos binarios nativos.
+#[test]
+fn mongo_connect_tls_timeout_connects_and_does_not_linger() {
+    let base = std::env::temp_dir().join(format!("ray_mongo_tls_deadline_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base);
+    let main = r#"import db/mongo;
+import db/bson;
+import std/time;
+
+fn main() -> int {
+    let port = parse_int(args()[0]).unwrap_or(0);
+    let c = match (mongo.connect_tls_auth_timeout("localhost", port, "raylang", "secret", "test", "test", "clientnonce123456", 400)) {
+        Result.Ok(conn) => conn,
+        Result.Err(e) => { print("connect: " + e); return 1; },
+    };
+    // Más que el plazo de conexión: si se hubiera quedado puesto, esta lectura vencería.
+    time.sleep(700);
+    let filter: [bson.Field] = [];
+    print(mongo.find(c, "usuarios", filter).unwrap().len());
+    mongo.disconnect(c);
+    0
+}
+"#;
+    let app = project_with(&base, main);
+    let ca = format!("{}/tests/fixtures/tls_ca.pem", env!("CARGO_MANIFEST_DIR"));
+    let port = launch_server_tls();
+    let vm = Command::new(BIN).args(["run", "src/main.ray", &port.to_string()]).current_dir(&app).env("SSL_CERT_FILE", &ca).output().unwrap();
+    assert_eq!(String::from_utf8_lossy(&vm.stdout), "2\n", "VM: {}", String::from_utf8_lossy(&vm.stderr));
+    if Command::new("rustc").arg("--version").output().map(|o| !o.status.success()).unwrap_or(true) {
+        assert!(std::env::var_os("CI").is_none(), "rustc no disponible bajo CI: falso verde");
+        return;
+    }
+    for (label, without) in [("nativo con fibras", None), ("nativo sin fibras", Some("mimalloc,ahash,fibers"))] {
+        let bin = base.join(format!("client_{}{}", without.is_some(), std::env::consts::EXE_SUFFIX));
+        let mut build = Command::new(BIN);
+        build.args(["build", "--native", "src/main.ray", "-o", bin.to_str().unwrap()]).current_dir(&app);
+        if let Some(list) = without {
+            build.args(["--without", list]);
+        }
+        let built = build.output().unwrap();
+        assert!(built.status.success(), "{label}: build --native: {}", String::from_utf8_lossy(&built.stderr));
+        let port = launch_server_tls();
+        let out = Command::new(&bin).arg(port.to_string()).env("SSL_CERT_FILE", &ca).output().unwrap();
+        assert_eq!(String::from_utf8_lossy(&out.stdout), "2\n", "{label}: {}", String::from_utf8_lossy(&out.stderr));
+    }
+    let _ = std::fs::remove_dir_all(base);
+}

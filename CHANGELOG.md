@@ -16,6 +16,9 @@ Todas las versiones notables de raylang. El formato sigue el espíritu de
   `pool_query_rows` en postgres y mysql. En `db/postgres`, un `COPY … FROM STDIN` devuelve un
   error en vez de dejar la conexión colgada (también con `query` y `exec`). En SQLite pide raylang
   1.27.132, que trae el primitivo.
+- **Paquete `db` 0.12.0 — `db/postgres` pide `client_encoding = UTF8`**: en una base que no es
+  UTF-8 (LATIN1, WIN1252) un texto con acentos se leía como cadena vacía y se escribía mal;
+  ahora el servidor convierte en los dos sentidos.
 - **Paquete `db` 0.12.0 — plazo de conexión en `db/postgres` y `db/mongo`** (ray-sublime #583,
   raycdc #477): `connect_timeout` y `connect_tls_timeout` (y las variantes `_auth` de mongo),
   como en `db/mysql`: un host que no contesta falla en ese plazo y no en el del sistema.

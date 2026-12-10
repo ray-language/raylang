@@ -221,6 +221,13 @@ fn handle_stream<S: Read + Write>(s: &mut S) {
             s.write_all(&msg(b'T', &row_description(2))).unwrap();
             s.write_all(&msg(b'D', &data_row_opt(&[Some("hello".to_string()), None]))).unwrap();
             s.write_all(&msg(b'C', &command_complete("SELECT 1"))).unwrap();
+        } else if query.starts_with("SLOW") {
+            // Una consulta que tarda más que el plazo de CONEXIÓN de la prueba: ese plazo no debe
+            // seguir puesto una vez conectado.
+            thread::sleep(std::time::Duration::from_millis(1200));
+            s.write_all(&msg(b'T', &row_description(1))).unwrap();
+            s.write_all(&msg(b'D', &data_row(&["late".to_string()]))).unwrap();
+            s.write_all(&msg(b'C', &command_complete("SELECT 1"))).unwrap();
         } else if query.starts_with("COPY") {
             // CopyInResponse ('G'): formato de texto, cero columnas. Un servidor real ignora el
             // Sync ya enviado y espera los datos; el cliente tiene que mandar CopyFail ('f') y OTRO
@@ -668,4 +675,66 @@ fn postgres_tls_sslrequest_and_encrypted_session() {
 
     assert_eq!(run_tls(&app, &[]), EXPECTED_TLS, "VM");
     assert_eq!(run_tls(&app, &["--interp"]), EXPECTED_TLS, "intérprete");
+}
+
+// --- connect_tls_timeout: el plazo es de la CONEXIÓN y no se queda puesto ---
+
+/// Tras `connect_tls_timeout(…, 400)`, una consulta que el servidor contesta a los 1200 ms tiene
+/// que funcionar: el plazo cubre conectar, no la sesión. En el nativo sin fibras se quedaba en el
+/// socket (`set_read_timeout` no alcanza un handle TLS ahí) y la consulta fallaba a los 400 ms.
+/// Los tres motores.
+#[test]
+fn postgres_connect_tls_timeout_does_not_linger_on_the_session() {
+    let base = std::env::temp_dir().join(format!("ray_pg_tls_deadline_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base);
+    let db = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("packages/db");
+    let app = base.join("app");
+    std::fs::create_dir_all(app.join("src")).unwrap();
+    std::fs::write(
+        app.join("ray.toml"),
+        format!("[package]\nname = \"app\"\nversion = \"0.1.0\"\n\n[dependencies]\ndb = \"path:{}\"\n", db.display()),
+    )
+    .unwrap();
+    let main = r#"import db/postgres;
+import std/time;
+
+fn main() -> int {
+    let port = parse_int(args()[0]).unwrap_or(0);
+    let c = match (postgres.connect_tls_timeout("localhost", port, "raylang", "secret", "test", "clientnonce123456", 400)) {
+        Result.Ok(conn) => conn,
+        Result.Err(e) => { print("connect: " + e); return 1; },
+    };
+    let start = time.now();
+    print(postgres.query(c, "SLOW", []));
+    print("waited for the reply: ${time.now() - start >= 1000}");
+    postgres.disconnect(c);
+    0
+}
+"#;
+    std::fs::write(app.join("src/main.ray"), main).unwrap();
+    let ca = format!("{}/tests/fixtures/tls_ca.pem", env!("CARGO_MANIFEST_DIR"));
+    let expected = "Result.Ok([[late]])\nwaited for the reply: true\n";
+
+    let port = launch_server_tls();
+    let vm = Command::new(BIN).args(["run", "src/main.ray", &port.to_string()]).current_dir(&app).env("SSL_CERT_FILE", &ca).output().unwrap();
+    assert_eq!(String::from_utf8_lossy(&vm.stdout), expected, "VM: {}", String::from_utf8_lossy(&vm.stderr));
+
+    if Command::new("rustc").arg("--version").output().map(|o| !o.status.success()).unwrap_or(true) {
+        assert!(std::env::var_os("CI").is_none(), "rustc no disponible bajo CI: falso verde");
+        return;
+    }
+    for (label, without) in [("nativo con fibras", None), ("nativo sin fibras", Some("mimalloc,ahash,fibers"))] {
+        let bin = base.join(format!("client_{}{}", without.is_some(), std::env::consts::EXE_SUFFIX));
+        let mut build = Command::new(BIN);
+        build.args(["build", "--native", "src/main.ray", "-o", bin.to_str().unwrap()]).current_dir(&app);
+        if let Some(list) = without {
+            build.args(["--without", list]);
+        }
+        let built = build.output().unwrap();
+        assert!(built.status.success(), "{label}: build --native: {}", String::from_utf8_lossy(&built.stderr));
+        let port = launch_server_tls();
+        let out = Command::new(&bin).arg(port.to_string()).env("SSL_CERT_FILE", &ca).output().unwrap();
+        assert_eq!(String::from_utf8_lossy(&out.stdout), expected, "{label}: {}", String::from_utf8_lossy(&out.stderr));
+    }
+    let _ = std::fs::remove_dir_all(base);
 }

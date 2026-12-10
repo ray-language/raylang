@@ -9,5 +9,8 @@ pub struct Rows {
     /// One name per column, in order: the alias, or the text the engine gives the expression.
     columns: [string],
     /// The rows: one `Option<string>` per cell, `None` for SQL `NULL` (what `query_opt` returns).
+    /// The TEXT of a cell is the engine's: a binary value comes in each engine's own notation
+    /// (`0x…` from MySQL, `\x…` from PostgreSQL, bare hexadecimal from SQLite), and numbers,
+    /// dates and booleans as each server writes them.
     rows: [[Option<string>]],
 }

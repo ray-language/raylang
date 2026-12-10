@@ -447,10 +447,10 @@ pub fn connect_timeout(
 }
 
 /// Like `connect_tls`, with the deadline of `connect_timeout`.
-/// KNOWN LIMIT: in a native binary built with fibers (the default of `ray build --native`) the
-/// deadline does not bound the TLS handshake nor what follows it: a server that accepts TLS and
-/// then goes silent blocks the call. It holds on `ray run` and in a native build `--without
-/// fibers` (a bug of the native runtime, not of this function).
+/// KNOWN LIMIT: in a native binary (`ray build --native`) the deadline bounds the TCP connect and
+/// what goes in the clear, but not the TLS handshake nor the authentication after it: a server
+/// that accepts TLS and then goes silent blocks the call. Under `ray run` it bounds everything.
+/// It is a bug of the native runtime, not of this function.
 pub fn connect_tls_timeout(
     host: string,
     port: int,
@@ -494,7 +494,7 @@ fn connect_within(
     if (timeout_ms > 0) {
         net.set_read_timeout(sock, timeout_ms);
     }
-    match (handshake(sock, host, user, password, database, tls)) {
+    match (handshake(sock, host, user, password, database, tls, timeout_ms)) {
         Result.Ok(c) => {
             if (timeout_ms > 0) {
                 net.set_read_timeout(c.sock, 0);
@@ -516,7 +516,8 @@ fn handshake(
     user: string,
     password: string,
     database: string,
-    tls: bool
+    tls: bool,
+    timeout_ms: int
 ) -> Result<Conn, string> {
     let sock = sock0;
     let c = Conn { sock: sock, seq: 0, buf: b"", pos: 0 };
@@ -591,6 +592,14 @@ fn handshake(
         // SSLRequest en claro (sigue la secuencia: handshake=0, SSLRequest=1, respuesta=2);
         // después el MISMO socket sube a TLS y el resto de la sesión va cifrado.
         let _ = write_packet(c, pre)?;
+        // El plazo se QUITA antes de `tls_upgrade` y se vuelve a poner después: en un binario nativo sin
+        // fibras `set_read_timeout` no alcanza un handle TLS, así que un plazo puesto antes de subir
+        // ya no se podría quitar y se quedaría en la sesión (una consulta lenta fallaría a los
+        // `timeout_ms`). El precio: en un nativo el handshake TLS y lo que sigue quedan sin acotar
+        // (IDEAS: los plazos de un socket no sobreviven a `tls_upgrade`). La VM lo acota todo.
+        if (timeout_ms > 0) {
+            net.set_read_timeout(sock, 0);
+        }
         let _ = match (net.tls_upgrade(sock, host)) {
             Result.Ok(h) => h,
             // El socket lo cierra `connect_within`, como en cualquier otro fallo del handshake.
@@ -598,6 +607,9 @@ fn handshake(
                 return Result.Err("mysql: " + e);
             },
         };
+        if (timeout_ms > 0) {
+            net.set_read_timeout(sock, timeout_ms);
+        }
     }
     var out = pre + bytes_to_ints(user.to_bytes()) + [0];
     let auth = auth_for(plugin, scramble, password)?;

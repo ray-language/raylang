@@ -297,6 +297,30 @@ fn command_phase<S: Read + Write>(s: &mut S) {
                     row2.push(0xfb); // NULL
                     s.write_all(&pkt(6, &row2)).unwrap();
                     s.write_all(&pkt(7, &EOF)).unwrap();
+                } else if sql.starts_with("BINCOLS") {
+                    // ray-sublime #583: una columna BINARIA (charset 63, tipo STRING) con una celda
+                    // que resulta ser texto legible, una de texto (charset 33) y un entero (charset
+                    // 63, pero numérico). Solo la primera sale en hexadecimal, en las dos filas.
+                    let binary = |name: &str, ty: u8, charset: u8| {
+                        let mut d = col_def_ty(name, ty);
+                        let at = d.len() - 12; // el bloque fijo: [0x0c][charset:2][longitud:4][tipo]…
+                        d[at] = charset;
+                        d
+                    };
+                    s.write_all(&pkt(1, &[3])).unwrap();
+                    s.write_all(&pkt(2, &binary("id", 0xfe, 63))).unwrap();
+                    s.write_all(&pkt(3, &binary("name", 0xfd, 33))).unwrap();
+                    s.write_all(&pkt(4, &binary("n", 3, 63))).unwrap();
+                    s.write_all(&pkt(5, &EOF)).unwrap();
+                    let mut row1 = vec![4u8, 0xff, 0xfe, 0x01, 0x02];
+                    row1.extend_from_slice(&lenc("ada"));
+                    row1.extend_from_slice(&lenc("7"));
+                    s.write_all(&pkt(6, &row1)).unwrap();
+                    let mut row2 = lenc("abcd");
+                    row2.extend_from_slice(&lenc("grace"));
+                    row2.extend_from_slice(&lenc("8"));
+                    s.write_all(&pkt(7, &row2)).unwrap();
+                    s.write_all(&pkt(8, &EOF)).unwrap();
                 } else if sql.starts_with("RAW") {
                     // #399: una celda vacía, un NULL y un binario que no es UTF-8, por texto.
                     s.write_all(&pkt(1, &[3])).unwrap();
@@ -775,6 +799,10 @@ fn main() -> int {{
     show("no result set", mysql.query_rows(c, "INSERT INTO alumnos VALUES (1)", []));
     show("no result set, prepared", mysql.query_rows(c, "INSERT INTO t (name) VALUES (?)", ["x"]));
     show("error", mysql.query_rows(c, "BOOM", []));
+    // Una columna binaria sale SIEMPRE en hexadecimal (se decide por la columna, no por la celda);
+    // `query_opt` sigue dando error ante la celda que no es UTF-8.
+    show("binary", mysql.query_rows(c, "BINCOLS", []));
+    print(mysql.query_opt(c, "BINCOLS", []).is_err());
     // `query` no cambia: una sentencia sin filas sigue siendo un error ahí.
     print(mysql.query(c, "INSERT INTO alumnos VALUES (1)", []));
     mysql.disconnect(c);
@@ -783,7 +811,7 @@ fn main() -> int {{
 "#
     );
     std::fs::write(app.join("src/main.ray"), main).unwrap();
-    let expected = "text: [name, nota] 2 row(s)\n  ada|36\n  grace|NULL\nprepared: [name, nota, media, creado] 2 row(s)\n  echo|-5|2.5|2026-07-09 12:34:56\n  fixes|NULL|NULL|0000-00-00 00:00:00\nno result set: [] 0 row(s)\nno result set, prepared: [] 0 row(s)\nerror: error: mysql: la tabla no existe\nResult.Err(mysql: the query returns no rows; use exec)\n";
+    let expected = "text: [name, nota] 2 row(s)\n  ada|36\n  grace|NULL\nprepared: [name, nota, media, creado] 2 row(s)\n  echo|-5|2.5|2026-07-09 12:34:56\n  fixes|NULL|NULL|0000-00-00 00:00:00\nno result set: [] 0 row(s)\nno result set, prepared: [] 0 row(s)\nerror: error: mysql: la tabla no existe\nbinary: [id, name, n] 2 row(s)\n  0xfffe0102|ada|7\n  0x61626364|grace|8\ntrue\nResult.Err(mysql: the query returns no rows; use exec)\n";
     let (out_vm, _) = run(&app, &[]);
     assert_eq!(out_vm, expected, "VM");
     let (out_interp, _) = run(&app, &["--interp"]);

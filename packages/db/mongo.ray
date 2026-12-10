@@ -422,10 +422,10 @@ pub fn connect_auth_timeout(
 }
 
 /// `connect_tls` with the deadline of `connect_timeout` (it also bounds the TLS handshake).
-/// KNOWN LIMIT: in a native binary built with fibers (the default of `ray build --native`) the
-/// deadline does not bound the TLS handshake nor what follows it: a server that accepts TLS and
-/// then goes silent blocks the call. It holds on `ray run` and in a native build `--without
-/// fibers` (a bug of the native runtime, not of this function).
+/// KNOWN LIMIT: in a native binary (`ray build --native`) the deadline bounds the TCP connect and
+/// what goes in the clear, but not the TLS handshake nor the authentication after it: a server
+/// that accepts TLS and then goes silent blocks the call. Under `ray run` it bounds everything.
+/// It is a bug of the native runtime, not of this function.
 pub fn connect_tls_timeout(
     host: string,
     port: int,
@@ -439,7 +439,7 @@ pub fn connect_tls_timeout(
 }
 
 /// `connect_tls_auth` with the deadline of `connect_timeout`, and the known limit of
-/// `connect_tls_timeout` in a native binary built with fibers.
+/// `connect_tls_timeout` in a native binary.
 pub fn connect_tls_auth_timeout(
     host: string,
     port: int,
@@ -489,15 +489,23 @@ fn dial(
         };
     }
     let handle = net.tcp_connect_timeout(host, port, timeout_ms)?;
-    net.set_read_timeout(handle, timeout_ms);
     // MongoDB cifra desde el octeto cero: con plazo, el TLS se sube sobre el socket recién
-    // conectado (lo mismo que `net.tls_connect`, con el plazo ya puesto).
+    // conectado (lo mismo que `net.tls_connect`).
+    // El plazo de lectura se pone DESPUÉS de `tls_upgrade`, no antes: en un binario nativo sin
+    // fibras `set_read_timeout` no alcanza un handle TLS, así que un plazo puesto antes de subir
+    // ya no se podría quitar y se quedaría en la sesión (una consulta lenta fallaría a los
+    // `timeout_ms`). El precio: en un nativo el handshake TLS y lo que sigue quedan sin acotar
+    // (IDEAS: los plazos de un socket no sobreviven a `tls_upgrade`). La VM lo acota todo.
     let opened = if (tls) {
         match (net.tls_upgrade(handle, host)) {
-            Result.Ok(_) => session(handle, user, password, auth_db, database, nonce),
+            Result.Ok(_) => {
+                net.set_read_timeout(handle, timeout_ms);
+                session(handle, user, password, auth_db, database, nonce)
+            },
             Result.Err(e) => Result.Err(e),
         }
     } else {
+        net.set_read_timeout(handle, timeout_ms);
         session(handle, user, password, auth_db, database, nonce)
     };
     match (opened) {

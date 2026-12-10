@@ -24,11 +24,11 @@ Dentro del monorepo de raylang, los ejemplos y tests pueden usar la ruta (`db = 
 ## Módulos
 
 > **Límite conocido de `connect_tls_timeout`** (`db/mysql`, `db/postgres`, `db/mongo`): en un
-> binario nativo con fibras —el de por defecto de `ray build --native`— el plazo no acota el
-> handshake TLS ni lo que sigue; un servidor que acepta TLS y luego calla deja la llamada
-> esperando. Bajo `ray run` y en un nativo `--without fibers` el plazo sí corta. Es un fallo del
-> runtime nativo (los plazos de un socket no sobreviven a `tls_upgrade`), pendiente de arreglo;
-> `connect_timeout` sin TLS no lo sufre.
+> binario nativo (`ray build --native`) el plazo acota el connect de TCP y lo que va en claro,
+> pero no el handshake TLS ni la autenticación que le sigue; un servidor que acepta TLS y luego
+> calla deja la llamada esperando. Bajo `ray run` lo acota todo. Es un fallo del runtime nativo
+> (los plazos de un socket no sobreviven a `tls_upgrade`), pendiente de arreglo; `connect_timeout`
+> sin TLS no lo sufre. El plazo nunca se queda puesto en la sesión una vez conectado.
 
 **0.12.0** (pide raylang 1.27.132): `query_rows` en `db/sqlite`, `db/postgres` y `db/mysql` — las
 filas con los nombres de sus columnas, para mostrar una consulta que no se conoce de antemano
@@ -50,6 +50,10 @@ fn show(result: Rows) {
 
 show(postgres.query_rows(c, "SELECT id, name AS who FROM people WHERE id > $1", ["10"])?);
 ```
+
+El tipo es común; el TEXTO de cada celda es el de su motor. Un valor binario llega con la notación
+de cada uno (`0x…` en MySQL, `\x…` en PostgreSQL, hexadecimal sin prefijo en SQLite), y los
+números, fechas y booleanos como los escribe cada servidor.
 
 ### `db/mysql` (M53.1)
 
@@ -156,6 +160,12 @@ fn main() -> int {
   programa); no cabe en un `int`, así que `parse_int` sobre él da `None`.
 
 ### `db/postgres` (M53.2)
+
+0.12.0: **la sesión pide `client_encoding = UTF8`** al arrancar. Antes el servidor contestaba en la
+codificación de la base: en una base LATIN1 o WIN1252 un valor con acentos se leía como `""` (sin
+error) y lo que el programa escribía se guardaba mal. Ahora el servidor convierte en los dos
+sentidos; un carácter que la base no puede guardar es un error del servidor. Quien tenga datos
+guardados mal por una versión anterior los verá tal como quedaron.
 
 0.12.0: **`query_rows(c, sql, params) -> Result<Rows, string>`** devuelve `Rows { columns, rows }`:
 los nombres que el servidor manda en su `RowDescription` (antes se leían y se tiraban) y las filas

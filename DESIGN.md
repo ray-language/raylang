@@ -24970,6 +24970,7 @@ puesto tras conectar (leído en el código, no reproducido). Queda en IDEAS.
 **Decisión del usuario sobre el fallo del runtime nativo** (10 dic 2026): el lote se publica así
 y el arreglo de los plazos tras `tls_upgrade` va en un arco aparte (IDEAS). El límite queda
 escrito en la documentación de las tres `connect_tls_timeout` y en el README del paquete.
+(La cuarta tanda afinó ese límite: ver abajo.)
 
 **Tercera tanda** (triage; ningún fallo de corrección grave).
 
@@ -24990,3 +24991,27 @@ escrito en la documentación de las tres `connect_tls_timeout` y en el README de
 - El pánico capturado de SQLite solo se presenta como «nombre no UTF-8» si su mensaje lo dice.
 - No se toca: la degradación «ASCII con `?`» está en postgres y en mysql por separado, y
   `sqlite.query_rows` repite el bucle de `query_opt`.
+
+**Cuarta tanda** (triage).
+
+- *En el nativo sin fibras el plazo de `connect_tls_timeout` se quedaba en la sesión*:
+  reproducido con una prueba nueva en los tres motores (una consulta que el servidor contesta
+  a los 1200 ms fallaba a los 400 con un error del sistema). Es la otra cara del fallo del
+  runtime: ahí `set_read_timeout` no alcanza un handle TLS, así que un plazo puesto antes de
+  subir a TLS ya no se puede quitar. Se arregla desde el paquete, sin tocar el runtime: el
+  plazo se quita antes de `tls_upgrade` y se vuelve a poner después, en los tres clientes
+  (también en `db/mysql`, que lo arrastraba desde la 0.10.1). Consecuencia medida: en cualquier
+  binario nativo, con o sin fibras, el plazo acota el connect de TCP y lo que va en claro, pero
+  no el handshake TLS ni la autenticación; la VM lo acota todo (505 ms contra un servidor que
+  acepta TLS y calla). Se prefirió eso a un plazo que rompe en silencio las consultas lentas
+  de una sesión ya abierta. La documentación del límite dice ahora «binario nativo», sin más.
+- *PostgreSQL devolvía `""` para un texto que no es UTF-8*: reproducido contra una base
+  LATIN1 real con un valor guardado como LATIN1 (`length` 4, celda vacía). La causa: el
+  arranque no pedía `client_encoding`. Ahora pide `UTF8`; comprobado en la misma base (nombre
+  de columna `año`, celda `José`, escritura de `Ñandú` con `length` 5) y en una UTF-8.
+- *Caminos nuevos sin prueba*: añadidas la del plazo TLS de postgres y la de mongo (VM y los
+  dos nativos) y la de la columna binaria de MySQL en el servidor de juguete.
+- *Un mismo `Rows`, tres notaciones para un valor binario*: cierto. No se unifica: el texto de
+  una celda es el de su motor, y lo dicen `db/rows` y el README.
+- No se toca (ya triado): condiciones de `bson.check` duplicadas, doble cierre del socket,
+  esqueleto de conexión con plazo repetido en los tres clientes.

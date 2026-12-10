@@ -24869,3 +24869,165 @@ Lección de método: dos de los fallos los introdujeron correcciones de la tanda
 (una caché sugerida por la revisión, una guarda por nombre de clave). En código de seguridad,
 al corregir conviene quitar mecanismo antes que afinarlo, y medir (memoria por conexión, no
 solo profundidad de pila) antes de dar una pieza por cerrada.
+
+## 533. Paquete `db` 0.12.0: nombres de columna, plazos de conexión y errores como valores
+
+**De dónde sale.** Cuatro hallazgos abiertos del paquete: ray-sublime #581 y #583 (un visor de
+bases de datos no puede encabezar una consulta que no conoce: `query` devuelve solo filas, y
+`db/postgres` no tenía plazo de conexión) y raycdc #476 y #477 (un `Bson.Raw` mal formado
+abortaba el programa, y `db/mongo` tampoco tenía plazo).
+
+**Nombres de columna.** `query_rows(c, sql, params) -> Result<Rows, string>` en los tres
+clientes SQL, con `Rows { columns: [string], rows: [[Option<string>]] }`. Una función nueva y no
+un cambio de `query`/`query_opt`, que siguen devolviendo lo mismo. PostgreSQL y MySQL ya
+mandaban los nombres (RowDescription, las definiciones de columna) y el cliente los tiraba; en
+SQLite no llegaban al paquete, así que el lenguaje gana un primitivo, `__sqlite_query_columns`
+(`["ok", ncols, nombre × ncols, mask, celdas…]`), sobre el mismo cuerpo que
+`__sqlite_query_nulls`: por eso `db` 0.12.0 pide raylang 1.27.132. `Rows` vive en un módulo
+propio, `db/rows`, y es el mismo tipo en los tres (ver la segunda tanda de la revisión). Los tipos de columna quedan fuera: cada
+motor los da distinto y nadie los ha pedido.
+
+Una sentencia sin result set (un `UPDATE`) da columnas y filas vacías en los tres. En MySQL
+`query` da error para ese caso (`use exec`); `query_rows` no, porque quien lo usa corre
+sentencias que no escribió.
+
+**Plazo de conexión.** `connect_timeout` y `connect_tls_timeout` en `db/postgres` y `db/mongo`
+(más las `_auth` de mongo), con la forma de `mysql.connect_timeout` (0.10.1): el plazo cubre el
+connect, el TLS, el saludo y la autenticación, y al terminar el socket queda sin plazo. En
+mongo el TLS se sube con `tls_upgrade` sobre el socket recién conectado, que equivale a
+`tls_connect` y admite el plazo. Los pools no llevan plazo, como el de mysql.
+
+**Errores como valores.** `bson.encode` devuelve `bytes` y solo puede abortar; se añaden
+`encode_checked` y `check`, y `db/mongo` codifica con la primera. Los documentos ya codificados
+de `run_command_seq` se comprueban antes de enviar.
+
+**Decisión distinta a la propuesta inicial.** Se propuso que `run_command_seq` convirtiera
+`writeErrors` en `Err`, como `insert`. No se hizo: en un lote el `Err` perdería `n` (cuántos
+entraron) y los índices que fallaron, y raycdc ya lee esa respuesta. Queda como `Ok`, lo dice
+la documentación, y `mongo.write_error(reply)` saca el primero.
+
+**Probado.** Servidores de juguete del repo (VM e intérprete; SQLite también en nativo) y
+servidores reales: PostgreSQL 16, MySQL 8.4 y un `mongod` local.
+
+**Revisión previa a la 1.27.132** (una tanda; triage hallazgo a hallazgo, comprobando cada uno
+antes de tocar código, a petición del usuario).
+
+- *`sqlite.query_rows` aborta con un nombre de columna que no es UTF-8*: reproducido con una base
+  parcheada. rusqlite hace `expect` al leer el nombre y no da los octetos crudos, así que el
+  arreglo que proponía la revisión (otra función de rusqlite) abortaba igual. Se captura el
+  pánico y se devuelve `Err`; la conexión y el registro de handles siguen sirviendo. El aviso
+  del pánico sale por stderr.
+- *MySQL y PostgreSQL leían los nombres en toda consulta*: en MySQL eso metía un camino de error
+  nuevo en `query`/`query_opt`/`query_bytes`, a mitad del result set y sin vaciarlo. Ahora los
+  nombres se leen solo para `query_rows` y la lectura no puede fallar: una definición que no se
+  entiende da `""` y un nombre que no es UTF-8 conserva sus ASCII con `?` en el resto.
+- *`pool_query_rows` reintentaba*: `query_rows` corre sentencias arbitrarias y una escritura
+  podía ejecutarse dos veces. Sin reintento, como `pool_exec`.
+- *`run_command_seq` rechazaba un elemento con varios documentos concatenados*, que la 0.11
+  aceptaba: se acepta todo elemento hecho de uno o más documentos enteros (comprobado contra
+  un `mongod` real: `n: 2`).
+- *`bson.encode_checked` costaba más*: medido, 5000 documentos de 30 campos, 284 → 320 ms en la
+  VM (+13 %). La ruta del campo se arma ahora solo al encontrar el error: 284 → 300 ms (+6 %).
+- No se toca: el socket se cierra dos veces en un fallo de autenticación (inofensivo: los ids
+  de handle no se reutilizan).
+
+**Fallo del runtime nativo que la revisión destapó y este lote NO arregla.** En un binario
+nativo con fibras (el de por defecto), `connect_tls_timeout` no acota el handshake TLS:
+reproducido con un servidor que acepta el `sslRequest` y calla — la VM falla a los 508 ms, el
+nativo sin fibras a los 505 ms, el nativo con fibras se queda colgado. Dos causas en el runtime
+emitido: `__ray_tls_take_tcp` borra los plazos del handle al subirlo a TLS (la VM los conserva),
+y la escritura que conduce el handshake (`write_all_wait_timeout`) solo mira el plazo de
+ESCRITURA, que no hay. Es anterior a este lote: por el mismo código afecta a
+`mysql.connect_tls_timeout`, publicado en db 0.10.1 (no reproducido ahí). Además, en el nativo
+sin fibras `set_read_timeout` ignora un handle TLS, así que el plazo de conexión se quedaría
+puesto tras conectar (leído en el código, no reproducido). Queda en IDEAS.
+
+**Segunda tanda** (triage hallazgo a hallazgo).
+
+- *El arreglo del nombre no UTF-8 de SQLite no servía con `spawn`*: reproducido. En el modo
+  multinúcleo de la VM el hook de pánico termina el proceso ante un pánico en un hilo del
+  scheduler, antes de que el `catch_unwind` lo vea. Ahora el runtime marca el pánico como
+  esperado (`ray_runtime::sqlite::expecting_panic`) y los hooks de la VM y del nativo lo dejan
+  pasar en silencio. La prueba corre con un `spawn`.
+- *`mongo.write_error` no veía los fallos de `bulkWrite`*: reproducido contra `mongod` 9 (la
+  respuesta trae `cursor.firstBatch` con `ok: 0` por operación, no `writeErrors`). Ahora mira
+  también eso y `writeConcernError`.
+- *`COPY … FROM STDIN` colgaba el cliente de PostgreSQL*: reproducido contra PostgreSQL 16; ya
+  pasaba con `query` y `exec`. Ante un `CopyInResponse` el cliente manda `CopyFail` y otro
+  `Sync` (el primero el servidor lo ignora en modo copia), devuelve un error propio y la
+  conexión queda usable.
+- *`mysql.query_rows` fallaba entero con una celda binaria*: reproducido contra MySQL 8.4. En
+  `query_rows` una celda que no es UTF-8 sale como `0x…`; `query_opt` conserva su error.
+- *`Rows` definido tres veces*: un visor multi-motor necesitaba tres adaptadores, y unificarlo
+  tras publicar sería incompatible. Un solo `Rows` en `db/rows`.
+- *`mongo.connect_tls` cambió de camino para todos*: lo había pasado a `tcp_connect` +
+  `tls_upgrade` también sin plazo. Sin plazo vuelve a `tls_connect`, como en la 0.11.
+- *Un elemento vacío en `run_command_seq`*: se acepta, como en la 0.11.
+- No se toca: `sqlite.query_rows("")` da el error críptico de SQLite, igual que `query_opt`
+  desde siempre; las condiciones de `bson.check` duplican las de `encode`; `COPY … TO STDOUT`
+  no falla pero sus datos se descartan.
+
+**Decisión del usuario sobre el fallo del runtime nativo** (10 dic 2026): el lote se publica así
+y el arreglo de los plazos tras `tls_upgrade` va en un arco aparte (IDEAS). El límite queda
+escrito en la documentación de las tres `connect_tls_timeout` y en el README del paquete.
+(La cuarta tanda afinó ese límite: ver abajo.)
+
+**Tercera tanda** (triage; ningún fallo de corrección grave).
+
+- *El hexadecimal de una celda binaria costaba cuadrático*: medido por la revisión (80 KB →
+  245 ms). Se usa `std/hex`; un BLOB de 1 MB contra MySQL 8.4 real se muestra en menos de 3 s.
+- *MySQL decidía celda a celda si un valor era binario*: reproducido — en una misma columna
+  `BINARY(4)`, `0xfffe0102` salía en hexadecimal y `abcd` como texto. Ahora se decide por la
+  definición de la columna (charset `binary` y tipo de cadena, BLOB, BIT o geometría: el
+  charset solo no basta, los números también lo llevan). Comprobado contra MySQL real con
+  BINARY, VARBINARY, BLOB, BIT, TEXT, INT, DATE, JSON y DECIMAL, por los dos protocolos.
+- *`mongo.connect` sin plazo dejaba el descriptor abierto si el `hello` fallaba*: anterior al
+  lote; se cierra.
+- *`write_error` podía dar un falso positivo* con un `find` cuyos documentos tuvieran un campo
+  `ok`: ahora exige también `idx`, que es lo que lleva un resultado de `bulkWrite`.
+- Documentado: un `timeout_ms` de 0 o menos es sin plazo; una consulta que vence por el plazo
+  de lectura deja la conexión inservible; `docs/build.md` decía que `panic=abort` era seguro
+  porque nada capturaba pánicos, y ahora `sqlite.query_rows` captura uno.
+- El pánico capturado de SQLite solo se presenta como «nombre no UTF-8» si su mensaje lo dice.
+- No se toca: la degradación «ASCII con `?`» está en postgres y en mysql por separado, y
+  `sqlite.query_rows` repite el bucle de `query_opt`.
+
+**Cuarta tanda** (triage).
+
+- *En el nativo sin fibras el plazo de `connect_tls_timeout` se quedaba en la sesión*:
+  reproducido con una prueba nueva en los tres motores (una consulta que el servidor contesta
+  a los 1200 ms fallaba a los 400 con un error del sistema). Es la otra cara del fallo del
+  runtime: ahí `set_read_timeout` no alcanza un handle TLS, así que un plazo puesto antes de
+  subir a TLS ya no se puede quitar. Se arregla desde el paquete, sin tocar el runtime: el
+  plazo se quita antes de `tls_upgrade` y se vuelve a poner después, en los tres clientes
+  (también en `db/mysql`, que lo arrastraba desde la 0.10.1). Consecuencia medida: en cualquier
+  binario nativo, con o sin fibras, el plazo acota el connect de TCP y lo que va en claro, pero
+  no el handshake TLS ni la autenticación; la VM lo acota todo (505 ms contra un servidor que
+  acepta TLS y calla). Se prefirió eso a un plazo que rompe en silencio las consultas lentas
+  de una sesión ya abierta. La documentación del límite dice ahora «binario nativo», sin más.
+- *PostgreSQL devolvía `""` para un texto que no es UTF-8*: reproducido contra una base
+  LATIN1 real con un valor guardado como LATIN1 (`length` 4, celda vacía). La causa: el
+  arranque no pedía `client_encoding`. Ahora pide `UTF8`; comprobado en la misma base (nombre
+  de columna `año`, celda `José`, escritura de `Ñandú` con `length` 5) y en una UTF-8.
+- *Caminos nuevos sin prueba*: añadidas la del plazo TLS de postgres y la de mongo (VM y los
+  dos nativos) y la de la columna binaria de MySQL en el servidor de juguete.
+- *Un mismo `Rows`, tres notaciones para un valor binario*: cierto. No se unifica: el texto de
+  una celda es el de su motor, y lo dicen `db/rows` y el README.
+- No se toca (ya triado): condiciones de `bson.check` duplicadas, doble cierre del socket,
+  esqueleto de conexión con plazo repetido en los tres clientes.
+
+**Quinta tanda** (sin fallos bloqueantes; la tanda limpia).
+
+- *PostgreSQL daría `""` en una base SQL_ASCII*: comprobado contra una base SQL_ASCII real con
+  un octeto que no es UTF-8, y **no es así**: con `client_encoding = UTF8` el servidor contesta
+  con un error (`invalid byte sequence for encoding "UTF8"`), que el cliente devuelve. Descartado.
+- *`write_error` no veía un fallo de `bulkWrite` fuera del primer lote de resultados*: ahora
+  mira también `nErrors`.
+- *La documentación de `socket(c)` no avisaba del límite del nativo sin fibras sobre TLS*:
+  añadido en postgres y mongo.
+- *La comprobación de «un documento codificado» estaba repetida*: `enc_value` usa ya
+  `is_encoded_document`.
+- *Las pruebas nuevas usaban directorios temporales de nombre fijo*: llevan el pid.
+- No se toca: el arreglo de SQLite sigue apoyándose en capturar el pánico de rusqlite (no da
+  acceso al statement crudo; leer los nombres por FFI exigiría preparar la sentencia dos veces
+  con `unsafe`), y la definición de columna de MySQL se recorre en tres funciones.

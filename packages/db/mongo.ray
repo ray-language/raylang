@@ -61,7 +61,23 @@ fn send_sections(
     seq_name: string,
     docs: [bytes]
 ) -> Result<int, string> {
-    let body = bson.encode(doc);
+    // raycdc #476: un valor que `bson.encode` no puede codificar (un `Raw` que no es un documento)
+    // abortaba el programa desde operaciones que devuelven `Result`.
+    let body = match (bson.encode_checked(doc)) {
+        Result.Ok(b) => b,
+        Result.Err(e) => {
+            return Result.Err("mongo: " + e);
+        },
+    };
+    var n = 0;
+    while (n < docs.len()) {
+        if (!whole_documents(docs[n])) {
+            return Result.Err(
+                "mongo: element ${n} of the '${seq_name}' sequence is not made of whole encoded documents (${docs[n].len()} bytes given)"
+            );
+        }
+        n = n + 1;
+    }
     // La secuencia va como prefijo + los documentos tal cual: el mensaje se arma con UNA copia
     // (`bytes_concat`), que un lote grande no se duplica tres veces.
     var seq_prefix = b"";
@@ -85,6 +101,25 @@ fn send_sections(
     c.req_id = c.req_id + 1;
     let sequence: [bytes] = if (seq_name != "") { docs } else { [] };
     net.socket_write_bytes(c.handle, bytes_concat([bytes_of(head), body, seq_prefix] + sequence))
+}
+
+// ¿Son los octetos CERO O MÁS documentos codificados, uno tras otro, sin nada de sobra? Un elemento
+// de la secuencia puede traer varios ya concatenados (así se aceptaba en db 0.10.1–0.11); lo que no
+// puede es traer otra cosa, que el servidor leería como un mensaje corrupto.
+fn whole_documents(b: bytes) -> bool {
+    // Un elemento vacío no aporta nada a la secuencia y siempre se aceptó.
+    var pos = 0;
+    while (pos < b.len()) {
+        if (pos + 5 > b.len()) {
+            return false;
+        }
+        let declared = b[pos] | b[pos + 1] << 8 | b[pos + 2] << 16 | b[pos + 3] << 24;
+        if (declared < 5 || pos + declared > b.len() || b[pos + declared - 1] != 0) {
+            return false;
+        }
+        pos = pos + declared;
+    }
+    true
 }
 
 // Tope de tamaño de un mensaje del servidor (anti-bomba de memoria). El `total` del header lo fija
@@ -142,7 +177,9 @@ fn raw_command(c: Conn, doc: [bson.Field]) -> Result<[bson.Field], string> {
 /// and returns the reply document. The command runs on the connection's database, like `find`
 /// and `insert`: `$db` is added when the document does not carry one (give your own to run it
 /// on another database, e.g. `admin`). A reply with `ok: 0` is an `Err` with the server's
-/// message (`"mongo: …"`), so `Ok` always means the command succeeded.
+/// message (`"mongo: …"`), so `Ok` means the server accepted the command. A write command
+/// (`insert`, `update`, `delete`, `bulkWrite`) answers `ok: 1` even when some documents fail:
+/// those failures come inside the reply; `write_error(reply)` gives the first.
 // raycdc #451: sin `$db` el servidor rechaza el comando, y ese rechazo volvía como `Ok`.
 pub fn run_command(c: Conn, doc: [bson.Field]) -> Result<[bson.Field], string> {
     // Una copia: el documento del llamador no se toca.
@@ -163,7 +200,11 @@ pub fn run_command(c: Conn, doc: [bson.Field]) -> Result<[bson.Field], string> {
 /// for (`"documents"` of an `insert`, `"updates"` of an `update`, `"deletes"`, `"ops"` of a
 /// `bulkWrite`) and `docs` are the documents ALREADY encoded with `bson.encode`. It is how the
 /// drivers send a batch: the documents are not encoded twice nor copied into the command
-/// (db 0.10.1, raycdc #471). `doc` must not carry the `seq_name` field itself.
+/// (db 0.10.1, raycdc #471). `doc` must not carry the `seq_name` field itself. As with
+/// `run_command`, a batch where some documents fail is still `Ok`: the reply carries `n` (how
+/// many were written) and `writeErrors` (which ones failed and why), and turning that into an
+/// `Err` would lose both. Check it with `write_error(reply)`. An element of `docs` that is not
+/// made of whole encoded documents is an `Err` and nothing is sent.
 pub fn run_command_seq(
     c: Conn,
     doc: [bson.Field],
@@ -184,6 +225,56 @@ pub fn run_command_seq(
     let r = read_msg(c)?;
     let _ = check_ok(r)?;
     Result.Ok(r)
+}
+
+/// The first failure a write command reports INSIDE an `ok: 1` reply (`run_command`,
+/// `run_command_seq`), as `"mongo: <server message>"`; `None` when there is none. It looks at
+/// `writeErrors` (`insert`, `update`, `delete`), at the per-operation results of the `bulkWrite`
+/// command (`cursor.firstBatch`, an entry with `ok: 0`) and at `writeConcernError`. `insert`,
+/// `update` and `delete` of this module already turn `writeErrors` into their `Err` (db 0.12.0,
+/// raycdc #476).
+pub fn write_error(reply: [bson.Field]) -> Option<string> {
+    match (write_errors(reply)) {
+        Result.Err(e) => {
+            return Option.Some(e);
+        },
+        Result.Ok(_) => { },
+    }
+    // bulkWrite (MongoDB 8+): {cursor: {firstBatch: [{ok: 1, idx: 0, …}, {ok: 0, idx: 1, errmsg: …}]}, nErrors: 1}
+    match (bson.get(reply, "cursor")) {
+        Option.Some(bson.Bson.Doc(cursor)) => match (bson.get(cursor, "firstBatch")) {
+            Option.Some(bson.Bson.Arr(items)) => {
+                for item in items {
+                    match (item) {
+                        bson.Bson.Doc(result) => {
+                            // Un resultado de bulkWrite lleva `idx` (la operación) y `ok`; un
+                            // documento cualquiera de un `find` con un campo `ok` no cuenta.
+                            if (bson.get(result, "idx").is_some()
+                                && bson.get(result, "ok").is_some()
+                                && !is_ok(result)) {
+                                return Option.Some("mongo: " + error_of(result));
+                            }
+                        },
+                        _ => { },
+                    }
+                }
+            },
+            _ => { },
+        },
+        _ => { },
+    }
+    // Un bulkWrite con muchos resultados los reparte en varios lotes del cursor: el fallo puede
+    // no estar en el primero, pero `nErrors` (en la raíz) lo cuenta igual.
+    let failed = int_field(reply, "nErrors");
+    if (failed > 0) {
+        return Option.Some(
+            "mongo: ${failed} bulkWrite operation(s) failed (not in the first batch of results)"
+        );
+    }
+    return match (bson.get(reply, "writeConcernError")) {
+        Option.Some(bson.Bson.Doc(concern)) => Option.Some("mongo: " + error_of(concern)),
+        _ => Option.None,
+    };
 }
 
 // ── Inspección de respuestas ─────────────────────────────────────────────────
@@ -303,8 +394,140 @@ pub fn connect_auth(
     database: string,
     nonce: string
 ) -> Result<Conn, string> {
-    let handle = net.tcp_connect(host, port)?;
-    session(handle, user, password, auth_db, database, nonce)
+    dial(host, port, user, password, auth_db, database, nonce, false, 0)
+}
+
+/// Like `connect`, with a deadline: `timeout_ms` bounds the TCP connect and every read of the
+/// `hello` and the authentication, so an unreachable or silent server fails in that time instead
+/// of the system's connect timeout (db 0.12.0, raycdc #477; same as `mysql.connect_timeout`).
+/// Once connected the socket has no read timeout; set one with
+/// `net.set_read_timeout(mongo.socket(c), ms)` if you need it (see `socket`). A `timeout_ms` of 0
+/// or less means NO deadline, like `connect`.
+pub fn connect_timeout(
+    host: string,
+    port: int,
+    user: string,
+    password: string,
+    database: string,
+    nonce: string,
+    timeout_ms: int
+) -> Result<Conn, string> {
+    dial(host, port, user, password, database, database, nonce, false, timeout_ms)
+}
+
+/// `connect_auth` with the deadline of `connect_timeout`.
+pub fn connect_auth_timeout(
+    host: string,
+    port: int,
+    user: string,
+    password: string,
+    auth_db: string,
+    database: string,
+    nonce: string,
+    timeout_ms: int
+) -> Result<Conn, string> {
+    dial(host, port, user, password, auth_db, database, nonce, false, timeout_ms)
+}
+
+/// `connect_tls` with the deadline of `connect_timeout` (it also bounds the TLS handshake).
+/// KNOWN LIMIT: in a native binary (`ray build --native`) the deadline bounds the TCP connect and
+/// what goes in the clear, but not the TLS handshake nor the authentication after it: a server
+/// that accepts TLS and then goes silent blocks the call. Under `ray run` it bounds everything.
+/// It is a bug of the native runtime, not of this function.
+pub fn connect_tls_timeout(
+    host: string,
+    port: int,
+    user: string,
+    password: string,
+    database: string,
+    nonce: string,
+    timeout_ms: int
+) -> Result<Conn, string> {
+    dial(host, port, user, password, database, database, nonce, true, timeout_ms)
+}
+
+/// `connect_tls_auth` with the deadline of `connect_timeout`, and the known limit of
+/// `connect_tls_timeout` in a native binary.
+pub fn connect_tls_auth_timeout(
+    host: string,
+    port: int,
+    user: string,
+    password: string,
+    auth_db: string,
+    database: string,
+    nonce: string,
+    timeout_ms: int
+) -> Result<Conn, string> {
+    dial(host, port, user, password, auth_db, database, nonce, true, timeout_ms)
+}
+
+/// The socket handle of the session, for `net.set_read_timeout(mongo.socket(c), ms)` around a
+/// command that may take long, or `net.peer_addr`. A command that fails with `read timeout`
+/// leaves the connection UNUSABLE: its late reply is still on the wire and the next command would
+/// read it as its own. `disconnect` it and connect again (a pool does it for you). In a native
+/// binary built `--without fibers` a read timeout cannot be set on a TLS session (the limit of
+/// `connect_tls_timeout`).
+pub fn socket(c: Conn) -> int {
+    c.handle
+}
+
+// La conexión real. `timeout_ms` > 0 acota el connect TCP y cada lectura del handshake TLS, del
+// `hello` y del SCRAM (un origen que descarta los SYN, o que acepta y calla); al terminar, el
+// socket vuelve a quedar sin plazo. Un intento fallido no deja el descriptor abierto.
+fn dial(
+    host: string,
+    port: int,
+    user: string,
+    password: string,
+    auth_db: string,
+    database: string,
+    nonce: string,
+    tls: bool,
+    timeout_ms: int
+) -> Result<Conn, string> {
+    // Sin plazo, el camino de siempre (db ≤ 0.11): `tcp_connect`, o `tls_connect` de una vez.
+    if (timeout_ms <= 0) {
+        let plain = if (tls) { net.tls_connect(host, port)? } else { net.tcp_connect(host, port)? };
+        return match (session(plain, user, password, auth_db, database, nonce)) {
+            Result.Ok(c) => Result.Ok(c),
+            // Un `hello` o un SCRAM fallido no deja el descriptor abierto (antes sí: un bucle de
+            // reconexión contra un puerto que acepta y cierra los iba agotando).
+            Result.Err(e) => {
+                close(plain);
+                Result.Err(e)
+            },
+        };
+    }
+    let handle = net.tcp_connect_timeout(host, port, timeout_ms)?;
+    // MongoDB cifra desde el octeto cero: con plazo, el TLS se sube sobre el socket recién
+    // conectado (lo mismo que `net.tls_connect`).
+    // El plazo de lectura se pone DESPUÉS de `tls_upgrade`, no antes: en un binario nativo sin
+    // fibras `set_read_timeout` no alcanza un handle TLS, así que un plazo puesto antes de subir
+    // ya no se podría quitar y se quedaría en la sesión (una consulta lenta fallaría a los
+    // `timeout_ms`). El precio: en un nativo el handshake TLS y lo que sigue quedan sin acotar
+    // (IDEAS: los plazos de un socket no sobreviven a `tls_upgrade`). La VM lo acota todo.
+    let opened = if (tls) {
+        match (net.tls_upgrade(handle, host)) {
+            Result.Ok(_) => {
+                net.set_read_timeout(handle, timeout_ms);
+                session(handle, user, password, auth_db, database, nonce)
+            },
+            Result.Err(e) => Result.Err(e),
+        }
+    } else {
+        net.set_read_timeout(handle, timeout_ms);
+        session(handle, user, password, auth_db, database, nonce)
+    };
+    match (opened) {
+        Result.Ok(c) => {
+            net.set_read_timeout(c.handle, 0);
+            Result.Ok(c)
+        },
+        Result.Err(e) => {
+            close(handle);
+            Result.Err(e)
+        },
+    }
 }
 
 /// Like `connect`, over TLS. MongoDB encrypts from byte zero (no STARTTLS): the socket is a TLS
@@ -331,8 +554,7 @@ pub fn connect_tls_auth(
     database: string,
     nonce: string
 ) -> Result<Conn, string> {
-    let handle = net.tls_connect(host, port)?;
-    session(handle, user, password, auth_db, database, nonce)
+    dial(host, port, user, password, auth_db, database, nonce, true, 0)
 }
 
 // hello + SCRAM sobre un handle ya conectado (plano o TLS: el I/O se desvía por el tipo del handle).

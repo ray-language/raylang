@@ -97,9 +97,10 @@ activan por variable de entorno, sin tocar Cargo.toml, y **componen con `pgo.sh`
 CARGO_PROFILE_RELEASE_LTO=fat CARGO_PROFILE_RELEASE_CODEGEN_UNITS=1 sh tools/pgo.sh --slim
 
 # panic=abort: quita el código de unwinding (~100-300 KB).
-# Seguro hoy: el único catch_unwind vive en un test (diagnostic.rs) y el hook del
-# ICE banner corre antes del abort. Revalidar si algún día un worker
-# captura panics.
+# El hook del ICE banner corre antes del abort. UNA excepción desde 1.27.132: con la feature
+# `sqlite`, `sqlite.query_rows` captura (catch_unwind) el pánico de rusqlite ante un nombre de
+# columna que no es UTF-8 y lo devuelve como `Err`; con panic=abort ese caso aborta el proceso.
+# El build slim de abajo no lleva sqlite. Revalidar si otro subsistema captura panics.
 CARGO_PROFILE_RELEASE_PANIC=abort cargo build --release --no-default-features --features interp
 ```
 

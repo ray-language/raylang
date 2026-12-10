@@ -2840,6 +2840,13 @@ pub fn sqlite_query_nulls_tagged(h: i64, sql: &str, params: &[String]) -> Vec<St
     with_sqlite(h, |conn| conn.query_nulls_tagged(sql, params))
 }
 
+/// `__sqlite_query_columns` (ray-sublime #581): `["ok", ncols, nombre × ncols, mask, celdas…]` — como
+/// `__sqlite_query_nulls` con los nombres de las columnas delante de la máscara.
+#[cfg(all(feature = "sqlite", not(target_arch = "wasm32")))]
+pub fn sqlite_query_columns_tagged(h: i64, sql: &str, params: &[String]) -> Vec<String> {
+    with_sqlite(h, |conn| conn.query_columns_tagged(sql, params))
+}
+
 #[cfg(any(not(feature = "sqlite"), target_arch = "wasm32"))]
 fn sqlite_unavailable() -> Vec<String> {
     vec!["err".to_string(), SQLITE_UNAVAILABLE.to_string()]
@@ -2852,6 +2859,8 @@ pub fn sqlite_exec_opt_tagged(_h: i64, _sql: &str, _params: &[String], _nulls: &
 pub fn sqlite_query_tagged(_h: i64, _sql: &str, _params: &[String]) -> Vec<String> { sqlite_unavailable() }
 #[cfg(any(not(feature = "sqlite"), target_arch = "wasm32"))]
 pub fn sqlite_query_nulls_tagged(_h: i64, _sql: &str, _params: &[String]) -> Vec<String> { sqlite_unavailable() }
+#[cfg(any(not(feature = "sqlite"), target_arch = "wasm32"))]
+pub fn sqlite_query_columns_tagged(_h: i64, _sql: &str, _params: &[String]) -> Vec<String> { sqlite_unavailable() }
 
 // --- Cliente TCP (M15.2) ---
 //
@@ -5263,6 +5272,15 @@ static BUILTINS: &[Builtin] = &[
         if a[0] != Type::Int { return Err((Some(0), format!("__sqlite_query_nulls expects an int (the handle), not {}", a[0]))); }
         if a[1] != Type::String { return Err((Some(1), format!("__sqlite_query_nulls expects a string (the SQL), not {}", a[1]))); }
         if a[2] != Type::Array(Box::new(Type::String)) { return Err((Some(2), format!("__sqlite_query_nulls expects a [string] (the parameters), not {}", a[2]))); }
+        Ok(Type::Array(Box::new(Type::String)))
+    } },
+    // ray-sublime #581: __sqlite_query_columns(h, sql, params) -> [string]: ["ok", ncols, nombre × ncols,
+    // mask, celdas…] o ["err", msg]. db/sqlite → query_rows.
+    Builtin { name: "__sqlite_query_columns", opcode: OpCode::SqliteQueryColumns, check: |a| {
+        arity(a, 3, "__sqlite_query_columns", " (handle, sql, params)")?;
+        if a[0] != Type::Int { return Err((Some(0), format!("__sqlite_query_columns expects an int (the handle), not {}", a[0]))); }
+        if a[1] != Type::String { return Err((Some(1), format!("__sqlite_query_columns expects a string (the SQL), not {}", a[1]))); }
+        if a[2] != Type::Array(Box::new(Type::String)) { return Err((Some(2), format!("__sqlite_query_columns expects a [string] (the parameters), not {}", a[2]))); }
         Ok(Type::Array(Box::new(Type::String)))
     } },
     // __from_utf8(b) -> [string] (M16.1b): ["ok", s] o ["err", msg]. El prelude → Result<string,string>.

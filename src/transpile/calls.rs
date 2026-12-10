@@ -3443,7 +3443,7 @@ impl Transpiler {
                 self.emit_expr(out, eff[3])?;
                 out.push(')');
             }
-            "sqlite_exec" | "sqlite_query" | "sqlite_query_nulls" if name.starts_with("__") && !self.exclude.contains("sqlite") => {
+            "sqlite_exec" | "sqlite_query" | "sqlite_query_nulls" | "sqlite_query_columns" if name.starts_with("__") && !self.exclude.contains("sqlite") => {
                 self.needs_rt_sqlite = true;
                 write!(out, "__ray_{}(", method).unwrap();
                 self.emit_expr(out, eff[0])?;

@@ -1,0 +1,16 @@
+// db/rows — el resultado de `query_rows`, UNO para los tres clientes SQL del paquete (`db/sqlite`,
+// `db/postgres`, `db/mysql`): un visor que habla con varios motores escribe su código una vez.
+// ray-sublime #581 y #583, db 0.12.0.
+
+/// The result of `query_rows` in `db/sqlite`, `db/postgres` and `db/mysql`: the column names and
+/// the rows under them. The same type for the three, so code that shows a result does not care
+/// which engine it came from (`from db/rows import Rows;`).
+pub struct Rows {
+    /// One name per column, in order: the alias, or the text the engine gives the expression.
+    columns: [string],
+    /// The rows: one `Option<string>` per cell, `None` for SQL `NULL` (what `query_opt` returns).
+    /// The TEXT of a cell is the engine's: a binary value comes in each engine's own notation
+    /// (`0x…` from MySQL, `\x…` from PostgreSQL, bare hexadecimal from SQLite), and numbers,
+    /// dates and booleans as each server writes them.
+    rows: [[Option<string>]],
+}

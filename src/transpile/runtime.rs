@@ -2061,6 +2061,10 @@ pub(super) fn emit_runtime_features(out: &mut String, t: &mut Transpiler) {
             "fn __ray_sqlite_query_nulls(h: i64, sql: &str, params: &Rc<std::cell::RefCell<Vec<Rc<str>>>>) -> Rc<std::cell::RefCell<Vec<Rc<str>>>> {\n",
             "    let p = __ray_sqlite_params(params); let reg = __ray_reg().lock().unwrap();\n",
             "    match reg.open.get(&h) { Some(__RayHandle::Sqlite(c)) => __ray_sqlite_fields(c.query_nulls_tagged(sql, &p)), Some(_) => __ray_sqlite_err(\"the handle is not a SQLite connection\".to_string()), None => __ray_sqlite_err(\"invalid or already closed handle\".to_string()) } }\n",
+            // ray-sublime #581: la variante con los nombres de las columnas delante de la máscara.
+            "fn __ray_sqlite_query_columns(h: i64, sql: &str, params: &Rc<std::cell::RefCell<Vec<Rc<str>>>>) -> Rc<std::cell::RefCell<Vec<Rc<str>>>> {\n",
+            "    let p = __ray_sqlite_params(params); let reg = __ray_reg().lock().unwrap();\n",
+            "    match reg.open.get(&h) { Some(__RayHandle::Sqlite(c)) => __ray_sqlite_fields(c.query_columns_tagged(sql, &p)), Some(_) => __ray_sqlite_err(\"the handle is not a SQLite connection\".to_string()), None => __ray_sqlite_err(\"invalid or already closed handle\".to_string()) } }\n",
             "fn __ray_sqlite_query(h: i64, sql: &str, params: &Rc<std::cell::RefCell<Vec<Rc<str>>>>) -> Rc<std::cell::RefCell<Vec<Rc<str>>>> {\n",
             "    let p = __ray_sqlite_params(params); let reg = __ray_reg().lock().unwrap();\n",
             "    match reg.open.get(&h) { Some(__RayHandle::Sqlite(c)) => __ray_sqlite_fields(c.query_tagged(sql, &p)), Some(_) => __ray_sqlite_err(\"the handle is not a SQLite connection\".to_string()), None => __ray_sqlite_err(\"invalid or already closed handle\".to_string()) } }\n",

@@ -22,6 +22,8 @@ import std/crypto;
 import net/pool;
 import std/bigint;
 import std/math;
+import std/hex;
+from db/rows import Rows;
 
 /// An open connection: the socket, the current packet sequence and the read buffer (sockets
 /// deliver arbitrary chunks; the framing requires reading exact amounts).
@@ -431,7 +433,8 @@ pub fn connect_tls(
 /// Like `connect`, with a deadline: `timeout_ms` bounds the TCP connect and every read of the
 /// handshake and the authentication, so an unreachable or silent server fails in that time
 /// instead of the system's connect timeout (db 0.10.1, raycdc #472). Once connected the socket
-/// has no read timeout; set one with `net.set_read_timeout(mysql.socket(c), ms)` if you need it.
+/// has no read timeout; set one with `net.set_read_timeout(mysql.socket(c), ms)` if you need it
+/// (see `socket`). A `timeout_ms` of 0 or less means NO deadline, like `connect`.
 pub fn connect_timeout(
     host: string,
     port: int,
@@ -444,6 +447,10 @@ pub fn connect_timeout(
 }
 
 /// Like `connect_tls`, with the deadline of `connect_timeout`.
+/// KNOWN LIMIT: in a native binary (`ray build --native`) the deadline bounds the TCP connect and
+/// what goes in the clear, but not the TLS handshake nor the authentication after it: a server
+/// that accepts TLS and then goes silent blocks the call. Under `ray run` it bounds everything.
+/// It is a bug of the native runtime, not of this function.
 pub fn connect_tls_timeout(
     host: string,
     port: int,
@@ -487,7 +494,7 @@ fn connect_within(
     if (timeout_ms > 0) {
         net.set_read_timeout(sock, timeout_ms);
     }
-    match (handshake(sock, host, user, password, database, tls)) {
+    match (handshake(sock, host, user, password, database, tls, timeout_ms)) {
         Result.Ok(c) => {
             if (timeout_ms > 0) {
                 net.set_read_timeout(c.sock, 0);
@@ -509,7 +516,8 @@ fn handshake(
     user: string,
     password: string,
     database: string,
-    tls: bool
+    tls: bool,
+    timeout_ms: int
 ) -> Result<Conn, string> {
     let sock = sock0;
     let c = Conn { sock: sock, seq: 0, buf: b"", pos: 0 };
@@ -584,6 +592,14 @@ fn handshake(
         // SSLRequest en claro (sigue la secuencia: handshake=0, SSLRequest=1, respuesta=2);
         // después el MISMO socket sube a TLS y el resto de la sesión va cifrado.
         let _ = write_packet(c, pre)?;
+        // El plazo se QUITA antes de `tls_upgrade` y se vuelve a poner después: en un binario nativo sin
+        // fibras `set_read_timeout` no alcanza un handle TLS, así que un plazo puesto antes de subir
+        // ya no se podría quitar y se quedaría en la sesión (una consulta lenta fallaría a los
+        // `timeout_ms`). El precio: en un nativo el handshake TLS y lo que sigue quedan sin acotar
+        // (IDEAS: los plazos de un socket no sobreviven a `tls_upgrade`). La VM lo acota todo.
+        if (timeout_ms > 0) {
+            net.set_read_timeout(sock, 0);
+        }
         let _ = match (net.tls_upgrade(sock, host)) {
             Result.Ok(h) => h,
             // El socket lo cierra `connect_within`, como en cualquier otro fallo del handshake.
@@ -591,6 +607,9 @@ fn handshake(
                 return Result.Err("mysql: " + e);
             },
         };
+        if (timeout_ms > 0) {
+            net.set_read_timeout(sock, timeout_ms);
+        }
     }
     var out = pre + bytes_to_ints(user.to_bytes()) + [0];
     let auth = auth_for(plugin, scramble, password)?;
@@ -698,7 +717,25 @@ pub fn query(c: Conn, sql: string, params: [string]) -> Result<[[string]], strin
 /// otherwise — the way to tell a `NULL` from an empty string (same shape as
 /// `db/postgres.query_opt` and `db/sqlite.query_opt`). Needs db 0.8.
 pub fn query_opt(c: Conn, sql: string, params: [string]) -> Result<[[Option<string>]], string> {
-    let rows = query_bytes(c, sql, params)?;
+    text_rows(query_bytes(c, sql, params)?)
+}
+
+// Las celdas crudas como texto, para `query_opt`: una que no es UTF-8 válido (un BLOB) es un error
+// con su posición.
+fn text_rows(rows: [[Option<bytes>]]) -> Result<[[Option<string>]], string> {
+    let no_binary: [bool] = [];
+    shown_rows(rows, false, no_binary)
+}
+
+// `as_hex` es el modo de `query_rows`: una columna BINARIA (`binary[k]`, por su definición) sale
+// SIEMPRE como `0x` y sus octetos en hexadecimal —la notación de MySQL—, también cuando sus
+// octetos resultan ser texto válido: la misma columna no se pinta de dos formas. Una celda de una
+// columna de texto que no es UTF-8 válido sale igual, en vez de ser un error.
+fn shown_rows(
+    rows: [[Option<bytes>]],
+    as_hex: bool,
+    binary: [bool]
+) -> Result<[[Option<string>]], string> {
     var out: [[Option<string>]] = [];
     var r = 0;
     while (r < rows.len()) {
@@ -707,13 +744,22 @@ pub fn query_opt(c: Conn, sql: string, params: [string]) -> Result<[[Option<stri
         while (k < rows[r].len()) {
             match (rows[r][k]) {
                 Option.None => cells.push(Option.None),
-                Option.Some(raw) => match (from_utf8(raw)) {
-                    Result.Ok(text) => cells.push(Option.Some(text)),
-                    Result.Err(_) => {
-                        return Result.Err(
-                            "mysql: row ${r + 1}, column ${k + 1} is not valid UTF-8 (a binary value); read it with query_bytes"
-                        );
-                    },
+                Option.Some(raw) => {
+                    if (as_hex && k < binary.len() && binary[k]) {
+                        cells.push(Option.Some("0x" + hex.hex_encode(raw)));
+                    } else {
+                        match (from_utf8(raw)) {
+                            Result.Ok(text) => cells.push(Option.Some(text)),
+                            Result.Err(_) => {
+                                if (!as_hex) {
+                                    return Result.Err(
+                                        "mysql: row ${r + 1}, column ${k + 1} is not valid UTF-8 (a binary value); read it with query_bytes"
+                                    );
+                                }
+                                cells.push(Option.Some("0x" + hex.hex_encode(raw)));
+                            },
+                        }
+                    }
                 },
             }
             k = k + 1;
@@ -722,6 +768,28 @@ pub fn query_opt(c: Conn, sql: string, params: [string]) -> Result<[[Option<stri
         r = r + 1;
     }
     Result.Ok(out)
+}
+
+/// Like `query_opt`, with the names of the columns: the way to show the result of a statement
+/// you did not write (`SHOW` and `EXPLAIN` included). The names come even when the statement
+/// returns no rows; a statement with no result set (an `UPDATE`) gives no columns and no rows
+/// instead of the error `query` returns for it. The cells of a BINARY column (`BINARY`,
+/// `VARBINARY`, `BLOB`, `BIT`, a geometry) come as `0x` and their bytes in hexadecimal, MySQL's
+/// own notation — always, also when the bytes happen to be readable text —, and so does a cell
+/// of a text column that is not valid UTF-8, instead of the `Err` of `query_opt`: a table with a
+/// binary column can still be shown (read the bytes with `query_bytes`). db 0.12.0,
+/// ray-sublime #583.
+pub fn query_rows(c: Conn, sql: string, params: [string]) -> Result<Rows, string> {
+    let raw = if (params.len() == 0) {
+        query_text_full(c, sql, true)?
+    } else {
+        var bound: [Option<string>] = [];
+        for p in params {
+            bound.push(Option.Some(p));
+        }
+        query_prepared_full(c, sql, bound, true)?
+    };
+    Result.Ok(Rows { columns: raw.columns, rows: shown_rows(raw.rows, true, raw.binary)? })
 }
 
 /// Like `query_opt`, but every cell is the raw `bytes` of the value: the way to read a
@@ -760,13 +828,115 @@ pub fn exec_opt(c: Conn, sql: string, params: [Option<string>]) -> Result<int, s
     exec_prepared(c, sql, params)
 }
 
+// Lo que trae un result set: los nombres de sus columnas (ray-sublime #583) y las filas crudas.
+struct RawRows {
+    columns: [string],
+    // Por columna: ¿es binaria? (solo se rellena en el modo de `query_rows`).
+    binary: [bool],
+    rows: [[Option<bytes>]],
+}
+
+// ¿Es BINARIA la columna de esta definición? Lo es si su juego de caracteres es `binary` (63) y su
+// tipo es de cadena o BLOB: VARCHAR (15), BIT (16), los BLOB (249–252), VAR_STRING (253), STRING
+// (254) o GEOMETRY (255). El charset solo no basta: los números y las fechas también lo llevan y
+// llegan como texto. No falla: una definición que no se entiende no es binaria.
+fn col_is_binary(p: [int]) -> bool {
+    var i = 0;
+    var k = 0;
+    while (k < 6) {
+        match (lenc_int(p, i)) {
+            Result.Ok(ln) => {
+                i = i + ln.1 + ln.0;
+            },
+            Result.Err(_) => {
+                return false;
+            },
+        }
+        k = k + 1;
+    }
+    let fixed = match (lenc_int(p, i)) {
+        Result.Ok(found) => found,
+        Result.Err(_) => {
+            return false;
+        },
+    };
+    i = i + fixed.1;
+    if (i + 7 > p.len()) {
+        return false;
+    }
+    let charset = p[i] | p[i + 1] << 8;
+    let kind = p[i + 6];
+    charset == 63 && (kind == 15 || kind == 16 || kind >= 249 && kind <= 255)
+}
+
+// El nombre de una columna en su definición (ColumnDefinition41): seis cadenas con longitud
+// —catálogo, esquema, tabla, tabla original, NOMBRE, nombre original—; el quinto es el alias que
+// ve quien consulta. No falla: se lee a mitad de un result set, y un error ahí dejaría la sesión
+// desincronizada. Una definición que no se entiende da `""`; un nombre que no es UTF-8 (una sesión
+// en latin1) conserva sus caracteres ASCII con `?` en los demás.
+fn col_name(p: [int]) -> string {
+    var i = 0;
+    var k = 0;
+    while (k < 4) {
+        match (lenc_int(p, i)) {
+            Result.Ok(ln) => {
+                i = i + ln.1 + ln.0;
+            },
+            Result.Err(_) => {
+                return "";
+            },
+        }
+        k = k + 1;
+    }
+    let ln = match (lenc_int(p, i)) {
+        Result.Ok(found) => found,
+        Result.Err(_) => {
+            return "";
+        },
+    };
+    i = i + ln.1;
+    if (i + ln.0 > p.len()) {
+        return "";
+    }
+    var name: [int] = [];
+    var j = 0;
+    while (j < ln.0) {
+        name.push(p[i + j]);
+        j = j + 1;
+    }
+    return match (from_utf8(bytes_of(name))) {
+        Result.Ok(text) => text,
+        Result.Err(_) => {
+            var ascii: [int] = [];
+            for octet in name {
+                ascii.push(if (octet < 128) { octet } else { 63 });
+            }
+            from_utf8(bytes_of(ascii)).unwrap_or("")
+        },
+    };
+}
+
 // El camino clásico de texto (COM_QUERY), para consultas sin parámetros.
 fn query_text(c: Conn, sql: string) -> Result<[[Option<bytes>]], string> {
+    let r = query_text_full(c, sql, false)?;
+    Result.Ok(r.rows)
+}
+
+// `for_rows` es el modo de `query_rows`, que corre sentencias que no conoce: se leen los nombres de
+// las columnas (los demás los saltan, como siempre) y una sentencia sin result set (un UPDATE) da
+// un resultado vacío en vez de error.
+fn query_text_full(c: Conn, sql: string, for_rows: bool) -> Result<RawRows, string> {
     let first = send_query(c, sql)?;
     if (first[0] == 255) {
         return Result.Err(err_msg(first));
     }
+    var columns: [string] = [];
+    var binary: [bool] = [];
     if (first[0] == 0) {
+        if (for_rows) {
+            let none: [[Option<bytes>]] = [];
+            return Result.Ok(RawRows { columns: columns, binary: binary, rows: none });
+        }
         return Result.Err("mysql: the query returns no rows; use exec");
     }
     let nc = lenc_int(first, 0)?;
@@ -774,7 +944,11 @@ fn query_text(c: Conn, sql: string) -> Result<[[Option<bytes>]], string> {
     // Definiciones de columna + EOF.
     var k = 0;
     while (k < ncols) {
-        let _ = read_packet(c)?;
+        let cd = read_packet(c)?;
+        if (for_rows) {
+            columns.push(col_name(cd));
+            binary.push(col_is_binary(cd));
+        }
         k = k + 1;
     }
     let eof1 = read_packet(c)?;
@@ -817,7 +991,7 @@ fn query_text(c: Conn, sql: string) -> Result<[[Option<bytes>]], string> {
             rows.push(row);
         }
     }
-    Result.Ok(rows)
+    Result.Ok(RawRows { columns: columns, binary: binary, rows: rows })
 }
 
 // El camino clásico de texto para sentencias sin filas.
@@ -1300,14 +1474,30 @@ fn query_prepared(
     sql: string,
     params: [Option<string>]
 ) -> Result<[[Option<bytes>]], string> {
+    let r = query_prepared_full(c, sql, params, false)?;
+    Result.Ok(r.rows)
+}
+
+fn query_prepared_full(
+    c: Conn,
+    sql: string,
+    params: [Option<string>],
+    for_rows: bool
+) -> Result<RawRows, string> {
     let pr = stmt_prepare(c, sql)?;
     let first = stmt_execute(c, pr.0, params)?;
     if (first[0] == 255) {
         stmt_close(c, pr.0);
         return Result.Err(err_msg(first));
     }
+    var columns: [string] = [];
+    var binary: [bool] = [];
     if (first[0] == 0) {
         stmt_close(c, pr.0);
+        if (for_rows) {
+            let none: [[Option<bytes>]] = [];
+            return Result.Ok(RawRows { columns: columns, binary: binary, rows: none });
+        }
         return Result.Err("mysql: the query returns no rows; use exec");
     }
     let nc = lenc_int(first, 0)?;
@@ -1317,6 +1507,10 @@ fn query_prepared(
     var k = 0;
     while (k < ncols) {
         let cd = read_packet(c)?;
+        if (for_rows) {
+            columns.push(col_name(cd));
+            binary.push(col_is_binary(cd));
+        }
         let tf = col_type_flags(cd)?;
         types.push(tf.0);
         cflags.push(tf.1);
@@ -1357,7 +1551,7 @@ fn query_prepared(
         }
     }
     stmt_close(c, pr.0);
-    Result.Ok(rows)
+    Result.Ok(RawRows { columns: columns, binary: binary, rows: rows })
 }
 
 // Sentencia sin filas preparada: la respuesta al execute es un OK ordinario.
@@ -1547,6 +1741,19 @@ pub fn pool_query_bytes(
         fn(c: Conn) { disconnect(c) },
         fn(c: Conn) -> Result<[[Option<bytes>]], string> { query_bytes(c, sql, params) },
         true
+    )
+}
+
+/// `query_rows` through the pool (the rows with their column names). It never retries, like
+/// `pool_exec` and unlike `pool_query`: `query_rows` is what runs a statement you did not write,
+/// and one that writes must not run twice after a wire failure.
+pub fn pool_query_rows(p: Pool, sql: string, params: [string]) -> Result<Rows, string> {
+    pool.run(
+        p.slots,
+        fn() -> Result<Conn, string> { pool_dial(p) },
+        fn(c: Conn) { disconnect(c) },
+        fn(c: Conn) -> Result<Rows, string> { query_rows(c, sql, params) },
+        false
     )
 }
 

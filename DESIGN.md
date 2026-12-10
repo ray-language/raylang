@@ -24868,7 +24868,7 @@ y el binario nativo se compila en la máquina del usuario.
 | `unsafe` | ninguno en `ml-kem`; sí en `keccak` (intrínsecos SHA3 de ARMv8), `cmov` (`asm!`) y `hybrid-array` | en sus caminos SIMD (NEON, AVX2) y auxiliares, unas 345 apariciones |
 | Código | ~3 000 líneas | ~21 700 solo el crate principal |
 | Rust mínimo | 1.87 | 1.88, dependencias fijadas con `=` |
-| Crates compilados / entradas en el lock | 13 / 13 | 8 / 43 |
+| Crates compilados / entradas en el lock | 13 / 18 (`pkcs8`, `der`, `spki`, `const-oid` y `base64ct` son opcionales y no se compilan) | 8 / 43 |
 | Intercambio, cliente / servidor | 74 µs / 47 µs | 74 µs / 48 µs |
 | `ray` (release) | 16,94 MB | 17,05 MB |
 | Nativo de un cliente HTTPS | 2,21 MB | 2,29 MB |
@@ -24904,15 +24904,16 @@ firmas post-cuánticas: siguen en IDEAS.
 **Arquitecturas.** La aritmética de `ml-kem` es la misma en todas, pero `keccak` usa los
 intrínsecos SHA3 de ARMv8 en aarch64 y un camino portable en el resto, y `cmov` lleva `asm!`
 por arquitectura. Las dos máquinas de prueba (macOS arm64, Linux aarch64) toman el camino de
-aarch64; el portable y el de x86 los ejecuta por primera vez el CI (Linux x86_64 y Windows),
-que desde este cambio corre las pruebas de `ray-runtime` con la feature `tls`. Sin ejecutar en
-Android ni iOS.
+aarch64; el portable y el de x86 los ejecuta por primera vez el CI: el job de Linux x86_64
+corre las pruebas de `ray-runtime` con la feature `tls`, y el de Windows las del grupo y
+`tls_post_quantum_cli` (VM y nativo). Sin ejecutar en Android ni iOS.
 
 **Pila.** ML-KEM gasta pila: medidos 51 / 30 / 22 KB en generar, encapsular y decapsular,
 frente a ~1,5 KB del X25519 (con la feature `alloc` de `ml-kem`; sin ella, 39 / 40 / 33 KB).
 En un binario nativo el handshake corre en la pila de la fibra: cabe de sobra en el 1 MiB por
-defecto, pero no en el mínimo de 32 KiB de `RAY_FIBER_STACK_KIB`, donde el desborde es un
-SIGSEGV mudo. Quien baje la pila de las fibras y use TLS necesita 128 KiB o más.
+defecto, pero no en el mínimo de 32 KiB que admitía `RAY_FIBER_STACK_KIB`, donde el desborde
+es un SIGSEGV mudo. El mínimo sube a 128 KiB (segunda tanda): un valor menor se eleva a 128.
+`alloc` se mantiene por el servidor, que es quien tiene muchas fibras a la vez.
 
 **Revisión previa a fusionar** (una tanda de code-review). Corregido: los secretos intermedios
 (semilla, aleatoriedad del encapsulado, secreto de ML-KEM) se borran y el secreto final se
@@ -24922,3 +24923,16 @@ handshake entero y comprueba el grupo negociado (híbrido entre nosotros, X25519
 no lo conoce, en los dos sentidos); `tests/tls_provider_policy.rs` falla si una configuración
 TLS no sale de `pqkx`; el CI corre estas pruebas. SECURITY.md decía «sin `unsafe`» de los trece
 crates y era falso: corregido.
+
+**Segunda tanda** (sin fallos en el intercambio; operativos). Corregido: el mínimo de pila de
+fibra sube de 32 a 128 KiB; la guarda de configuraciones TLS ya no exige `rustls` en la línea;
+`ml-kem` queda fijado en `=0.3.7` (el lock del repo no viaja al proyecto de un build nativo,
+así que sin fijar entraría código sin revisar en binarios de usuario) y `rustls` declara
+`0.23.46` como suelo, que es la API que `pqkx.rs` usa; en el servidor el X25519 se completa
+antes de encapsular, para que un fallo suyo no deje un secreto de ML-KEM sin borrar; la
+configuración de cliente del nativo se cachea como la de la VM, con lo que rustls recuerda qué
+grupo eligió cada servidor y deja de mandar el híbrido a quien no lo habla; el job de Windows
+ejecuta las pruebas. Sin hacer: el error de un handshake cortado por una caja intermedia sigue
+siendo el genérico, sin pista hacia `RAY_TLS_PQ` (un cierre a medio saludo tiene muchas causas
+y la pista sería ruido en casi todas); y los cinco sitios que arman «raíces + `SSL_CERT_FILE` +
+builder» en la VM y en el nativo siguen duplicados.

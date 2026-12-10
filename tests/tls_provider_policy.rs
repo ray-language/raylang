@@ -33,7 +33,9 @@ fn every_tls_config_is_built_through_pqkx() {
         }
         let text = std::fs::read_to_string(&file).unwrap();
         for (index, line) in text.lines().enumerate() {
-            if line.contains("rustls") && needles.iter().any(|n| line.contains(n)) {
+            // Sin exigir `rustls` en la línea: `use rustls::ClientConfig;` + `ClientConfig::builder()`
+            // es la forma habitual y también cuenta.
+            if needles.iter().any(|n| line.contains(n)) {
                 offenders.push(format!("{}:{}: {}", file.strip_prefix(root).unwrap().display(), index + 1, line.trim()));
             }
         }

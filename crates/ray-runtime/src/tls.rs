@@ -337,6 +337,14 @@ mod imp {
     /// Config de cliente: raíces de Mozilla + (como curl) los certificados extra de `SSL_CERT_FILE` (una CA
     /// propia o —en pruebas— una autofirmada). Espeja `tls_client_config` de la VM (mismo comportamiento).
     fn client_config() -> Arc<rustls::ClientConfig> {
+        // Una sola por proceso, como la VM: además de no reparsear las raíces en cada conexión, rustls
+        // recuerda por servidor qué grupo de intercambio eligió y deja de ofrecer el híbrido a quien no
+        // lo habla.
+        static C: std::sync::OnceLock<Arc<rustls::ClientConfig>> = std::sync::OnceLock::new();
+        C.get_or_init(build_client_config).clone()
+    }
+
+    fn build_client_config() -> Arc<rustls::ClientConfig> {
         let mut roots = rustls::RootCertStore::empty();
         roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
         if let Ok(path) = std::env::var("SSL_CERT_FILE") {

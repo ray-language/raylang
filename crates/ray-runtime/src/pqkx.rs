@@ -67,11 +67,12 @@ impl SupportedKxGroup for X25519MlKem768 {
         let key = ml_kem::array::Array::try_from(pq_share).map_err(|_| INVALID_KEY_SHARE)?;
         let encapsulation = EncapsulationKey768::new(&key).map_err(|_| INVALID_KEY_SHARE)?;
         // FIPS 203 §7.2: encapsular es elegir 32 octetos al azar y aplicar la función interna.
+        // El X25519 primero: si su mitad es inválida se sale antes de que exista un secreto de ML-KEM.
+        let cl = classical().start_and_complete(classical_share)?;
         let m = random::<32>()?;
         let mut m_array = B32::from(*m);
         let (ciphertext, mut pq_secret) = encapsulation.encapsulate_deterministic(&m_array);
         zeroize::Zeroize::zeroize(m_array.as_mut_slice());
-        let cl = classical().start_and_complete(classical_share)?;
 
         let mut pub_key = ciphertext.to_vec();
         pub_key.extend_from_slice(&cl.pub_key);

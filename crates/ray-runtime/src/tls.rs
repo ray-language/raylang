@@ -124,30 +124,26 @@ mod imp {
             chain.filter(|c| !c.is_empty()).ok_or_else(|| "the peer presented no certificate".to_string())
         }
 
-        /// Conduce el handshake si sigue pendiente (acotado a 10 s).
+        /// Conduce el handshake si sigue pendiente (acotado a 10 s con fibras; sin fibras el
+        /// socket es bloqueante y manda su propio plazo).
         fn finish_handshake(&mut self) -> Result<(), String> {
             #[cfg(feature = "fibers")]
-            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
-            while self.is_handshaking() {
-                match self.complete_io_once() {
-                    Ok(()) => {}
-                    #[cfg(feature = "fibers")]
-                    Err(ref e)
-                        if e.kind() == std::io::ErrorKind::WouldBlock
-                            || e.kind() == std::io::ErrorKind::Interrupted =>
-                    {
-                        self.wait_ready(Some(deadline)).map_err(|e| {
-                            if e.kind() == std::io::ErrorKind::TimedOut {
-                                "TLS handshake timeout".to_string()
-                            } else {
-                                e.to_string()
-                            }
-                        })?;
+            {
+                self.handshake_wait(10_000).map_err(|e| {
+                    if e.kind() == std::io::ErrorKind::TimedOut {
+                        "TLS handshake timeout".to_string()
+                    } else {
+                        e.to_string()
                     }
-                    Err(e) => return Err(e.to_string()),
-                }
+                })
             }
-            Ok(())
+            #[cfg(not(feature = "fibers"))]
+            {
+                while self.is_handshaking() {
+                    self.complete_io_once().map_err(|e| e.to_string())?;
+                }
+                Ok(())
+            }
         }
 
         /// Lee hasta `buf.len()` octetos de texto plano (descifra; conduce el handshake si hace falta).

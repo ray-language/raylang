@@ -2589,8 +2589,9 @@ primer día):
   también el handshake, que ocurre en la primera lectura o escritura. Contra un servidor que
   acepta la conexión y calla, en la VM la escritura devuelve `Ok` (el texto queda en cola) y es
   la lectura la que falla con `"read timeout"`; en un binario nativo la primera escritura espera
-  el handshake y es ella la que falla con `"read timeout"`. Trata ese error igual venga de donde
-  venga.
+  el handshake y es ella la que falla con `"read timeout"` (o con `"write timeout"` si solo hay
+  plazo de escritura). Trata ese error igual venga de donde venga, y pon el plazo ANTES de la
+  primera escritura, no solo antes de leer.
 - `net.set_write_timeout(h, ms)` — la escritura que no logre entregar todos sus octetos en `ms`
   (el peer dejó de leer y su ventana está llena) falla con `"write timeout"`. El plazo es de la
   escritura entera: un peer que acepta un octeto cada tanto no lo renueva. El webserver lo pone

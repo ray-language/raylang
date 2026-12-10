@@ -1640,12 +1640,13 @@ pub(super) fn emit_runtime_features(out: &mut String, t: &mut Transpiler) {
             // vencido → "read timeout", byte-idéntico a la VM.
             (
                 "if let Some(__t) = __ray_tls_get(h) { let to = __ray_rd_to(h); let mut buf = __ray_ctx(|c| std::mem::take(&mut c.tls_buf)); if buf.len() < 65536 { buf.resize(65536, 0); } let mut __g = __t.lock().unwrap_or_else(|e| e.into_inner()); let r = __g.read_wait(&mut buf[..], to); drop(__g); let out = match r { Ok(n) => Ok(Rc::<[u8]>::from(&buf[..n])), Err(e) if e.kind() == std::io::ErrorKind::TimedOut => Err(Rc::<str>::from(\"read timeout\")), Err(e) => Err(Rc::<str>::from(e.to_string())) }; __ray_ctx(|c| c.tls_buf = buf); return out; } ",
-                // Tras `tls_upgrade` el handshake lo conduce la primera E/S. Si es una escritura, primero
-                // se conduce el handshake bajo el plazo de LECTURA del handle (es la espera a que el
-                // peer conteste; vencido → "read timeout") y después se escribe bajo el plazo de
-                // escritura: cada plazo acota lo suyo. (La VM encola el texto y devuelve Ok; ahí el
-                // plazo vence en la lectura siguiente. La diferencia está en DESIGN §534.)
-                "if let Some(__t) = __ray_tls_get(h) { let mut __g = __t.lock().unwrap_or_else(|e| e.into_inner()); if __g.is_handshaking() { if let Err(e) = __g.handshake_wait(__ray_rd_to(h)) { return Err(if e.kind() == std::io::ErrorKind::TimedOut { Rc::<str>::from(\"read timeout\") } else { Rc::<str>::from(e.to_string()) }); } } return match __g.write_all_wait_timeout(bytes, __ray_wr_to(h)) { Ok(()) => Ok(bytes.len() as i64), Err(e) if e.kind() == std::io::ErrorKind::TimedOut => Err(Rc::<str>::from(\"write timeout\")), Err(e) => Err(Rc::<str>::from(e.to_string())) }; } ",
+                // El handshake lo conduce la primera E/S. Si es una escritura, primero se conduce el
+                // handshake —es esperar a que el peer conteste— y después se escribe bajo el plazo
+                // de escritura. El handshake lo acota el plazo de LECTURA del handle (vencido →
+                // "read timeout"); si no lo hay, el de escritura ("write timeout"); sin ninguno,
+                // espera lo que haga falta. Conducirlo aquí es lo que hace que un cliente que
+                // escribe y cierra sin leer entregue sus datos (DESIGN §534).
+                "if let Some(__t) = __ray_tls_get(h) { let mut __g = __t.lock().unwrap_or_else(|e| e.into_inner()); let wr = __ray_wr_to(h); if __g.is_handshaking() { let rd = __ray_rd_to(h); if let Err(e) = __g.handshake_wait(if rd > 0 { rd } else { wr }) { return Err(if e.kind() == std::io::ErrorKind::TimedOut { Rc::<str>::from(if rd > 0 { \"read timeout\" } else { \"write timeout\" }) } else { Rc::<str>::from(e.to_string()) }); } } return match __g.write_all_wait_timeout(bytes, wr) { Ok(()) => Ok(bytes.len() as i64), Err(e) if e.kind() == std::io::ErrorKind::TimedOut => Err(Rc::<str>::from(\"write timeout\")), Err(e) => Err(Rc::<str>::from(e.to_string())) }; } ",
             )
         } else if t.needs_rt_tls {
             (
@@ -1817,12 +1818,12 @@ pub(super) fn emit_runtime_features(out: &mut String, t: &mut Transpiler) {
             // raysec #234: el plazo de escritura, SO_SNDTIMEO real (sockets bloqueantes).
             "fn __ray_set_write_timeout(h: i64, ms: i64) {\n",
             "    let d = if ms <= 0 { None } else { Some(std::time::Duration::from_millis(ms as u64)) };\n",
+            "    if let Some(s) = __RAY_SOCK_CACHE.with(|c| c.borrow().get(&h).cloned()) { let _ = s.set_write_timeout(d); return; }\n",
             ));
             if t.needs_rt_tls {
                 out.push_str("    if let Some(__t) = __ray_tls_get(h) { if let Ok(g) = __t.try_lock() { let _ = g.set_write_timeout(d); } return; }\n");
             }
             out.push_str(concat!(
-            "    if let Some(s) = __RAY_SOCK_CACHE.with(|c| c.borrow().get(&h).cloned()) { let _ = s.set_write_timeout(d); return; }\n",
             "    let reg = __ray_reg().lock().unwrap();\n",
             "    match reg.open.get(&h) {\n",
             "        Some(__RayHandle::Tcp(s)) => { let _ = s.set_write_timeout(d); }\n",
@@ -1994,11 +1995,14 @@ pub(super) fn emit_runtime_features(out: &mut String, t: &mut Transpiler) {
             // plazo es suyo (así lo hace la VM). Antes se borraban aquí y un `set_read_timeout`
             // puesto antes de `tls_upgrade` se perdía en silencio.
             out.push_str("        Some(__RayHandle::Tcp(s)) => { drop(reg); __ray_ctx(|c| { c.socks.remove(&h); });\n");
+            // Si no se puede obtener el socket (otro dueño y sin descriptores para duplicarlo),
+            // el handle ya salió del registro: sus plazos se sueltan.
+            out.push_str("            match std::sync::Arc::try_unwrap(s) { Ok(t) => Ok(t), Err(a) => a.try_clone().map_err(|e| { __ray_rd_to_clear(h); __ray_wr_to_clear(h); e.to_string() }) } }\n");
         } else {
             out.push_str("        Some(__RayHandle::Tcp(s)) => { drop(reg); __RAY_SOCK_CACHE.with(|c| { c.borrow_mut().remove(&h); });\n");
+            out.push_str("            match std::sync::Arc::try_unwrap(s) { Ok(t) => Ok(t), Err(a) => a.try_clone().map_err(|e| e.to_string()) } }\n");
         }
         out.push_str(concat!(
-            "            match std::sync::Arc::try_unwrap(s) { Ok(t) => Ok(t), Err(a) => a.try_clone().map_err(|e| e.to_string()) } }\n",
             "        Some(other) => { reg.open.insert(h, other); Err(format!(\"handle {} {}\", h, not_tcp_msg)) }\n",
             "        None => Err(format!(\"invalid handle: {}\", h)) } }\n",
             "fn __ray_tls_accept_alpn(h: i64, cert: &str, key: &str, protocols: &str) -> Rc<std::cell::RefCell<Vec<Rc<str>>>> {\n",
@@ -2017,11 +2021,12 @@ pub(super) fn emit_runtime_features(out: &mut String, t: &mut Transpiler) {
         ));
         // Si la subida falla, el handle ya salió del registro: sus plazos se sueltan aquí (antes
         // los soltaba `__ray_tls_take_tcp`, que ahora los conserva para la sesión TLS).
-        out.push_str(if t.fibers {
+        let tls_err_arm = if t.fibers {
             "        Err(e) => { __ray_rd_to_clear(h); __ray_wr_to_clear(h); __ray_tls_tag_err(e) } } }\n"
         } else {
             "        Err(e) => __ray_tls_tag_err(e) } }\n"
-        });
+        };
+        out.push_str(tls_err_arm);
         out.push_str(concat!(
             "fn __ray_tls_upgrade(h: i64, host: &str) -> Rc<std::cell::RefCell<Vec<Rc<str>>>> { __ray_tls_upgrade_with(h, host, false) }\n",
             // rayreq #250: `insecure` = sin verificar el certificado (`tls_upgrade_insecure`).
@@ -2039,13 +2044,7 @@ pub(super) fn emit_runtime_features(out: &mut String, t: &mut Transpiler) {
         out.push_str(concat!(
             "            __ray_tls_tag_ok(h) }\n",
         ));
-        out.push_str(if t.fibers {
-            "        Err(e) => { __ray_rd_to_clear(h); __ray_wr_to_clear(h); __ray_tls_tag_err(e) } } }\n"
-        } else {
-            "        Err(e) => __ray_tls_tag_err(e) } }\n"
-        });
-        out.push_str(concat!(
-        ));
+        out.push_str(tls_err_arm);
         // M124: el resumen del certificado del peer → arreglo etiquetado PLANO de strings
         // (["ok", subject, issuer, nb_ms, na_ms, san...]); el wrapper de std/net construye el
         // struct PeerCert (patrón stat). La lógica (conducir el handshake pendiente + parsear el

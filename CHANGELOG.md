@@ -12,7 +12,11 @@ Todas las versiones notables de raylang. El formato sigue el espíritu de
   programa colgado. Ahora el plazo acota el handshake y las lecturas siguientes, y se puede
   poner y quitar sobre un handle TLS, con el mismo `read timeout` que la VM. Afectaba a
   cualquier STARTTLS con plazo y a `connect_tls_timeout` de `db/mysql`, `db/postgres` y
-  `db/mongo`. Un programa nativo que perdía el plazo sin saberlo empezará a recibirlo.
+  `db/mongo`. Un programa nativo que perdía el plazo sin saberlo empezará a recibirlo. En un
+  nativo el handshake lo conduce la primera escritura: pon el plazo antes de escribir.
+- **Paquete `net` 0.18.3 — `net/http` acota también el handshake TLS**: el plazo de una
+  petición queda puesto antes de escribirla. En un binario nativo, una petición HTTPS con
+  `timeout_millis` contra un servidor que aceptaba el TCP y no contestaba se quedaba colgada.
 
 ## 1.27.132 — 2026-12-10
 

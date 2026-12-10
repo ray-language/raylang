@@ -293,6 +293,17 @@ fn build_request_pairs(
 
 // Una lectura respetando el plazo TOTAL (monotónico; 0 = sin plazo): antes de cada lectura se
 // fija el timeout del socket a lo que RESTA (M56.4/M58.2 — el goteo no renueva el plazo).
+// Deja puesto el plazo de lectura ANTES de escribir la petición. En una conexión TLS recién
+// abierta la primera escritura conduce el handshake (en un binario nativo espera ahí la respuesta
+// del servidor), y esa espera la acota el plazo de lectura del handle: sin esto, un servidor que
+// acepta el TCP y calla dejaba colgada la petición a pesar de su `timeout_millis`.
+fn arm_deadline(h: int, deadline: int) {
+    if (deadline > 0) {
+        let remaining: int = deadline - time.monotonic();
+        net.set_read_timeout(h, if (remaining > 0) { remaining } else { 1 });
+    }
+}
+
 fn read_with_deadline(h: int, deadline: int) -> Result<bytes, string> {
     if (deadline > 0) {
         let remaining: int = deadline - time.monotonic();
@@ -903,6 +914,7 @@ fn send_pairs(
                             return Result.Err(e);
                         },
                     };
+                    arm_deadline(h, deadline);
                     match (net.socket_write_bytes(h, wire)) {
                         Result.Err(e) => {
                             close(h);
@@ -1157,6 +1169,7 @@ fn conn_attempt(
     let u = Url { host: c.host, port: c.port, path: path, tls: c.tls };
     let deadline: int = if (timeout_millis > 0) { time.monotonic() + timeout_millis } else { 0 };
     let wire = build_request_conn(method, u, body, headers, "keep-alive")?;
+    arm_deadline(c.h, deadline);
     match (net.socket_write_bytes(c.h, wire)) {
         Result.Err(_) => {
             // Escribir en una conexión que el servidor ya cerró falla aquí o en la lectura.
@@ -1483,6 +1496,9 @@ pub fn stream_with(
                             return Result.Err(e);
                         },
                     };
+                    if (idle_timeout_ms > 0) {
+                        net.set_read_timeout(h, idle_timeout_ms);
+                    }
                     match (net.socket_write_bytes(h, wire)) {
                         Result.Err(e) => {
                             stream_close(s);

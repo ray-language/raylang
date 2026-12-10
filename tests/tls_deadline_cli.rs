@@ -127,6 +127,37 @@ fn main() -> int {
 }
 "#;
 
+/// El caso real que destapó todo: una petición HTTPS con plazo contra un servidor que acepta el
+/// TCP y no contesta al handshake. El cliente pone el plazo de lectura antes de cada lectura; en
+/// un binario nativo el handshake ocurre en la escritura de la petición, así que `net/http` lo
+/// deja puesto antes de escribir.
+const HTTP: &str = r#"import net/http;
+import std/time;
+
+fn main() -> int {
+    let start = time.now();
+    let headers: Map<string, string> = Map.new();
+    let r = http.request_bytes("GET", "https://localhost:${args()[0]}/", b"", headers, 1500);
+    let elapsed = time.now() - start;
+    print("failed: ${r.is_err()}");
+    print("in time: ${elapsed >= 1000 && elapsed < 12000}");
+    0
+}
+"#;
+
+/// Un cliente que escribe y cierra SIN leer. En el binario nativo la escritura conduce el
+/// handshake, así que los datos llegan.
+const WRITE_ONLY: &str = r#"import std/net;
+
+fn main() -> int {
+    let port = parse_int(args()[0]).unwrap_or(0);
+    let h = net.tls_connect("localhost", port).unwrap();
+    print(net.socket_write(h, "hello from a write-only client\n"));
+    close(h);
+    0
+}
+"#;
+
 fn workdir(tag: &str) -> PathBuf {
     let dir = std::env::temp_dir().join(format!("ray_tls_deadline_{tag}_{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
@@ -138,7 +169,11 @@ fn workdir(tag: &str) -> PathBuf {
 /// no termina en 60 s se da por colgado (es justo el fallo que se prueba).
 fn outputs(tag: &str, source: &str, port: u16) -> Vec<(String, String)> {
     let dir = workdir(tag);
-    let src = dir.join("main.ray");
+    // Un proyecto con el paquete `net` por ruta, para el programa que usa `net/http`.
+    let net = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("packages/net");
+    std::fs::write(dir.join("ray.toml"), format!("[package]\nname = \"probe\"\nversion = \"0.1.0\"\n\n[dependencies]\nnet = \"path:{}\"\n", net.display())).unwrap();
+    std::fs::create_dir_all(dir.join("src")).unwrap();
+    let src = dir.join("src/main.ray");
     std::fs::write(&src, source).unwrap();
     let ca = format!("{}/tests/fixtures/tls_ca.pem", env!("CARGO_MANIFEST_DIR"));
     let run = |label: &str, mut command: Command| -> (String, String) {
@@ -166,7 +201,7 @@ fn outputs(tag: &str, source: &str, port: u16) -> Vec<(String, String)> {
     };
     let mut all = Vec::new();
     let mut vm = Command::new(BIN);
-    vm.arg("run").arg(&src);
+    vm.arg("run").arg("src/main.ray").current_dir(&dir);
     all.push(run("VM", vm));
     if Command::new("rustc").arg("--version").output().map(|o| !o.status.success()).unwrap_or(true) {
         assert!(std::env::var_os("CI").is_none(), "rustc no disponible bajo CI: falso verde");
@@ -175,7 +210,7 @@ fn outputs(tag: &str, source: &str, port: u16) -> Vec<(String, String)> {
     for (label, without) in [("nativo con fibras", None), ("nativo sin fibras", Some("mimalloc,ahash,fibers"))] {
         let bin = dir.join(format!("client_{}{}", without.is_some(), std::env::consts::EXE_SUFFIX));
         let mut build = Command::new(BIN);
-        build.args(["build", "--native"]).arg(&src).arg("-o").arg(&bin);
+        build.args(["build", "--native", "src/main.ray", "-o"]).arg(&bin).current_dir(&dir);
         if let Some(list) = without {
             build.args(["--without", list]);
         }
@@ -208,5 +243,59 @@ fn a_deadline_can_be_cleared_and_set_on_a_tls_handle() {
             out, "Result.Ok(pong)\nwaited: true\nResult.Err(read timeout)\ngave up: true\nResult.Err(read timeout)\n",
             "{label}"
         );
+    }
+}
+
+#[test]
+fn an_https_request_with_a_timeout_gives_up_on_a_server_that_never_answers_the_handshake() {
+    let port = launch_silent_server();
+    for (label, out) in outputs("http", HTTP, port) {
+        assert_eq!(out, "failed: true\nin time: true\n", "{label}");
+    }
+}
+
+/// Servidor TLS que guarda lo que recibe de la primera conexión.
+fn launch_recording_tls_server() -> (u16, std::sync::mpsc::Receiver<Vec<u8>>) {
+    let certs: Vec<CertificateDer<'static>> =
+        CertificateDer::pem_slice_iter(include_bytes!("fixtures/tls_cert.pem")).collect::<Result<_, _>>().expect("certificado de prueba");
+    let key = PrivateKeyDer::from_pem_slice(include_bytes!("fixtures/tls_key.pem")).expect("clave de prueba");
+    let config = Arc::new(rustls::ServerConfig::builder().with_no_client_auth().with_single_cert(certs, key).expect("config"));
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+    let port = listener.local_addr().unwrap().port();
+    let (tx, rx) = std::sync::mpsc::channel();
+    thread::spawn(move || {
+        for mut sock in listener.incoming().flatten() {
+            let Ok(mut conn) = rustls::ServerConnection::new(config.clone()) else { continue };
+            let mut tls = rustls::Stream::new(&mut conn, &mut sock);
+            let mut got = Vec::new();
+            let mut buf = [0u8; 256];
+            loop {
+                match tls.read(&mut buf) {
+                    Ok(0) | Err(_) => break,
+                    Ok(n) => got.extend_from_slice(&buf[..n]),
+                }
+            }
+            let _ = tx.send(got);
+        }
+    });
+    (port, rx)
+}
+
+/// En el binario nativo, lo que escribe un cliente que cierra sin leer LLEGA: la escritura
+/// conduce el handshake. (La VM encola y hoy lo pierde: está en IDEAS, no se asevera aquí.)
+#[test]
+fn a_native_client_that_writes_and_closes_without_reading_delivers_its_data() {
+    if Command::new("rustc").arg("--version").output().map(|o| !o.status.success()).unwrap_or(true) {
+        assert!(std::env::var_os("CI").is_none(), "rustc no disponible bajo CI: falso verde");
+        return;
+    }
+    let (port, received) = launch_recording_tls_server();
+    for (label, out) in outputs("writeonly", WRITE_ONLY, port) {
+        let got = received.recv_timeout(Duration::from_secs(20)).unwrap_or_default();
+        if label == "VM" {
+            continue; // la VM pierde estos datos hoy (IDEAS); solo se vacía su conexión del canal
+        }
+        assert_eq!(out, "Result.Ok(31)\n", "{label}");
+        assert_eq!(String::from_utf8_lossy(&got), "hello from a write-only client\n", "{label}");
     }
 }

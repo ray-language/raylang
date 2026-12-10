@@ -150,11 +150,12 @@ jobs:
         run: cargo test --no-fail-fast
       # `cargo test` a secas solo corre el paquete raíz: las pruebas unitarias de `std/ui` en el
       # runtime (los colores CSS de `color.rs`, el puente, el esquema `ray://`) no corrían en
-      # ningún sitio. Las de los módulos tras otras features (fibras, procesos, cripto) siguen
+      # ningún sitio. Con `tls` corren también las del intercambio de claves híbrido (`pqkx.rs`,
+      # DESIGN §532). Las de los módulos tras otras features (fibras, procesos, cripto) siguen
       # sin correr aquí. Corre aunque el paso anterior falle, para que un rojo no tape al otro.
-      - name: Tests del runtime (ray-runtime, con la feature ui)
+      - name: Tests del runtime (ray-runtime, con las features ui y tls)
         if: ${{ !cancelled() }}
-        run: cargo test -p ray-runtime --features ui --lib --no-fail-fast
+        run: cargo test -p ray-runtime --features ui,tls --lib --no-fail-fast
 
   # El agregador: el nombre que exige la protección de main (y que ci-docs.yml replica como
   # no-op). Verde solo si `lint` y `tests` lo están; omitido si el gate los omitió.

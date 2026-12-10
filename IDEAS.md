@@ -5163,7 +5163,7 @@ la superficie de las librerías (ver «Preparación» abajo).
 `ring` no trae ML-KEM. El otro proveedor de rustls, `aws-lc-rs`, sí, pero pide cmake y un
 compilador de C en cada destino, que es lo que se evitó al elegir `ring` (y el nativo se
 compila en la máquina del usuario). El experimento mantiene `ring` y añade a rustls un grupo
-propio (`crates/ray-runtime/src/pqkx.rs`, unas 150 líneas): el X25519 es el de `ring` y
+propio (`crates/ray-runtime/src/pqkx.rs`): el X25519 es el de `ring` y
 ML-KEM-768 lo pone el crate `ml-kem` de RustCrypto, Rust puro. El grupo va primero en el
 proveedor, para cliente y servidor, en la VM y en el binario nativo. `RAY_TLS_PQ=0` lo quita.
 

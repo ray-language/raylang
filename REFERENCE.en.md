@@ -844,7 +844,7 @@ project.
 Environment variables: `SSL_CERT_FILE` (extra CAs for TLS), `RAY_TLS_PQ` (`0` removes the post-quantum hybrid key exchange `X25519MLKEM768` from the TLS handshake; it is on by default for TLS 1.3 clients and servers; this is the way out if a middlebox does not tolerate the larger `ClientHello`, about 1.4 KB), `RAY_INDEX` (package index; without it or
 `[registry] index` the official `ray-language/ray-index` is used; empty = no index), `RAY_MIRROR`
 (download mirror), `RAY_KEY` (Ed25519 publishing key), `RAYLANG_THREADS` (number of scheduler worker
-threads, one per core by default; `1` = deterministic. A network server with few connections per worker does MORE with fewer workers: each worker wake-up serves few connections and the cost of sleeping and waking dominates — measured with 50 connections, 2 workers give 279k requests/s at 145 % CPU and 11 workers 205k at 344 %, PERFORMANCE §19; start at 2–4 and go up only when the workers' CPU saturates), `RAY_FIBER_STACK_KIB` (stack reservation per fiber in the native binary),
+threads, one per core by default; `1` = deterministic. A network server with few connections per worker does MORE with fewer workers: each worker wake-up serves few connections and the cost of sleeping and waking dominates — measured with 50 connections, 2 workers give 279k requests/s at 145 % CPU and 11 workers 205k at 344 %, PERFORMANCE §19; start at 2–4 and go up only when the workers' CPU saturates), `RAY_FIBER_STACK_KIB` (stack reservation per fiber in the native binary; with TLS do not go below 128: the hybrid key exchange uses up to ~50 KB of stack),
 `RAYLANG_REACTOR` (`local`, the default on unix: every worker of the native scheduler polls its own kqueue/epoll and parking on I/O never crosses threads; `shared`: one reactor thread for all workers, the previous model and the only one on Windows), `RAYLANG_SPIN_US` (µs of yielding spin before parking in the native scheduler, 10 by default; `0` disables it; a worker with I/O armed does not spin: only its poller can see its ready I/O), `RAYLANG_COOP` (`0` disables the cooperative yield of native channels — every 32 ready operations the fiber yields if siblings are ready on its worker; SPEC §concurrency),
 `RAYLANG_STACK_CACHE` (max recycled fiber stacks in a native binary; 256 by default, `0` disables the cache),
 `RAYLANG_MAX_DEPTH` (allowed recursion frames; 1024 by default),
@@ -900,4 +900,4 @@ orientations) **replaces** it; the rest are added.
 | 101 | ICE (internal compiler error — report it) |
 | 0 / 1 | `ray test` exits with 0 (all green) or 1 (there were failures); 65 if a suite does not compile |
 
-<!-- sync: sha256:6acb4cb29646 -->
+<!-- sync: sha256:5986a84ef401 -->

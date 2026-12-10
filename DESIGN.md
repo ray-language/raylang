@@ -24865,7 +24865,7 @@ y el binario nativo se compila en la máquina del usuario.
 | | `ml-kem` 0.3.7 | `libcrux-ml-kem` 0.0.13 |
 |---|---|---|
 | Garantía | sin auditoría independiente | verificado con hax/F* según su README |
-| `unsafe` | ninguno | en sus caminos SIMD (NEON, AVX2) y auxiliares |
+| `unsafe` | ninguno en `ml-kem`; sí en `keccak` (intrínsecos SHA3 de ARMv8), `cmov` (`asm!`) y `hybrid-array` | en sus caminos SIMD (NEON, AVX2) y auxiliares, unas 345 apariciones |
 | Código | ~3 000 líneas | ~21 700 solo el crate principal |
 | Rust mínimo | 1.87 | 1.88, dependencias fijadas con `=` |
 | Crates compilados / entradas en el lock | 13 / 13 | 8 / 43 |
@@ -24873,12 +24873,13 @@ y el binario nativo se compila en la máquina del usuario.
 | `ray` (release) | 16,94 MB | 17,05 MB |
 | Nativo de un cliente HTTPS | 2,21 MB | 2,29 MB |
 
-Se eligió `ml-kem` (decisión del usuario sobre esta tabla): sin `unsafe`, un solo camino de
-código en todas las arquitecturas y mucho menos que revisar. Lo que le falta, la auditoría,
+Se eligió `ml-kem` (decisión del usuario sobre esta tabla): sin `unsafe` propio, la aritmética
+de ML-KEM es un solo camino en todas las arquitecturas y hay mucho menos que revisar. Lo que le falta, la auditoría,
 queda acotado por el híbrido: un fallo en ML-KEM deja la sesión con el X25519 de antes. La
 variante con libcrux queda en la rama `exp/tls-hybrid-kx-libcrux`.
 
-**La salida.** `RAY_TLS_PQ=0` (también `off`, `false`) deja el proveedor como estaba. Existe
+**La salida.** `RAY_TLS_PQ=0` (también `off`, `false`, `no`; sin mirar mayúsculas ni espacios)
+deja el proveedor como estaba. Existe
 por el `ClientHello`: pasa de 236 a 1458 bytes, al borde de un segmento TCP, y una caja
 intermedia vieja puede cortarlo. Los navegadores ya mandan uno así, por eso va encendido.
 
@@ -24886,8 +24887,31 @@ intermedia vieja puede cortarlo. Los navegadores ya mandan uno así, por eso va 
 `HelloRetryRequest`, P-384); Cloudflare reporta `kex=X25519MLKEM768`; las suites `tls_*` en
 macOS y en Linux aarch64, en la VM y en nativo.
 
-**Sin hacer.** No hay opción por conexión (`TlsOptions`): la variable es del proceso y se lee
-una vez. No hay forma de preguntar qué grupo se negoció. Sin ejecutar en Windows, Android ni
-iOS: `ml-kem` compila para los tres y su código es el mismo en todas las arquitecturas; el
-runner de Windows y el de Linux x86_64 del CI son la primera ejecución allí.
-`std/crypto` no expone ML-KEM y no hay firmas post-cuánticas: siguen en IDEAS.
+**Sin hacer.** No hay opción por conexión (`TlsOptions`) ni en `ray.toml`: la variable es del
+proceso y se lee una vez. Una app de iOS o Android, o un `.app` abierto desde Finder, no recibe
+variables de entorno del usuario, así que ahí **no hay forma de desactivarlo** sin recompilar.
+Se acepta porque los navegadores y el propio iOS mandan ya el mismo `ClientHello`: una red que
+lo corte rompe también eso. No hay forma de preguntar qué grupo se negoció. `std/crypto` no
+expone ML-KEM y no hay firmas post-cuánticas: siguen en IDEAS.
+
+**Arquitecturas.** La aritmética de `ml-kem` es la misma en todas, pero `keccak` usa los
+intrínsecos SHA3 de ARMv8 en aarch64 y un camino portable en el resto, y `cmov` lleva `asm!`
+por arquitectura. Las dos máquinas de prueba (macOS arm64, Linux aarch64) toman el camino de
+aarch64; el portable y el de x86 los ejecuta por primera vez el CI (Linux x86_64 y Windows),
+que desde este cambio corre las pruebas de `ray-runtime` con la feature `tls`. Sin ejecutar en
+Android ni iOS.
+
+**Pila.** ML-KEM gasta pila: medidos 51 / 30 / 22 KB en generar, encapsular y decapsular,
+frente a ~1,5 KB del X25519 (con la feature `alloc` de `ml-kem`; sin ella, 39 / 40 / 33 KB).
+En un binario nativo el handshake corre en la pila de la fibra: cabe de sobra en el 1 MiB por
+defecto, pero no en el mínimo de 32 KiB de `RAY_FIBER_STACK_KIB`, donde el desborde es un
+SIGSEGV mudo. Quien baje la pila de las fibras y use TLS necesita 128 KiB o más.
+
+**Revisión previa a fusionar** (una tanda de code-review). Corregido: los secretos intermedios
+(semilla, aleatoriedad del encapsulado, secreto de ML-KEM) se borran y el secreto final se
+reserva de una vez; `RAY_TLS_PQ` tolera mayúsculas, espacios y `no`; el CSPRNG ya no construye
+un proveedor por llamada; `insecure_client_config` usa `client_builder()`; una prueba hace un
+handshake entero y comprueba el grupo negociado (híbrido entre nosotros, X25519 con un par que
+no lo conoce, en los dos sentidos); `tests/tls_provider_policy.rs` falla si una configuración
+TLS no sale de `pqkx`; el CI corre estas pruebas. SECURITY.md decía «sin `unsafe`» de los trece
+crates y era falso: corregido.

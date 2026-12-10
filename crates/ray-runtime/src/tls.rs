@@ -455,9 +455,7 @@ mod imp {
         static C: std::sync::OnceLock<Arc<rustls::ClientConfig>> = std::sync::OnceLock::new();
         C.get_or_init(|| {
             let provider = crate::pqkx::provider();
-            let cfg = rustls::ClientConfig::builder_with_provider(provider.clone())
-                .with_safe_default_protocol_versions()
-                .expect("the ring provider supports the default protocol versions")
+            let cfg = crate::pqkx::client_builder()
                 .dangerous()
                 .with_custom_certificate_verifier(Arc::new(NoVerify(provider)))
                 .with_no_client_auth();

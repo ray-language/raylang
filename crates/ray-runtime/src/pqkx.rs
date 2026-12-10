@@ -12,6 +12,8 @@
 
 use std::sync::{Arc, OnceLock};
 
+use zeroize::Zeroizing;
+
 use ml_kem::kem::{Decapsulate, KeyExport};
 use ml_kem::{Ciphertext, DecapsulationKey768, EncapsulationKey768, MlKem768, Seed, B32};
 use rustls::crypto::{ActiveKeyExchange, CompletedKeyExchange, CryptoProvider, SharedSecret, SupportedKxGroup};
@@ -30,10 +32,10 @@ fn classical() -> &'static dyn SupportedKxGroup {
     rustls::crypto::ring::kx_group::X25519
 }
 
-/// `n` octetos del CSPRNG de `ring` (el del proveedor de rustls).
-fn random<const N: usize>() -> Result<[u8; N], Error> {
-    let mut buf = [0u8; N];
-    rustls::crypto::ring::default_provider().secure_random.fill(&mut buf).map_err(|_| Error::FailedToGetRandomBytes)?;
+/// `N` octetos del CSPRNG de `ring` (el del proveedor de rustls), que se borran al soltarlos.
+fn random<const N: usize>() -> Result<Zeroizing<[u8; N]>, Error> {
+    let mut buf = Zeroizing::new([0u8; N]);
+    provider().secure_random.fill(&mut buf[..]).map_err(|_| Error::FailedToGetRandomBytes)?;
     Ok(buf)
 }
 
@@ -44,8 +46,10 @@ struct X25519MlKem768;
 impl SupportedKxGroup for X25519MlKem768 {
     /// Lado cliente: un par ML-KEM-768 nuevo más un X25519 nuevo.
     fn start(&self) -> Result<Box<dyn ActiveKeyExchange>, Error> {
-        let seed: [u8; 64] = random()?;
-        let decapsulation = DecapsulationKey768::from_seed(Seed::from(seed));
+        let seed = random::<64>()?;
+        let mut seed_array = Seed::from(*seed);
+        let decapsulation = DecapsulationKey768::from_seed(seed_array);
+        zeroize::Zeroize::zeroize(seed_array.as_mut_slice());
         let classical = classical().start()?;
         let mut pub_key = decapsulation.encapsulation_key().to_bytes().to_vec();
         pub_key.extend_from_slice(classical.pub_key());
@@ -62,15 +66,17 @@ impl SupportedKxGroup for X25519MlKem768 {
         let key = ml_kem::array::Array::try_from(pq_share).map_err(|_| INVALID_KEY_SHARE)?;
         let encapsulation = EncapsulationKey768::new(&key).map_err(|_| INVALID_KEY_SHARE)?;
         // FIPS 203 §7.2: encapsular es elegir 32 octetos al azar y aplicar la función interna.
-        let m: [u8; 32] = random()?;
-        let (ciphertext, pq_secret) = encapsulation.encapsulate_deterministic(&B32::from(m));
+        let m = random::<32>()?;
+        let mut m_array = B32::from(*m);
+        let (ciphertext, mut pq_secret) = encapsulation.encapsulate_deterministic(&m_array);
+        zeroize::Zeroize::zeroize(m_array.as_mut_slice());
         let cl = classical().start_and_complete(classical_share)?;
 
         let mut pub_key = ciphertext.to_vec();
         pub_key.extend_from_slice(&cl.pub_key);
-        let mut secret = pq_secret.to_vec();
-        secret.extend_from_slice(cl.secret.secret_bytes());
-        Ok(CompletedKeyExchange { group: self.name(), pub_key, secret: SharedSecret::from(secret) })
+        let secret = concat_secrets(pq_secret.as_slice(), cl.secret.secret_bytes());
+        zeroize::Zeroize::zeroize(pq_secret.as_mut_slice());
+        Ok(CompletedKeyExchange { group: self.name(), pub_key, secret })
     }
 
     fn ffdhe_group(&self) -> Option<rustls::ffdhe_groups::FfdheGroup<'static>> {
@@ -84,6 +90,15 @@ impl SupportedKxGroup for X25519MlKem768 {
     fn usable_for_version(&self, version: ProtocolVersion) -> bool {
         version == ProtocolVersion::TLSv1_3
     }
+}
+
+/// El secreto del híbrido: primero el de ML-KEM, luego el de X25519. Se reserva de una vez para que
+/// crecer el `Vec` no deje una copia del primero en memoria liberada; `SharedSecret` lo borra al soltarlo.
+fn concat_secrets(pq: &[u8], classical: &[u8]) -> SharedSecret {
+    let mut secret = Vec::with_capacity(pq.len() + classical.len());
+    secret.extend_from_slice(pq);
+    secret.extend_from_slice(classical);
+    SharedSecret::from(secret)
 }
 
 struct Active {
@@ -101,10 +116,11 @@ impl ActiveKeyExchange for Active {
         let ciphertext: Ciphertext<MlKem768> = ml_kem::array::Array::try_from(pq_share).map_err(|_| INVALID_KEY_SHARE)?;
         // Un texto cifrado manipulado no falla: da un secreto distinto (rechazo implícito) y el
         // handshake muere después, al comprobar el `Finished`.
-        let mut secret = self.decapsulation.decapsulate(&ciphertext).to_vec();
-        let cl = self.classical.complete(classical_share)?;
-        secret.extend_from_slice(cl.secret_bytes());
-        Ok(SharedSecret::from(secret))
+        let mut pq_secret = self.decapsulation.decapsulate(&ciphertext);
+        let cl = self.classical.complete(classical_share);
+        let secret = cl.as_ref().map(|cl| concat_secrets(pq_secret.as_slice(), cl.secret_bytes()));
+        zeroize::Zeroize::zeroize(pq_secret.as_mut_slice());
+        secret.map_err(|e| e.clone())
     }
 
     /// Deja que rustls ofrezca también el X25519 suelto con la misma clave, y que el servidor lo elija.
@@ -129,15 +145,17 @@ impl ActiveKeyExchange for Active {
     }
 }
 
-/// `false` con `RAY_TLS_PQ=0` (o `off`/`false`): la vía de escape si una red intermedia no tolera el
+/// `false` con `RAY_TLS_PQ=0` (o `off`/`false`/`no`): la vía de escape si una red intermedia no tolera el
 /// `ClientHello` más grande.
 pub fn enabled() -> bool {
     enabled_for(std::env::var("RAY_TLS_PQ").ok().as_deref())
 }
 
-/// La regla de `RAY_TLS_PQ`: solo `0`, `off` y `false` lo apagan; sin variable, encendido.
+/// La regla de `RAY_TLS_PQ`: `0`, `off`, `false` y `no` lo apagan, sin mirar mayúsculas ni espacios
+/// alrededor (en `cmd`, `set RAY_TLS_PQ=0 && app` deja un espacio detrás del `0`). Sin variable, encendido.
 fn enabled_for(value: Option<&str>) -> bool {
-    !matches!(value, Some("0") | Some("off") | Some("false"))
+    let value = value.map(|v| v.trim().to_ascii_lowercase());
+    !matches!(value.as_deref(), Some("0") | Some("off") | Some("false") | Some("no"))
 }
 
 /// El proveedor de todo el TLS de raylang: el de `ring`, con el híbrido como grupo preferido.
@@ -226,12 +244,83 @@ mod tests {
         assert_eq!(p.kx_groups.len(), rustls::crypto::ring::default_provider().kx_groups.len() + 1);
     }
 
+    /// Un handshake TLS 1.3 entero en memoria; devuelve el grupo que negoció cada lado.
+    fn handshake(client: rustls::ClientConfig, server: rustls::ServerConfig) -> (Option<NamedGroup>, Option<NamedGroup>) {
+        let name = rustls::pki_types::ServerName::try_from("localhost").unwrap();
+        let mut client = rustls::ClientConnection::new(Arc::new(client), name).unwrap();
+        let mut server = rustls::ServerConnection::new(Arc::new(server)).unwrap();
+        for _ in 0..10 {
+            if !client.is_handshaking() && !server.is_handshaking() {
+                break;
+            }
+            let mut wire = Vec::new();
+            while client.wants_write() {
+                client.write_tls(&mut wire).unwrap();
+            }
+            if !wire.is_empty() {
+                server.read_tls(&mut &wire[..]).unwrap();
+                server.process_new_packets().unwrap();
+            }
+            let mut wire = Vec::new();
+            while server.wants_write() {
+                server.write_tls(&mut wire).unwrap();
+            }
+            if !wire.is_empty() {
+                client.read_tls(&mut &wire[..]).unwrap();
+                client.process_new_packets().unwrap();
+            }
+        }
+        assert!(!client.is_handshaking() && !server.is_handshaking(), "el handshake no terminó");
+        let group = |g: Option<&'static dyn SupportedKxGroup>| g.map(|g| g.name());
+        (group(client.negotiated_key_exchange_group()), group(server.negotiated_key_exchange_group()))
+    }
+
+    fn client_config(builder: rustls::ConfigBuilder<rustls::ClientConfig, rustls::WantsVerifier>) -> rustls::ClientConfig {
+        use rustls::pki_types::pem::PemObject;
+        let mut roots = rustls::RootCertStore::empty();
+        for cert in rustls::pki_types::CertificateDer::pem_slice_iter(include_bytes!("../../../tests/fixtures/tls_ca.pem")) {
+            roots.add(cert.unwrap()).unwrap();
+        }
+        builder.with_root_certificates(roots).with_no_client_auth()
+    }
+
+    fn server_config(builder: rustls::ConfigBuilder<rustls::ServerConfig, rustls::WantsVerifier>) -> rustls::ServerConfig {
+        use rustls::pki_types::pem::PemObject;
+        let certs = rustls::pki_types::CertificateDer::pem_slice_iter(include_bytes!("../../../tests/fixtures/tls_cert.pem"))
+            .collect::<Result<Vec<_>, _>>()
+            .unwrap();
+        let key = rustls::pki_types::PrivateKeyDer::from_pem_slice(include_bytes!("../../../tests/fixtures/tls_key.pem")).unwrap();
+        builder.with_no_client_auth().with_single_cert(certs, key).unwrap()
+    }
+
+    /// El proveedor de `ring` tal cual, sin el híbrido: un par que no lo conoce.
+    fn classical_provider() -> Arc<CryptoProvider> {
+        Arc::new(rustls::crypto::ring::default_provider())
+    }
+
+    #[test]
+    fn a_full_handshake_between_our_builders_negotiates_the_hybrid() {
+        let groups = handshake(client_config(client_builder()), server_config(server_builder()));
+        assert_eq!(groups, (Some(NamedGroup::X25519MLKEM768), Some(NamedGroup::X25519MLKEM768)));
+    }
+
+    #[test]
+    fn a_peer_without_the_hybrid_gets_plain_x25519_in_both_directions() {
+        let plain_server = rustls::ServerConfig::builder_with_provider(classical_provider()).with_safe_default_protocol_versions().unwrap();
+        let groups = handshake(client_config(client_builder()), server_config(plain_server));
+        assert_eq!(groups, (Some(NamedGroup::X25519), Some(NamedGroup::X25519)));
+
+        let plain_client = rustls::ClientConfig::builder_with_provider(classical_provider()).with_safe_default_protocol_versions().unwrap();
+        let groups = handshake(client_config(plain_client), server_config(server_builder()));
+        assert_eq!(groups, (Some(NamedGroup::X25519), Some(NamedGroup::X25519)));
+    }
+
     #[test]
     fn only_an_explicit_off_value_disables_the_hybrid() {
         assert!(enabled_for(None));
         assert!(enabled_for(Some("1")));
         assert!(enabled_for(Some("")));
-        for off in ["0", "off", "false"] {
+        for off in ["0", "off", "false", "no", "OFF", "False", "0 ", " no\r"] {
             assert!(!enabled_for(Some(off)));
         }
     }

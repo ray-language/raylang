@@ -17,6 +17,8 @@ Todas las versiones notables de raylang. El formato sigue el espíritu de
 - **Paquete `net` 0.18.3 — `net/http` acota también el handshake TLS**: el plazo de una
   petición queda puesto antes de escribirla. En un binario nativo, una petición HTTPS con
   `timeout_millis` contra un servidor que aceptaba el TCP y no contestaba se quedaba colgada.
+  Sobre una conexión persistente, el fallo de la primera petición (un certificado inválido) se
+  devuelve tal cual, y una petición sin plazo no hereda el de la anterior.
 
 ## 1.27.132 — 2026-12-10
 

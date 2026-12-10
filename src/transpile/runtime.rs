@@ -1642,8 +1642,9 @@ pub(super) fn emit_runtime_features(out: &mut String, t: &mut Transpiler) {
                 "if let Some(__t) = __ray_tls_get(h) { let to = __ray_rd_to(h); let mut buf = __ray_ctx(|c| std::mem::take(&mut c.tls_buf)); if buf.len() < 65536 { buf.resize(65536, 0); } let mut __g = __t.lock().unwrap_or_else(|e| e.into_inner()); let r = __g.read_wait(&mut buf[..], to); drop(__g); let out = match r { Ok(n) => Ok(Rc::<[u8]>::from(&buf[..n])), Err(e) if e.kind() == std::io::ErrorKind::TimedOut => Err(Rc::<str>::from(\"read timeout\")), Err(e) => Err(Rc::<str>::from(e.to_string())) }; __ray_ctx(|c| c.tls_buf = buf); return out; } ",
                 // La regla de plazos de una escritura TLS vive en `TlsStream::write_all_deadlines`: si la
                 // sesión aún negocia conduce antes el handshake; el plazo de escritura es de la
-                // llamada entera y el de lectura acota además el handshake (DESIGN §534).
-                "if let Some(__t) = __ray_tls_get(h) { let mut __g = __t.lock().unwrap_or_else(|e| e.into_inner()); return match __g.write_all_deadlines(bytes, __ray_rd_to(h), __ray_wr_to(h)) { Ok(()) => Ok(bytes.len() as i64), Err(ray_runtime::tls::WriteFail::ReadTimeout) => Err(Rc::<str>::from(\"read timeout\")), Err(ray_runtime::tls::WriteFail::WriteTimeout) => Err(Rc::<str>::from(\"write timeout\")), Err(ray_runtime::tls::WriteFail::Io(e)) => Err(Rc::<str>::from(e.to_string())) }; } ",
+                // llamada entera y el de lectura acota además el handshake (DESIGN §534). El de
+                // lectura solo se consulta mientras negocia: es un candado global por escritura.
+                "if let Some(__t) = __ray_tls_get(h) { let mut __g = __t.lock().unwrap_or_else(|e| e.into_inner()); let rd = if __g.is_handshaking() { __ray_rd_to(h) } else { 0 }; return match __g.write_all_deadlines(bytes, rd, __ray_wr_to(h)) { Ok(()) => Ok(bytes.len() as i64), Err(ray_runtime::tls::WriteFail::ReadTimeout) => Err(Rc::<str>::from(\"read timeout\")), Err(ray_runtime::tls::WriteFail::WriteTimeout) => Err(Rc::<str>::from(\"write timeout\")), Err(ray_runtime::tls::WriteFail::Io(e)) => Err(Rc::<str>::from(e.to_string())) }; } ",
             )
         } else if t.needs_rt_tls {
             (
@@ -1772,7 +1773,7 @@ pub(super) fn emit_runtime_features(out: &mut String, t: &mut Transpiler) {
                 "fn __ray_rd_to_clear(h: i64) { if __RAY_RD_TO_N.load(std::sync::atomic::Ordering::Acquire) == 0 { return; } let mut m = __ray_rd_to_map().write().unwrap(); if m.remove(&h).is_some() { __RAY_RD_TO_N.fetch_sub(1, std::sync::atomic::Ordering::AcqRel); } }\n",
                 "fn __ray_set_read_timeout(h: i64, ms: i64) { let mut m = __ray_rd_to_map().write().unwrap(); if ms <= 0 { if m.remove(&h).is_some() { __RAY_RD_TO_N.fetch_sub(1, std::sync::atomic::Ordering::AcqRel); } } else if m.insert(h, ms).is_none() { __RAY_RD_TO_N.fetch_add(1, std::sync::atomic::Ordering::AcqRel); } }\n",
                 // raysec #234: la misma tabla para el plazo de ESCRITURA (lo aplica el park de
-                // __ray_socket_write / write_all_wait_timeout). Sin plazos puestos, no toca el lock.
+                // __ray_socket_write / write_all_deadlines). Sin plazos puestos, no toca el lock.
                 "static __RAY_WR_TO_N: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);\n",
                 "fn __ray_wr_to_map() -> &'static std::sync::RwLock<std::collections::HashMap<i64, i64>> { static M: std::sync::OnceLock<std::sync::RwLock<std::collections::HashMap<i64, i64>>> = std::sync::OnceLock::new(); M.get_or_init(|| std::sync::RwLock::new(std::collections::HashMap::new())) }\n",
                 "fn __ray_wr_to(h: i64) -> i64 { if __RAY_WR_TO_N.load(std::sync::atomic::Ordering::Acquire) == 0 { return 0; } __ray_wr_to_map().read().unwrap().get(&h).copied().unwrap_or(0) }\n",
@@ -1948,7 +1949,7 @@ pub(super) fn emit_runtime_features(out: &mut String, t: &mut Transpiler) {
         ));
         // F4 (--fibers): el socket de connect/connect_h2 nace aquí BLOQUEANTE (en connect_h2 el
         // handshake eager con complete_io bloquea el worker un instante, acotado) y pasa a
-        // no-bloqueante al insertarse: toda I/O posterior aparca la fibra (read_wait/write_all_wait).
+        // no-bloqueante al insertarse: toda I/O posterior aparca la fibra (read_wait/write_all_deadlines).
         if t.fibers {
             out.push_str(concat!(
                 // M355: el dial TLS (connect + handshake bloqueantes) también en el pool bloqueante.

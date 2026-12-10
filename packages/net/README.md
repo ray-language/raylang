@@ -83,7 +83,10 @@ fn main() -> int {
   **0.18.3** — `net/http`: el plazo de una petición (`timeout_millis`, o el de inactividad de un
   stream) queda puesto antes de escribirla, no solo antes de leer la respuesta. En un binario
   nativo la primera escritura sobre TLS espera el handshake: contra un servidor que aceptaba el
-  TCP y no contestaba, la petición se quedaba colgada a pesar de su plazo.
+  TCP y no contestaba, la petición se quedaba colgada a pesar de su plazo. Sobre una conexión
+  persistente (`http.connect`), el fallo de la primera petición —un certificado inválido, un
+  plazo vencido— se devuelve tal cual en vez de «the persistent connection closed», y una
+  petición sin plazo ya no hereda el de la anterior.
   **0.18.2** — `net/dns_message` lee y escribe los registros PTR como `Data.Name` (constante `PTR`,
   `type_name(12)` = `"PTR"`): antes llegaban como `Data.Other`, con un puntero de compresión
   inservible fuera del mensaje (ray-remote #493). Un punto o una `\` DENTRO de una etiqueta (una

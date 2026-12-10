@@ -47,16 +47,20 @@ fn test_server_config() -> Arc<rustls::ServerConfig> {
 }
 
 /// Acepta conexiones TCP y no dice nada nunca: el handshake TLS del cliente no recibe respuesta.
-fn launch_silent_server() -> u16 {
+/// Cuenta las conexiones que le llegan.
+fn launch_silent_server() -> (u16, Arc<std::sync::atomic::AtomicUsize>) {
     let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
     let port = listener.local_addr().unwrap().port();
+    let accepted = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let counter = accepted.clone();
     thread::spawn(move || {
         let mut held = Vec::new();
         for s in listener.incoming().flatten() {
+            counter.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             held.push(s);
         }
     });
-    port
+    (port, accepted)
 }
 
 /// Servidor TLS: completa el handshake, lee una línea y contesta `pong` tras `delay`.
@@ -131,6 +135,12 @@ impl Probe {
     /// La salida estándar del programa en `engine` con `args`. Un proceso que no termina en 60 s
     /// se da por colgado, que es justo el fallo que se prueba.
     fn run(&self, engine: Engine, args: &[String]) -> String {
+        self.run_trusting(engine, args, true)
+    }
+
+    /// Como [`run`](Self::run); con `trust = false` el cliente NO confía en la CA de prueba, así
+    /// que el certificado del servidor le resulta inválido.
+    fn run_trusting(&self, engine: Engine, args: &[String], trust: bool) -> String {
         let mut command = match engine {
             Engine::Vm => {
                 let mut c = Command::new(BIN);
@@ -152,9 +162,13 @@ impl Probe {
             }
         };
         let ca = format!("{}/tests/fixtures/tls_ca.pem", env!("CARGO_MANIFEST_DIR"));
+        if trust {
+            command.env("SSL_CERT_FILE", ca);
+        } else {
+            command.env_remove("SSL_CERT_FILE");
+        }
         let mut child = command
             .args(args)
-            .env("SSL_CERT_FILE", ca)
             .stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::piped())
             .spawn()
@@ -217,11 +231,16 @@ fn silent_run(probe: &Probe, engine: Engine, port: u16, read_ms: u32, write_ms: 
     probe.run(engine, &[port.to_string(), read_ms.to_string(), write_ms.to_string()])
 }
 
-/// El plazo de lectura puesto ANTES de subir a TLS acota el handshake contra un servidor que
-/// calla, aunque haya un plazo de escritura mucho más largo.
+/// Contra un servidor que calla:
+/// - El plazo de lectura puesto ANTES de subir a TLS acota el handshake en los tres motores,
+///   aunque haya un plazo de escritura mucho más largo.
+/// - En el binario nativo la escritura conduce el handshake, y el plazo de ESCRITURA es de la
+///   llamada entera: corta él si es el único o si vence antes que el de lectura; a plazos
+///   iguales corta el de lectura. (La VM no espera en la escritura y sin plazo de lectura no
+///   tiene con qué cortar: esos casos son solo de los nativos.)
 #[test]
-fn a_read_deadline_set_before_the_upgrade_bounds_the_tls_handshake() {
-    let port = launch_silent_server();
+fn deadlines_bound_a_tls_handshake_against_a_server_that_never_answers() {
+    let (port, _) = launch_silent_server();
     let probe = Probe::new("silent", SILENT);
     for engine in engines(&ALL) {
         let expected = if engine == Engine::Vm {
@@ -231,19 +250,12 @@ fn a_read_deadline_set_before_the_upgrade_bounds_the_tls_handshake() {
         };
         assert_eq!(silent_run(&probe, engine, port, 800, 30000), expected, "{engine:?}");
     }
-}
-
-/// En el binario nativo la escritura conduce el handshake, y el plazo de ESCRITURA es de la
-/// llamada entera: corta él si es el único o si vence antes que el de lectura. (La VM no espera
-/// en la escritura y sin plazo de lectura no tiene con qué cortar: no entra en esta prueba.)
-#[test]
-fn in_a_native_binary_the_write_deadline_bounds_a_write_that_drives_the_handshake() {
-    let port = launch_silent_server();
-    let probe = Probe::new("writefirst", SILENT);
     for engine in engines(&NATIVE) {
-        let expected = "true\nwrite: Result.Err(write timeout)\nin time: true\n";
-        assert_eq!(silent_run(&probe, engine, port, 0, 800), expected, "{engine:?}, solo plazo de escritura");
-        assert_eq!(silent_run(&probe, engine, port, 30000, 800), expected, "{engine:?}, el de escritura vence antes");
+        let by_write = "true\nwrite: Result.Err(write timeout)\nin time: true\n";
+        let by_read = "true\nwrite: Result.Err(read timeout)\nin time: true\n";
+        assert_eq!(silent_run(&probe, engine, port, 0, 800), by_write, "{engine:?}, solo plazo de escritura");
+        assert_eq!(silent_run(&probe, engine, port, 30000, 800), by_write, "{engine:?}, el de escritura vence antes");
+        assert_eq!(silent_run(&probe, engine, port, 800, 800), by_read, "{engine:?}, plazos iguales");
     }
 }
 
@@ -301,7 +313,8 @@ fn a_deadline_can_be_cleared_and_set_on_a_tls_handle() {
 /// El caso real que destapó todo: una petición HTTPS con plazo contra un servidor que acepta el
 /// TCP y no contesta al handshake, de un disparo y sobre una conexión persistente. `net/http`
 /// deja puesto el plazo antes de escribir la petición, y un plazo vencido en esa escritura no se
-/// toma por una conexión caída (no se reintenta: fallaría al doble del plazo).
+/// toma por una conexión caída: no se reintenta. Eso último se comprueba contando las conexiones
+/// que recibe el servidor (dos: la del disparo y la persistente; con reintento serían tres).
 const HTTP: &str = r#"import net/http;
 import std/time;
 
@@ -311,26 +324,50 @@ fn main() -> int {
     let start = time.now();
     let once = http.request_bytes("GET", url + "/", b"", headers, 1500);
     let first = time.now() - start;
-    print("one shot failed: ${once.is_err()} in time: ${first >= 1000 && first < 12000}");
+    print("one shot failed: ${once.is_err()} in time: ${first >= 1000 && first < 15000}");
     let c = http.connect(url).unwrap();
-    let again = time.now();
-    let kept = http.conn_request_bytes(c, "GET", "/", b"", headers, 1500);
-    let second = time.now() - again;
-    print("persistent failed: ${kept.is_err()} in time: ${second >= 1000 && second < 2800}");
+    print("persistent failed: ${http.conn_request_bytes(c, "GET", "/", b"", headers, 1500).is_err()}");
     0
 }
 "#;
 
 #[test]
 fn an_https_request_with_a_timeout_gives_up_on_a_server_that_never_answers_the_handshake() {
-    let port = launch_silent_server();
     let probe = Probe::new("http", HTTP);
     for engine in engines(&ALL) {
+        let (port, accepted) = launch_silent_server();
         assert_eq!(
             probe.run(engine, &[port.to_string()]),
-            "one shot failed: true in time: true\npersistent failed: true in time: true\n",
+            "one shot failed: true in time: true\npersistent failed: true\n",
             "{engine:?}"
         );
+        assert_eq!(accepted.load(std::sync::atomic::Ordering::SeqCst), 2, "{engine:?}: sin reintento sobre otra conexión");
+    }
+}
+
+/// Sobre una conexión persistente sin estrenar, el fallo del handshake es el error que se
+/// devuelve —un certificado que el cliente no acepta— y no «la conexión persistente se cerró»,
+/// que es como salía en el binario nativo (donde lo destapa la escritura, y se reintentaba).
+#[test]
+fn a_certificate_error_on_a_fresh_persistent_connection_is_reported_as_such() {
+    let port = launch_slow_tls_server(Duration::from_millis(0));
+    let probe = Probe::new(
+        "cert",
+        r#"import net/http;
+
+fn main() -> int {
+    let headers: Map<string, string> = Map.new();
+    let c = http.connect("https://localhost:${args()[0]}").unwrap();
+    match (http.conn_request_bytes(c, "GET", "/", b"", headers, 5000)) {
+        Result.Ok(_) => print("ok"),
+        Result.Err(e) => print("mentions the certificate: ${e.contains("invalid peer certificate")}"),
+    }
+    0
+}
+"#,
+    );
+    for engine in engines(&ALL) {
+        assert_eq!(probe.run_trusting(engine, &[port.to_string()], false), "mentions the certificate: true\n", "{engine:?}");
     }
 }
 

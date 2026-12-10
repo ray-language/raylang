@@ -25078,7 +25078,9 @@ Consecuencia visible, documentada en MANUAL: contra un servidor que calla, el er
 `read timeout` lo devuelve la LECTURA en la VM y la ESCRITURA en el nativo. Mismo texto, mismo
 momento, otra llamada. La prueba imprime las dos por separado y exige a cada motor lo suyo.
 
-**Probado.** `tests/tls_deadline_cli.rs`, cinco pruebas. En la VM, el nativo con fibras y el
+**Probado.** `tests/tls_deadline_cli.rs`, cinco pruebas (la de HTTPS cuenta las conexiones que
+recibe el servidor para comprobar que no hay reintento; otra cubre el error de certificado
+sobre una conexión persistente). En la VM, el nativo con fibras y el
 nativo sin fibras: contra un servidor que acepta TCP y calla, con plazo de lectura de 0,8 s y
 de escritura de 30 s, el programa falla a los 0,8 s con `read timeout`; contra un servidor TLS
 que contesta a los 6 s, el plazo se puede quitar, poner después de subir o dejar puesto; una
@@ -25099,7 +25101,7 @@ sin saberlo empieza a recibirlo. Un plazo de lectura muy corto (de sondeo) puest
 primera escritura puede hacerla fallar con `read timeout` si el handshake no ha terminado;
 reintentar la escritura continúa el handshake.
 
-**Revisión** (tres tandas, con triage).
+**Revisión** (cuatro tandas, con triage).
 - Primera versión: acotaba la escritura ENTERA con el plazo de lectura y lo ignoraba si había
   uno de escritura. Reproducido (cortaba a los 2,5 s con `write timeout` en vez de a los
   0,4 s).
@@ -25115,11 +25117,26 @@ reintentar la escritura continúa el handshake.
   no coincidía (sin fibras, lectura larga y escritura corta) se corrigió prestando el plazo.
   En `net/http`, el camino de streaming sobre conexión persistente no ponía el plazo, y el de
   petición trataba el plazo vencido como conexión caída.
+- Cuarta tanda (ningún hallazgo contra la regla). A plazos iguales los dos nativos atribuían
+  el corte distinto (dos `now`): ahora corta el de lectura en los dos. El plazo de lectura se
+  consultaba en cada escritura TLS aunque el handshake hubiera terminado (un candado global;
+  medido con plazos puestos, 180 ms frente a 178 ms por 200 000 escrituras): solo mientras
+  negocia. Dos fallos de `net/http` anteriores a este arco, reproducidos y corregidos: sobre
+  una conexión persistente sin estrenar, un error del handshake (un certificado inválido)
+  salía en nativo como «the persistent connection closed» tras reintentar —ahora la conexión
+  recuerda si ya sirvió alguna respuesta, y solo entonces un fallo al escribir cuenta como
+  conexión caída—; y una petición sin plazo sobre una conexión reutilizada heredaba el plazo
+  de la anterior.
 - Sin fibras, poner un plazo podía quedarse bloqueado tras una lectura en curso (`try_lock`).
   Los plazos de una subida fallida no se soltaban, tampoco si fallaba duplicar el socket.
+- Límite del modelo sin fibras: los plazos son SO_RCVTIMEO/SO_SNDTIMEO, que valen por
+  operación del socket y se renuevan en cada `recv`/`send`; ahí «el plazo de escritura es de
+  la llamada entera» se cumple solo de forma aproximada. Con fibras es un límite absoluto.
 - Sin tocar: `tls_peer_cert`, `tls_alpn` y `tls_peer_chain` conducen el handshake con su tope
   de 10 s, no con el plazo del handle (sin fibras, si vence antes el plazo del socket, dan el
-  mismo `TLS handshake timeout`); con `try_lock`, un cambio de plazo sobre una sesión ocupada
+  mismo `TLS handshake timeout`); no hay un tope por defecto para el handshake cuando el
+  handle no tiene ningún plazo (un tope implícito sería un cambio de contrato: «sin plazo»
+  dejaría de serlo); con `try_lock`, un cambio de plazo sobre una sesión ocupada
   no surte efecto; los clientes de otros paquetes que escriben primero tras un `tls_connect`
   sin plazo de lectura (WebSocket, HTTP/2, gRPC) siguen sin acotar ese handshake en nativo.
 

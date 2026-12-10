@@ -67,7 +67,9 @@ mod imp {
         }
 
         /// La escritura de un handle en el camino hilo-por-tarea (sockets BLOQUEANTES: los plazos
-        /// son el SO_RCVTIMEO y el SO_SNDTIMEO del socket). Misma regla que con fibras: si la
+        /// son el SO_RCVTIMEO y el SO_SNDTIMEO del socket, así que `_read_ms`/`_write_ms` no se
+        /// usan, y cada plazo es POR OPERACIÓN del socket —se renueva en cada `recv`/`send`—, no
+        /// un límite absoluto de la llamada como con fibras). Misma regla en lo demás: si la
         /// sesión aún negocia se conduce antes el handshake, que es esperar al peer. Si solo hay
         /// plazo de escritura, o es menor que el de lectura, el `recv` del handshake no lo
         /// respetaría (SO_SNDTIMEO no acota un `recv`): se le presta mientras dura el handshake y
@@ -343,7 +345,10 @@ mod imp {
         /// Conducir el handshake aquí (en vez de encolar el texto y volver) es lo que hace que
         /// un cliente que escribe y cierra sin leer entregue sus datos.
         pub fn write_all_deadlines(&mut self, data: &[u8], read_ms: i64, write_ms: i64) -> Result<(), WriteFail> {
-            let after = |ms: i64| (ms > 0).then(|| std::time::Instant::now() + std::time::Duration::from_millis(ms as u64));
+            // Un solo `now` para los dos: a plazos IGUALES corta el de lectura (la espera al peer),
+            // como en el camino sin fibras y en la VM.
+            let now = std::time::Instant::now();
+            let after = |ms: i64| (ms > 0).then(|| now + std::time::Duration::from_millis(ms as u64));
             let write_deadline = after(write_ms);
             if self.is_handshaking() {
                 let read_deadline = after(read_ms);
@@ -365,23 +370,6 @@ mod imp {
             self.write_all_until(data, write_deadline).map_err(|e| {
                 if e.kind() == std::io::ErrorKind::TimedOut { WriteFail::WriteTimeout } else { WriteFail::Io(e) }
             })
-        }
-
-        /// Como [`TlsStream::write_all`], esperando readiness en WouldBlock, sin plazo.
-        pub fn write_all_wait(&mut self, data: &[u8]) -> std::io::Result<()> {
-            self.write_all_wait_timeout(data, 0)
-        }
-
-        /// Como [`write_all_wait`](Self::write_all_wait) con plazo (raysec #234, el write-timeout
-        /// del handle): `timeout_ms > 0` acota la escritura ENTERA (cifrado + vaciado al socket);
-        /// vencido → `ErrorKind::TimedOut` (el llamador lo normaliza a "write timeout").
-        pub fn write_all_wait_timeout(&mut self, data: &[u8], timeout_ms: i64) -> std::io::Result<()> {
-            let deadline = if timeout_ms > 0 {
-                Some(std::time::Instant::now() + std::time::Duration::from_millis(timeout_ms as u64))
-            } else {
-                None
-            };
-            self.write_all_until(data, deadline)
         }
 
         /// El cuerpo de la escritura: cifra y vacía `data` esperando readiness, hasta `deadline`.
@@ -442,7 +430,7 @@ mod imp {
         fn wait_ready(&self, deadline: Option<std::time::Instant>) -> std::io::Result<()> {
             let fd = self.raw_fd();
             // El plazo (si lo hay) acota la operación entera, en la dirección que toque: la de una
-            // lectura (`read_wait`) o la de una escritura (`write_all_wait_timeout`, raysec #234).
+            // lectura (`read_wait`) o la de una escritura (`write_all_deadlines`, raysec #234).
             let ms = match deadline {
                 None => 0,
                 Some(d) => {

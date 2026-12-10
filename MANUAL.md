@@ -2568,7 +2568,8 @@ close(h);
 
 TLS: `net.tls_connect(host, 443)` (verifica el certificado; CAs extra vía `SSL_CERT_FILE`; en
 TLS 1.3 el intercambio de claves es el híbrido post-cuántico `X25519MLKEM768` cuando el otro
-lado lo habla, y el X25519 de siempre cuando no — `RAY_TLS_PQ=0` lo desactiva),
+lado lo habla, y el X25519 de siempre cuando no — `RAY_TLS_PQ=0` lo desactiva, y
+`[tls] post_quantum = false` en `ray.toml` lo deja apagado dentro del binario o del bundle),
 `net.tls_upgrade(h, host)` (STARTTLS sobre un socket ya abierto), `net.tls_accept` (lado servidor;
 `net.tls_accept_alpn(h, cert, key, ["h2"])` anuncia ALPN, que es lo que exige un cliente gRPC, y
 `net.tls_alpn(h)` dice qué protocolo se negoció),

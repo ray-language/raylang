@@ -357,6 +357,14 @@ pub fn set_native_app_info(id: String, version: String, public_key: String, buil
     *NATIVE_APP_INFO.lock().unwrap() = Some([id, version, public_key, build.to_string()]);
 }
 
+/// DESIGN §532: `[tls] post_quantum` del `ray.toml`, horneado en el `main` del binario nativo (la
+/// única salida de una app empaquetada, que no recibe `RAY_TLS_PQ`). `None` = la clave no está.
+static NATIVE_TLS_POST_QUANTUM: std::sync::Mutex<Option<bool>> = std::sync::Mutex::new(None);
+
+pub fn set_native_tls_post_quantum(on: Option<bool>) {
+    *NATIVE_TLS_POST_QUANTUM.lock().unwrap() = on;
+}
+
 pub fn native_app_info() -> [String; 4] {
     NATIVE_APP_INFO.lock().unwrap().clone().unwrap_or_default()
 }
@@ -727,6 +735,10 @@ pub fn transpile_entry(prog: &Program, exclude: &[String], fast: bool, fibers: b
     // M231: devtools horneadas solo con `--devtools` y solo si el programa usa std/ui.
     if t.needs_rt_ui && NATIVE_DEVTOOLS.load(std::sync::atomic::Ordering::SeqCst) {
         out.push_str("    ray_runtime::ui::set_devtools(true); // ray build --devtools\n");
+    }
+    // DESIGN §532: `[tls] post_quantum` fijado antes del primer uso de TLS; `RAY_TLS_PQ` siempre gana.
+    if t.needs_rt_tls && let Some(on) = *NATIVE_TLS_POST_QUANTUM.lock().unwrap() {
+        out.push_str(&format!("    ray_runtime::pqkx::set_default({on}); // [tls] post_quantum\n"));
     }
     // FFI × fibras: el programa declara externs → el código C correrá sobre pilas de fibra, y el C
     // asume pilas de hilo grandes (los 128 KiB del default pueden quedarse cortos: la página de

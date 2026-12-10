@@ -10,6 +10,7 @@
 //! clave X25519 del híbrido): un servidor que no conoce el híbrido contesta al clásico sin ida y vuelta
 //! extra. `RAY_TLS_PQ=0` deja el proveedor como estaba.
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock};
 
 use zeroize::Zeroizing;
@@ -145,17 +146,32 @@ impl ActiveKeyExchange for Active {
     }
 }
 
-/// `false` con `RAY_TLS_PQ=0` (o `off`/`false`/`no`): la vía de escape si una red intermedia no tolera el
-/// `ClientHello` más grande.
-pub fn enabled() -> bool {
-    enabled_for(std::env::var("RAY_TLS_PQ").ok().as_deref())
+/// Lo que vale sin `RAY_TLS_PQ`: encendido, salvo que el proyecto diga `[tls] post_quantum = false`.
+static DEFAULT_ON: AtomicBool = AtomicBool::new(true);
+
+/// Fija el valor por defecto del híbrido (`[tls] post_quantum` del `ray.toml`). Hay que llamarlo
+/// ANTES del primer uso de TLS: el proveedor se decide una sola vez. `RAY_TLS_PQ` siempre gana.
+pub fn set_default(on: bool) {
+    DEFAULT_ON.store(on, Ordering::Relaxed);
 }
 
-/// La regla de `RAY_TLS_PQ`: `0`, `off`, `false` y `no` lo apagan, sin mirar mayúsculas ni espacios
-/// alrededor (en `cmd`, `set RAY_TLS_PQ=0 && app` deja un espacio detrás del `0`). Sin variable, encendido.
-fn enabled_for(value: Option<&str>) -> bool {
-    let value = value.map(|v| v.trim().to_ascii_lowercase());
-    !matches!(value.as_deref(), Some("0") | Some("off") | Some("false") | Some("no"))
+/// ¿Va el híbrido en el handshake? `RAY_TLS_PQ` manda si trae un valor reconocido; si no, el valor
+/// por defecto del proyecto ([`set_default`]). La variable es la salida si una red intermedia no
+/// tolera el `ClientHello` más grande; la clave del `ray.toml`, la de una app empaquetada, que no
+/// recibe variables de entorno.
+pub fn enabled() -> bool {
+    enabled_for(std::env::var("RAY_TLS_PQ").ok().as_deref(), DEFAULT_ON.load(Ordering::Relaxed))
+}
+
+/// La regla de `RAY_TLS_PQ`: `0`, `off`, `false` y `no` lo apagan; `1`, `on`, `true` y `yes` lo
+/// encienden; sin mirar mayúsculas ni espacios alrededor (en `cmd`, `set RAY_TLS_PQ=0 && app` deja
+/// un espacio detrás del `0`). Sin variable, o con otro valor, rige `default`.
+fn enabled_for(value: Option<&str>, default: bool) -> bool {
+    match value.map(|v| v.trim().to_ascii_lowercase()).as_deref() {
+        Some("0") | Some("off") | Some("false") | Some("no") => false,
+        Some("1") | Some("on") | Some("true") | Some("yes") => true,
+        _ => default,
+    }
 }
 
 /// El proveedor de todo el TLS de raylang: el de `ring`, con el híbrido como grupo preferido.
@@ -316,12 +332,18 @@ mod tests {
     }
 
     #[test]
-    fn only_an_explicit_off_value_disables_the_hybrid() {
-        assert!(enabled_for(None));
-        assert!(enabled_for(Some("1")));
-        assert!(enabled_for(Some("")));
-        for off in ["0", "off", "false", "no", "OFF", "False", "0 ", " no\r"] {
-            assert!(!enabled_for(Some(off)));
+    fn the_variable_wins_over_the_project_default_in_both_directions() {
+        for default in [true, false] {
+            for off in ["0", "off", "false", "no", "OFF", "False", "0 ", " no\r"] {
+                assert!(!enabled_for(Some(off), default));
+            }
+            for on in ["1", "on", "true", "yes", "TRUE", " 1 "] {
+                assert!(enabled_for(Some(on), default));
+            }
+            // Sin variable, vacía o con un valor que no se reconoce: el valor del proyecto.
+            for other in [None, Some(""), Some("maybe")] {
+                assert_eq!(enabled_for(other, default), default);
+            }
         }
     }
 

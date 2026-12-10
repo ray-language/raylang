@@ -13,7 +13,9 @@ Todas las versiones notables de raylang. El formato sigue el espíritu de
   ningún programa; vale para la VM y para el binario nativo. Costes: el `ClientHello` pasa de
   unos 240 bytes a unos 1460, el handshake gasta unos 30 µs más por lado y el binario crece
   entre 50 y 90 KB. `RAY_TLS_PQ=0` lo desactiva si una red intermedia no tolera el
-  `ClientHello` más grande. Los certificados y sus firmas no cambian.
+  `ClientHello` más grande, y `[tls] post_quantum = false` en `ray.toml` lo deja apagado
+  dentro del binario nativo y del bundle (una app de móvil no recibe variables de entorno);
+  la variable manda sobre la clave. Los certificados y sus firmas no cambian.
 
 ## 1.27.131 — 2026-12-09
 

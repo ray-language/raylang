@@ -24887,12 +24887,19 @@ intermedia vieja puede cortarlo. Los navegadores ya mandan uno así, por eso va 
 `HelloRetryRequest`, P-384); Cloudflare reporta `kex=X25519MLKEM768`; las suites `tls_*` en
 macOS y en Linux aarch64, en la VM y en nativo.
 
-**Sin hacer.** No hay opción por conexión (`TlsOptions`) ni en `ray.toml`: la variable es del
-proceso y se lee una vez. Una app de iOS o Android, o un `.app` abierto desde Finder, no recibe
-variables de entorno del usuario, así que ahí **no hay forma de desactivarlo** sin recompilar.
-Se acepta porque los navegadores y el propio iOS mandan ya el mismo `ClientHello`: una red que
-lo corte rompe también eso. No hay forma de preguntar qué grupo se negoció. `std/crypto` no
-expone ML-KEM y no hay firmas post-cuánticas: siguen en IDEAS.
+**La clave del proyecto.** `[tls] post_quantum = false` en `ray.toml` cambia el valor por
+defecto (pedida por el usuario tras la primera tanda de revisión). Una app de iOS o Android, o
+un `.app` abierto desde Finder, no recibe variables de entorno: sin la clave no habría forma de
+apagar el híbrido sin recompilar la toolchain. Bajo `ray run`, `ray dev` y `ray test` se lee del
+`ray.toml` (`configure_embed_with`); `ray build --native` y `ray bundle` la hornean como una
+llamada a `pqkx::set_default` al principio del `main`, antes del primer uso de TLS. La variable
+manda sobre la clave en los dos sentidos (`RAY_TLS_PQ=1` enciende lo que el manifiesto apagó),
+para poder diagnosticar sin recompilar. `tests/tls_post_quantum_cli.rs` lo cubre contra un
+servidor que solo acepta el híbrido.
+
+**Sin hacer.** No hay opción por conexión (`TlsOptions`): el valor es del proceso y se decide
+una vez. No hay forma de preguntar qué grupo se negoció. `std/crypto` no expone ML-KEM y no hay
+firmas post-cuánticas: siguen en IDEAS.
 
 **Arquitecturas.** La aritmética de `ml-kem` es la misma en todas, pero `keccak` usa los
 intrínsecos SHA3 de ARMv8 en aarch64 y un camino portable en el resto, y `cmov` lleva `asm!`

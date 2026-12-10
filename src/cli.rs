@@ -2583,6 +2583,7 @@ fn cmd_bundle(args: &[String]) {
         manifest.as_ref().and_then(|m| m.app_public_key.clone()).unwrap_or_default(),
         build_number,
     );
+    crate::transpile::set_native_tls_post_quantum(manifest.as_ref().and_then(|m| m.tls_post_quantum));
     let work = std::env::temp_dir().join(format!("ray_bundle_{}", process::id()));
     let _ = fs::remove_dir_all(&work);
     if let Err(e) = fs::create_dir_all(&work) {
@@ -7428,6 +7429,11 @@ pub(crate) fn configure_embed_with(entry: &str, link_web: bool) {
             m.app_public_key.clone().unwrap_or_default(),
             effective_build(None, m.app_build),
         );
+        // DESIGN §532: `[tls] post_quantum`, antes del primer uso de TLS.
+        #[cfg(feature = "net-tls")]
+        if let Some(on) = m.tls_post_quantum {
+            ray_runtime::pqkx::set_default(on);
+        }
         let dirs = embed_dirs_of(&m);
         // M263: bajo `ray run` sin `ray dev`, la página sale del build embebido — si no existe
         // todavía, mejor decirlo que servir 404s.
@@ -7472,6 +7478,7 @@ pub(crate) fn configure_native_app_info(entry: &str) {
             m.app_public_key.clone().unwrap_or_default(),
             effective_build(None, m.app_build),
         );
+        crate::transpile::set_native_tls_post_quantum(m.tls_post_quantum);
     }
 }
 

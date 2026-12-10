@@ -1,9 +1,13 @@
-//! Los plazos de un socket sobreviven a `net.tls_upgrade` (IDEAS, «Nativo: los plazos de un socket
-//! no sobreviven a tls_upgrade»; visto en la revisión de db 0.12.0, DESIGN §533). El plazo es del
-//! HANDLE, y el handle conserva su número al subir a TLS. La VM lo cumplía; el binario nativo no:
-//! con fibras borraba los plazos al subir y la escritura que conduce el handshake esperaba sin
-//! plazo; sin fibras `set_read_timeout` no alcanzaba un handle TLS. Los tres motores deben dar la
-//! MISMA salida.
+//! Los plazos de un socket y el handshake TLS (DESIGN §534; visto en la revisión de db 0.12.0).
+//!
+//! El plazo es del HANDLE, y el handle conserva su número al subir a TLS. La VM lo cumplía; el
+//! binario nativo no: con fibras borraba los plazos al subir y la escritura que conduce el
+//! handshake esperaba sin plazo; sin fibras `set_read_timeout` no alcanzaba un handle TLS.
+//!
+//! Los tres motores no hacen lo mismo en la PRIMERA escritura, y la prueba lo dice en vez de
+//! esconderlo: la VM encola el texto y devuelve `Ok` (el handshake avanza en las lecturas); el
+//! binario nativo conduce el handshake en la escritura. Contra un servidor que calla, el plazo
+//! vence en la lectura en la VM y en la escritura en el nativo: mismo texto, mismo momento.
 #![cfg(feature = "net-tls")]
 
 use std::io::{Read, Write};
@@ -18,6 +22,29 @@ use rustls::pki_types::pem::PemObject;
 use rustls::pki_types::{CertificateDer, PrivateKeyDer};
 
 const BIN: &str = env!("CARGO_BIN_EXE_ray");
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Engine {
+    Vm,
+    NativeFibers,
+    NativeThreads,
+}
+
+const NATIVE: [Engine; 2] = [Engine::NativeFibers, Engine::NativeThreads];
+const ALL: [Engine; 3] = [Engine::Vm, Engine::NativeFibers, Engine::NativeThreads];
+
+fn rustc_available() -> bool {
+    let found = Command::new("rustc").arg("--version").output().map(|o| o.status.success()).unwrap_or(false);
+    assert!(found || std::env::var_os("CI").is_none(), "rustc no disponible bajo CI: falso verde");
+    found
+}
+
+fn test_server_config() -> Arc<rustls::ServerConfig> {
+    let certs: Vec<CertificateDer<'static>> =
+        CertificateDer::pem_slice_iter(include_bytes!("fixtures/tls_cert.pem")).collect::<Result<_, _>>().expect("certificado de prueba");
+    let key = PrivateKeyDer::from_pem_slice(include_bytes!("fixtures/tls_key.pem")).expect("clave de prueba");
+    Arc::new(rustls::ServerConfig::builder().with_no_client_auth().with_single_cert(certs, key).expect("config"))
+}
 
 /// Acepta conexiones TCP y no dice nada nunca: el handshake TLS del cliente no recibe respuesta.
 fn launch_silent_server() -> u16 {
@@ -34,10 +61,7 @@ fn launch_silent_server() -> u16 {
 
 /// Servidor TLS: completa el handshake, lee una línea y contesta `pong` tras `delay`.
 fn launch_slow_tls_server(delay: Duration) -> u16 {
-    let certs: Vec<CertificateDer<'static>> =
-        CertificateDer::pem_slice_iter(include_bytes!("fixtures/tls_cert.pem")).collect::<Result<_, _>>().expect("certificado de prueba");
-    let key = PrivateKeyDer::from_pem_slice(include_bytes!("fixtures/tls_key.pem")).expect("clave de prueba");
-    let config = Arc::new(rustls::ServerConfig::builder().with_no_client_auth().with_single_cert(certs, key).expect("config"));
+    let config = test_server_config();
     let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
     let port = listener.local_addr().unwrap().port();
     thread::spawn(move || {
@@ -53,28 +77,128 @@ fn launch_slow_tls_server(delay: Duration) -> u16 {
                 thread::sleep(delay);
                 let _ = tls.write_all(b"pong");
                 let _ = tls.flush();
-                // Mantener la conexión hasta que el cliente cierre.
-                let _ = tls.read(&mut buf);
+                let _ = tls.read(&mut buf); // hasta que el cliente cierre
             });
         }
     });
     port
 }
 
-/// El plazo puesto ANTES de subir a TLS acota el handshake: contra un servidor que calla, el
-/// programa falla en ese plazo en vez de esperar para siempre. Se imprimen por separado la
-/// escritura y la lectura, porque AHÍ los motores difieren (y la prueba lo dice, no lo esconde):
-/// la VM encola el texto y devuelve `Ok`, y es la lectura la que vence; el binario nativo conduce
-/// el handshake en la escritura, que es la que vence. El plazo de escritura, puesto también, no
-/// cambia nada: lo que se espera es al peer.
+/// Servidor TLS que atiende UNA conexión y devuelve lo que recibió hasta el cierre.
+fn launch_recording_tls_server() -> (u16, std::sync::mpsc::Receiver<Vec<u8>>) {
+    let config = test_server_config();
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+    let port = listener.local_addr().unwrap().port();
+    let (tx, rx) = std::sync::mpsc::channel();
+    thread::spawn(move || {
+        let Ok((mut sock, _)) = listener.accept() else { return };
+        let Ok(mut conn) = rustls::ServerConnection::new(config) else { return };
+        let mut tls = rustls::Stream::new(&mut conn, &mut sock);
+        let mut got = Vec::new();
+        let mut buf = [0u8; 256];
+        loop {
+            match tls.read(&mut buf) {
+                Ok(0) | Err(_) => break,
+                Ok(n) => got.extend_from_slice(&buf[..n]),
+            }
+        }
+        let _ = tx.send(got);
+    });
+    (port, rx)
+}
+
+/// Un programa ya preparado para correr en cada motor: el proyecto (con `net` por ruta, para el
+/// que usa `net/http`) y, para los nativos, su binario.
+struct Probe {
+    dir: PathBuf,
+}
+
+impl Probe {
+    fn new(tag: &str, source: &str) -> Probe {
+        let dir = std::env::temp_dir().join(format!("ray_tls_deadline_{tag}_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("src")).unwrap();
+        let net = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("packages/net");
+        std::fs::write(
+            dir.join("ray.toml"),
+            format!("[package]\nname = \"probe\"\nversion = \"0.1.0\"\n\n[dependencies]\nnet = \"path:{}\"\n", net.display()),
+        )
+        .unwrap();
+        std::fs::write(dir.join("src/main.ray"), source).unwrap();
+        Probe { dir }
+    }
+
+    /// La salida estándar del programa en `engine` con `args`. Un proceso que no termina en 60 s
+    /// se da por colgado, que es justo el fallo que se prueba.
+    fn run(&self, engine: Engine, args: &[String]) -> String {
+        let mut command = match engine {
+            Engine::Vm => {
+                let mut c = Command::new(BIN);
+                c.args(["run", "src/main.ray"]).current_dir(&self.dir);
+                c
+            }
+            native => {
+                let bin = self.dir.join(format!("client_{native:?}{}", std::env::consts::EXE_SUFFIX));
+                if !bin.exists() {
+                    let mut build = Command::new(BIN);
+                    build.args(["build", "--native", "src/main.ray", "-o"]).arg(&bin).current_dir(&self.dir);
+                    if native == Engine::NativeThreads {
+                        build.args(["--without", "mimalloc,ahash,fibers"]);
+                    }
+                    let built = build.output().unwrap();
+                    assert!(built.status.success(), "{native:?}: build --native: {}", String::from_utf8_lossy(&built.stderr));
+                }
+                Command::new(bin)
+            }
+        };
+        let ca = format!("{}/tests/fixtures/tls_ca.pem", env!("CARGO_MANIFEST_DIR"));
+        let mut child = command
+            .args(args)
+            .env("SSL_CERT_FILE", ca)
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .expect("lanza el programa");
+        let started = std::time::Instant::now();
+        while child.try_wait().unwrap().is_none() {
+            if started.elapsed() > Duration::from_secs(60) {
+                let _ = child.kill();
+                let _ = child.wait();
+                return "HUNG (killed after 60 s)\n".to_string();
+            }
+            thread::sleep(Duration::from_millis(50));
+        }
+        String::from_utf8_lossy(&child.wait_with_output().unwrap().stdout).into_owned()
+    }
+}
+
+impl Drop for Probe {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
+
+fn engines(all: &[Engine]) -> Vec<Engine> {
+    let native = rustc_available();
+    all.iter().copied().filter(|e| *e == Engine::Vm || native).collect()
+}
+
+/// `args`: puerto, plazo de lectura, plazo de escritura (0 = no se pone). Pone los plazos, sube a
+/// TLS e imprime por separado la escritura y, si fue bien, la lectura.
 const SILENT: &str = r#"import std/net;
 import std/time;
 
 fn main() -> int {
     let port = parse_int(args()[0]).unwrap_or(0);
+    let read_ms = parse_int(args()[1]).unwrap_or(0);
+    let write_ms = parse_int(args()[2]).unwrap_or(0);
     let h = net.tcp_connect("localhost", port).unwrap();
-    net.set_read_timeout(h, 800);
-    net.set_write_timeout(h, 30000);
+    if (read_ms > 0) {
+        net.set_read_timeout(h, read_ms);
+    }
+    if (write_ms > 0) {
+        net.set_write_timeout(h, write_ms);
+    }
     print(net.tls_upgrade(h, "localhost").is_ok());
     let start = time.now();
     let wrote = net.socket_write(h, "ping\n");
@@ -83,15 +207,49 @@ fn main() -> int {
         print("read: ${net.socket_read(h)}");
     }
     let elapsed = time.now() - start;
-    print("in time: ${elapsed >= 700 && elapsed < 10000}");
+    print("in time: ${elapsed >= 600 && elapsed < 15000}");
     close(h);
     0
 }
 "#;
 
+fn silent_run(probe: &Probe, engine: Engine, port: u16, read_ms: u32, write_ms: u32) -> String {
+    probe.run(engine, &[port.to_string(), read_ms.to_string(), write_ms.to_string()])
+}
+
+/// El plazo de lectura puesto ANTES de subir a TLS acota el handshake contra un servidor que
+/// calla, aunque haya un plazo de escritura mucho más largo.
+#[test]
+fn a_read_deadline_set_before_the_upgrade_bounds_the_tls_handshake() {
+    let port = launch_silent_server();
+    let probe = Probe::new("silent", SILENT);
+    for engine in engines(&ALL) {
+        let expected = if engine == Engine::Vm {
+            "true\nwrite: Result.Ok(5)\nread: Result.Err(read timeout)\nin time: true\n"
+        } else {
+            "true\nwrite: Result.Err(read timeout)\nin time: true\n"
+        };
+        assert_eq!(silent_run(&probe, engine, port, 800, 30000), expected, "{engine:?}");
+    }
+}
+
+/// En el binario nativo la escritura conduce el handshake, y el plazo de ESCRITURA es de la
+/// llamada entera: corta él si es el único o si vence antes que el de lectura. (La VM no espera
+/// en la escritura y sin plazo de lectura no tiene con qué cortar: no entra en esta prueba.)
+#[test]
+fn in_a_native_binary_the_write_deadline_bounds_a_write_that_drives_the_handshake() {
+    let port = launch_silent_server();
+    let probe = Probe::new("writefirst", SILENT);
+    for engine in engines(&NATIVE) {
+        let expected = "true\nwrite: Result.Err(write timeout)\nin time: true\n";
+        assert_eq!(silent_run(&probe, engine, port, 0, 800), expected, "{engine:?}, solo plazo de escritura");
+        assert_eq!(silent_run(&probe, engine, port, 30000, 800), expected, "{engine:?}, el de escritura vence antes");
+    }
+}
+
 /// Tras subir a TLS el plazo se puede QUITAR (la lectura espera la respuesta lenta) y PONER (la
 /// lectura vence): `set_read_timeout` alcanza un handle TLS. Los plazos van holgados: el servidor
-/// contesta a los 3 s y la prueba corre junto a compilaciones nativas.
+/// contesta a los 6 s y la prueba corre junto a compilaciones nativas.
 const ADJUST: &str = r#"import std/net;
 import std/time;
 
@@ -99,26 +257,26 @@ fn main() -> int {
     let port = parse_int(args()[0]).unwrap_or(0);
     // 1. Plazo puesto antes de subir, quitado después: la respuesta tarda más que el plazo.
     let a = net.tcp_connect("localhost", port).unwrap();
-    net.set_read_timeout(a, 1500);
+    net.set_read_timeout(a, 4000);
     let _ = net.tls_upgrade(a, "localhost").unwrap();
     let _ = net.socket_write(a, "ping\n").unwrap();
     net.set_read_timeout(a, 0);
     let start = time.now();
     print(net.socket_read(a));
-    print("waited: ${time.now() - start >= 2000}");
+    print("waited: ${time.now() - start >= 4500}");
     close(a);
     // 2. Sin plazo al subir, puesto después: la lectura vence.
     let b = net.tcp_connect("localhost", port).unwrap();
     let _ = net.tls_upgrade(b, "localhost").unwrap();
     let _ = net.socket_write(b, "ping\n").unwrap();
-    net.set_read_timeout(b, 800);
+    net.set_read_timeout(b, 1000);
     let again = time.now();
     print(net.socket_read(b));
-    print("gave up: ${time.now() - again < 2500}");
+    print("gave up: ${time.now() - again < 5000}");
     close(b);
     // 3. Plazo puesto antes de subir y dejado: sigue valiendo tras el handshake.
     let c = net.tcp_connect("localhost", port).unwrap();
-    net.set_read_timeout(c, 1500);
+    net.set_read_timeout(c, 4000);
     let _ = net.tls_upgrade(c, "localhost").unwrap();
     let _ = net.socket_write(c, "ping\n").unwrap();
     print(net.socket_read(c));
@@ -127,27 +285,60 @@ fn main() -> int {
 }
 "#;
 
+#[test]
+fn a_deadline_can_be_cleared_and_set_on_a_tls_handle() {
+    let port = launch_slow_tls_server(Duration::from_millis(6000));
+    let probe = Probe::new("adjust", ADJUST);
+    for engine in engines(&ALL) {
+        assert_eq!(
+            probe.run(engine, &[port.to_string()]),
+            "Result.Ok(pong)\nwaited: true\nResult.Err(read timeout)\ngave up: true\nResult.Err(read timeout)\n",
+            "{engine:?}"
+        );
+    }
+}
+
 /// El caso real que destapó todo: una petición HTTPS con plazo contra un servidor que acepta el
-/// TCP y no contesta al handshake. El cliente pone el plazo de lectura antes de cada lectura; en
-/// un binario nativo el handshake ocurre en la escritura de la petición, así que `net/http` lo
-/// deja puesto antes de escribir.
+/// TCP y no contesta al handshake, de un disparo y sobre una conexión persistente. `net/http`
+/// deja puesto el plazo antes de escribir la petición, y un plazo vencido en esa escritura no se
+/// toma por una conexión caída (no se reintenta: fallaría al doble del plazo).
 const HTTP: &str = r#"import net/http;
 import std/time;
 
 fn main() -> int {
-    let start = time.now();
+    let url = "https://localhost:${args()[0]}";
     let headers: Map<string, string> = Map.new();
-    let r = http.request_bytes("GET", "https://localhost:${args()[0]}/", b"", headers, 1500);
-    let elapsed = time.now() - start;
-    print("failed: ${r.is_err()}");
-    print("in time: ${elapsed >= 1000 && elapsed < 12000}");
+    let start = time.now();
+    let once = http.request_bytes("GET", url + "/", b"", headers, 1500);
+    let first = time.now() - start;
+    print("one shot failed: ${once.is_err()} in time: ${first >= 1000 && first < 12000}");
+    let c = http.connect(url).unwrap();
+    let again = time.now();
+    let kept = http.conn_request_bytes(c, "GET", "/", b"", headers, 1500);
+    let second = time.now() - again;
+    print("persistent failed: ${kept.is_err()} in time: ${second >= 1000 && second < 2800}");
     0
 }
 "#;
 
-/// Un cliente que escribe y cierra SIN leer. En el binario nativo la escritura conduce el
-/// handshake, así que los datos llegan.
-const WRITE_ONLY: &str = r#"import std/net;
+#[test]
+fn an_https_request_with_a_timeout_gives_up_on_a_server_that_never_answers_the_handshake() {
+    let port = launch_silent_server();
+    let probe = Probe::new("http", HTTP);
+    for engine in engines(&ALL) {
+        assert_eq!(
+            probe.run(engine, &[port.to_string()]),
+            "one shot failed: true in time: true\npersistent failed: true in time: true\n",
+            "{engine:?}"
+        );
+    }
+}
+
+/// En el binario nativo, lo que escribe un cliente que cierra sin leer LLEGA: la escritura
+/// conduce el handshake. (La VM encola y hoy lo pierde: está en IDEAS y no se asevera aquí.)
+#[test]
+fn a_native_client_that_writes_and_closes_without_reading_delivers_its_data() {
+    let probe = Probe::new("writeonly", r#"import std/net;
 
 fn main() -> int {
     let port = parse_int(args()[0]).unwrap_or(0);
@@ -156,146 +347,11 @@ fn main() -> int {
     close(h);
     0
 }
-"#;
-
-fn workdir(tag: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("ray_tls_deadline_{tag}_{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
-    dir
-}
-
-/// La salida del programa en cada motor: VM, nativo con fibras y nativo sin fibras. Un proceso que
-/// no termina en 60 s se da por colgado (es justo el fallo que se prueba).
-fn outputs(tag: &str, source: &str, port: u16) -> Vec<(String, String)> {
-    let dir = workdir(tag);
-    // Un proyecto con el paquete `net` por ruta, para el programa que usa `net/http`.
-    let net = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("packages/net");
-    std::fs::write(dir.join("ray.toml"), format!("[package]\nname = \"probe\"\nversion = \"0.1.0\"\n\n[dependencies]\nnet = \"path:{}\"\n", net.display())).unwrap();
-    std::fs::create_dir_all(dir.join("src")).unwrap();
-    let src = dir.join("src/main.ray");
-    std::fs::write(&src, source).unwrap();
-    let ca = format!("{}/tests/fixtures/tls_ca.pem", env!("CARGO_MANIFEST_DIR"));
-    let run = |label: &str, mut command: Command| -> (String, String) {
-        let mut child = command
-            .arg(port.to_string())
-            .env("SSL_CERT_FILE", &ca)
-            .stdout(std::process::Stdio::piped())
-            .stderr(std::process::Stdio::piped())
-            .spawn()
-            .expect("lanza el programa");
-        let started = std::time::Instant::now();
-        loop {
-            if child.try_wait().unwrap().is_some() {
-                break;
-            }
-            if started.elapsed() > Duration::from_secs(60) {
-                let _ = child.kill();
-                let _ = child.wait();
-                return (label.to_string(), "HUNG (killed after 60 s)\n".to_string());
-            }
-            thread::sleep(Duration::from_millis(50));
-        }
-        let out = child.wait_with_output().unwrap();
-        (label.to_string(), String::from_utf8_lossy(&out.stdout).into_owned())
-    };
-    let mut all = Vec::new();
-    let mut vm = Command::new(BIN);
-    vm.arg("run").arg("src/main.ray").current_dir(&dir);
-    all.push(run("VM", vm));
-    if Command::new("rustc").arg("--version").output().map(|o| !o.status.success()).unwrap_or(true) {
-        assert!(std::env::var_os("CI").is_none(), "rustc no disponible bajo CI: falso verde");
-        return all;
-    }
-    for (label, without) in [("nativo con fibras", None), ("nativo sin fibras", Some("mimalloc,ahash,fibers"))] {
-        let bin = dir.join(format!("client_{}{}", without.is_some(), std::env::consts::EXE_SUFFIX));
-        let mut build = Command::new(BIN);
-        build.args(["build", "--native", "src/main.ray", "-o"]).arg(&bin).current_dir(&dir);
-        if let Some(list) = without {
-            build.args(["--without", list]);
-        }
-        let built = build.output().unwrap();
-        assert!(built.status.success(), "{label}: build --native: {}", String::from_utf8_lossy(&built.stderr));
-        all.push(run(label, Command::new(&bin)));
-    }
-    let _ = std::fs::remove_dir_all(dir);
-    all
-}
-
-#[test]
-fn a_deadline_set_before_the_upgrade_bounds_the_tls_handshake() {
-    let port = launch_silent_server();
-    for (label, out) in outputs("silent", SILENT, port) {
-        let expected = if label == "VM" {
-            "true\nwrite: Result.Ok(5)\nread: Result.Err(read timeout)\nin time: true\n"
-        } else {
-            "true\nwrite: Result.Err(read timeout)\nin time: true\n"
-        };
-        assert_eq!(out, expected, "{label}");
-    }
-}
-
-#[test]
-fn a_deadline_can_be_cleared_and_set_on_a_tls_handle() {
-    let port = launch_slow_tls_server(Duration::from_millis(3000));
-    for (label, out) in outputs("adjust", ADJUST, port) {
-        assert_eq!(
-            out, "Result.Ok(pong)\nwaited: true\nResult.Err(read timeout)\ngave up: true\nResult.Err(read timeout)\n",
-            "{label}"
-        );
-    }
-}
-
-#[test]
-fn an_https_request_with_a_timeout_gives_up_on_a_server_that_never_answers_the_handshake() {
-    let port = launch_silent_server();
-    for (label, out) in outputs("http", HTTP, port) {
-        assert_eq!(out, "failed: true\nin time: true\n", "{label}");
-    }
-}
-
-/// Servidor TLS que guarda lo que recibe de la primera conexión.
-fn launch_recording_tls_server() -> (u16, std::sync::mpsc::Receiver<Vec<u8>>) {
-    let certs: Vec<CertificateDer<'static>> =
-        CertificateDer::pem_slice_iter(include_bytes!("fixtures/tls_cert.pem")).collect::<Result<_, _>>().expect("certificado de prueba");
-    let key = PrivateKeyDer::from_pem_slice(include_bytes!("fixtures/tls_key.pem")).expect("clave de prueba");
-    let config = Arc::new(rustls::ServerConfig::builder().with_no_client_auth().with_single_cert(certs, key).expect("config"));
-    let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
-    let port = listener.local_addr().unwrap().port();
-    let (tx, rx) = std::sync::mpsc::channel();
-    thread::spawn(move || {
-        for mut sock in listener.incoming().flatten() {
-            let Ok(mut conn) = rustls::ServerConnection::new(config.clone()) else { continue };
-            let mut tls = rustls::Stream::new(&mut conn, &mut sock);
-            let mut got = Vec::new();
-            let mut buf = [0u8; 256];
-            loop {
-                match tls.read(&mut buf) {
-                    Ok(0) | Err(_) => break,
-                    Ok(n) => got.extend_from_slice(&buf[..n]),
-                }
-            }
-            let _ = tx.send(got);
-        }
-    });
-    (port, rx)
-}
-
-/// En el binario nativo, lo que escribe un cliente que cierra sin leer LLEGA: la escritura
-/// conduce el handshake. (La VM encola y hoy lo pierde: está en IDEAS, no se asevera aquí.)
-#[test]
-fn a_native_client_that_writes_and_closes_without_reading_delivers_its_data() {
-    if Command::new("rustc").arg("--version").output().map(|o| !o.status.success()).unwrap_or(true) {
-        assert!(std::env::var_os("CI").is_none(), "rustc no disponible bajo CI: falso verde");
-        return;
-    }
-    let (port, received) = launch_recording_tls_server();
-    for (label, out) in outputs("writeonly", WRITE_ONLY, port) {
+"#);
+    for engine in engines(&NATIVE) {
+        let (port, received) = launch_recording_tls_server();
+        assert_eq!(probe.run(engine, &[port.to_string()]), "Result.Ok(31)\n", "{engine:?}");
         let got = received.recv_timeout(Duration::from_secs(20)).unwrap_or_default();
-        if label == "VM" {
-            continue; // la VM pierde estos datos hoy (IDEAS); solo se vacía su conexión del canal
-        }
-        assert_eq!(out, "Result.Ok(31)\n", "{label}");
-        assert_eq!(String::from_utf8_lossy(&got), "hello from a write-only client\n", "{label}");
+        assert_eq!(String::from_utf8_lossy(&got), "hello from a write-only client\n", "{engine:?}");
     }
 }

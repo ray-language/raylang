@@ -25048,20 +25048,23 @@ seguido de `net.tls_upgrade(h, host)` funcionaba en la VM y no en el binario nat
 
 1. Los plazos del handle no se tocan al subir a TLS: el handle conserva su número y el plazo
    es suyo, como en la VM. Si la subida falla, el handle ya no existe y sus plazos se sueltan.
-2. Con fibras, una escritura sobre una sesión que aún negocia conduce primero el handshake
-   (`TlsStream::handshake_wait`) y después escribe bajo el plazo de escritura. El handshake
-   —esperar a que el peer conteste— lo acota el plazo de LECTURA del handle (`read timeout`);
-   si no lo hay, el de escritura (`write timeout`); sin ninguno, espera. Cada plazo acota lo
-   suyo: el de lectura no limita el envío de los datos.
-3. Sin fibras (sockets bloqueantes con SO_RCVTIMEO y SO_SNDTIMEO), los dos `set_*_timeout`
-   alcanzan el socket de un handle TLS —con `try_lock`: si otra tarea está leyendo de esa
-   sesión no se hace nada, como antes, en vez de quedarse esperando—; una lectura vencida da
-   `read timeout`, y una escritura vencida da `read timeout` si el handshake seguía en curso y
-   `write timeout` si no.
-4. `net/http` (net 0.18.3) deja puesto el plazo de la petición ANTES de escribirla. Lo ponía
-   solo antes de cada lectura, y en un binario nativo el handshake ocurre en la escritura: una
-   petición HTTPS con `timeout_millis` contra un servidor que aceptaba el TCP y callaba se
-   quedaba colgada (reproducido; la VM fallaba a su plazo).
+2. La escritura de un handle TLS va por una sola función del runtime,
+   `TlsStream::write_all_deadlines`, con una regla: si la sesión aún negocia se conduce antes
+   el handshake; el plazo de ESCRITURA es de la llamada entera (handshake + cifrar y vaciar los
+   datos) y el de LECTURA acota además el handshake, que es esperar al peer. Corta el que venza
+   antes y el error dice cuál (`read timeout` o `write timeout`); sin ninguno, espera.
+3. Sin fibras (sockets bloqueantes con SO_RCVTIMEO y SO_SNDTIMEO) la misma función aplica la
+   misma regla: como SO_SNDTIMEO no acota el `recv` del handshake, si el plazo de escritura es
+   el único o el menor se le presta al socket como plazo de lectura mientras dura el handshake
+   y se repone después. Los dos `set_*_timeout` alcanzan el socket de un handle TLS —con
+   `try_lock`: si otra tarea está leyendo de esa sesión no se hace nada, como antes, en vez de
+   quedarse esperando—, y una lectura vencida da `read timeout`.
+4. `net/http` (net 0.18.3) deja puesto el plazo de la petición ANTES de escribirla, en sus
+   cuatro caminos de envío. Lo ponía solo antes de cada lectura, y en un binario nativo el
+   handshake ocurre en la escritura: una petición HTTPS con `timeout_millis` contra un servidor
+   que aceptaba el TCP y callaba se quedaba colgada (reproducido; la VM fallaba a su plazo). Y
+   sobre una conexión persistente, un plazo vencido en la escritura ya no se toma por una
+   conexión caída, que se reintentaba y fallaba al doble del plazo.
 
 **La VM y el nativo no hacen lo mismo en la primera escritura, y el que acierta es el nativo.**
 En la VM una escritura sobre una sesión que aún negocia encola el texto en rustls y devuelve
@@ -25075,16 +25078,18 @@ Consecuencia visible, documentada en MANUAL: contra un servidor que calla, el er
 `read timeout` lo devuelve la LECTURA en la VM y la ESCRITURA en el nativo. Mismo texto, mismo
 momento, otra llamada. La prueba imprime las dos por separado y exige a cada motor lo suyo.
 
-**Probado.** `tests/tls_deadline_cli.rs`, en la VM, el nativo con fibras y el nativo sin
-fibras: (1) contra un servidor que acepta TCP y calla, con plazo de lectura de 0,8 s y de
-escritura de 30 s, el programa falla a los 0,8 s con `read timeout`; (2) contra un servidor
-TLS que contesta a los 3 s, el plazo se puede quitar, poner después de subir o dejar puesto;
-(3) una petición HTTPS con plazo contra el servidor que calla falla a su plazo en los tres;
-(4) un cliente nativo que escribe y cierra sin leer entrega sus datos. Antes del arreglo el
-nativo con fibras se colgaba en (1) y (3) y perdía el plazo en (2). Además:
-`connect_tls_timeout` de `db/postgres` y `db/mongo` contra servidores que callan corta a
-~505 ms en los tres motores; pasan las suites de TLS, red, web, gRPC, correo, `db` y las del
-backend nativo.
+**Probado.** `tests/tls_deadline_cli.rs`, cinco pruebas. En la VM, el nativo con fibras y el
+nativo sin fibras: contra un servidor que acepta TCP y calla, con plazo de lectura de 0,8 s y
+de escritura de 30 s, el programa falla a los 0,8 s con `read timeout`; contra un servidor TLS
+que contesta a los 6 s, el plazo se puede quitar, poner después de subir o dejar puesto; una
+petición HTTPS con plazo contra el servidor que calla falla a su plazo, de un disparo y sobre
+una conexión persistente. Solo en los dos nativos (la VM no espera en la escritura): con el
+plazo de escritura solo, o menor que el de lectura, la escritura falla a ese plazo con
+`write timeout`; y un cliente que escribe y cierra sin leer entrega sus datos. Antes del
+arreglo el nativo con fibras se colgaba en la primera y en la de HTTPS y perdía el plazo en la
+segunda. Además: `connect_tls_timeout` de `db/postgres` y `db/mongo` contra servidores que
+callan corta a ~505 ms en los tres motores; pasan las suites de TLS, red, HTTP, web, gRPC,
+correo, `db` y las del backend nativo.
 
 **Coste.** Una comprobación (`is_handshaking`) por escritura TLS con fibras. Medido con un
 cliente nativo que hace 200 000 escrituras de 64 octetos: sin diferencia frente a la 1.27.131.
@@ -25094,23 +25099,29 @@ sin saberlo empieza a recibirlo. Un plazo de lectura muy corto (de sondeo) puest
 primera escritura puede hacerla fallar con `read timeout` si el handshake no ha terminado;
 reintentar la escritura continúa el handshake.
 
-**Revisión** (dos tandas, con triage).
+**Revisión** (tres tandas, con triage).
 - Primera versión: acotaba la escritura ENTERA con el plazo de lectura y lo ignoraba si había
   uno de escritura. Reproducido (cortaba a los 2,5 s con `write timeout` en vez de a los
-  0,4 s) y rehecho como el punto 2.
+  0,4 s).
 - La prueba mezclaba el error de la escritura y el de la lectura y tapaba la diferencia con la
   VM: ahora la muestra.
 - Segunda tanda: el cliente `net/http` nativo seguía colgándose (reproducido) → punto 4. El
   revisor decía que en main un plazo de escritura cortaba ese caso; probada la 1.27.131
   publicada, también se colgaba (el plazo de escritura se borraba igual al subir).
+- Tercera tanda: la segunda versión daba al handshake el plazo de lectura y a los datos uno de
+  escritura NUEVO, así que un plazo de escritura menor no cortaba y una escritura podía durar
+  el doble. Se rehízo como la regla del punto 2, en una función del runtime en vez de en el
+  texto emitido, y se comprobó con una matriz de plazos en los dos nativos: el único caso que
+  no coincidía (sin fibras, lectura larga y escritura corta) se corrigió prestando el plazo.
+  En `net/http`, el camino de streaming sobre conexión persistente no ponía el plazo, y el de
+  petición trataba el plazo vencido como conexión caída.
 - Sin fibras, poner un plazo podía quedarse bloqueado tras una lectura en curso (`try_lock`).
   Los plazos de una subida fallida no se soltaban, tampoco si fallaba duplicar el socket.
-- `finish_handshake` reutiliza `handshake_wait`.
 - Sin tocar: `tls_peer_cert`, `tls_alpn` y `tls_peer_chain` conducen el handshake con su tope
-  de 10 s, no con el plazo del handle; con `try_lock`, un cambio de plazo sobre una sesión
-  ocupada no surte efecto; los clientes de otros paquetes que escriben primero tras un
-  `tls_connect` sin plazo de lectura (WebSocket, HTTP/2, gRPC) siguen sin acotar ese handshake
-  en nativo.
+  de 10 s, no con el plazo del handle (sin fibras, si vence antes el plazo del socket, dan el
+  mismo `TLS handshake timeout`); con `try_lock`, un cambio de plazo sobre una sesión ocupada
+  no surte efecto; los clientes de otros paquetes que escriben primero tras un `tls_connect`
+  sin plazo de lectura (WebSocket, HTTP/2, gRPC) siguen sin acotar ese handshake en nativo.
 
 **El paquete `db`** no cambia de código: desde la 0.12.0 pone el plazo después de subir a
 TLS, que funciona con el runtime de antes y con este. Su documentación deja de hablar de un

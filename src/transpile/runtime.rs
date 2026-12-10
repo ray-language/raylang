@@ -1640,23 +1640,18 @@ pub(super) fn emit_runtime_features(out: &mut String, t: &mut Transpiler) {
             // vencido → "read timeout", byte-idéntico a la VM.
             (
                 "if let Some(__t) = __ray_tls_get(h) { let to = __ray_rd_to(h); let mut buf = __ray_ctx(|c| std::mem::take(&mut c.tls_buf)); if buf.len() < 65536 { buf.resize(65536, 0); } let mut __g = __t.lock().unwrap_or_else(|e| e.into_inner()); let r = __g.read_wait(&mut buf[..], to); drop(__g); let out = match r { Ok(n) => Ok(Rc::<[u8]>::from(&buf[..n])), Err(e) if e.kind() == std::io::ErrorKind::TimedOut => Err(Rc::<str>::from(\"read timeout\")), Err(e) => Err(Rc::<str>::from(e.to_string())) }; __ray_ctx(|c| c.tls_buf = buf); return out; } ",
-                // El handshake lo conduce la primera E/S. Si es una escritura, primero se conduce el
-                // handshake —es esperar a que el peer conteste— y después se escribe bajo el plazo
-                // de escritura. El handshake lo acota el plazo de LECTURA del handle (vencido →
-                // "read timeout"); si no lo hay, el de escritura ("write timeout"); sin ninguno,
-                // espera lo que haga falta. Conducirlo aquí es lo que hace que un cliente que
-                // escribe y cierra sin leer entregue sus datos (DESIGN §534).
-                "if let Some(__t) = __ray_tls_get(h) { let mut __g = __t.lock().unwrap_or_else(|e| e.into_inner()); let wr = __ray_wr_to(h); if __g.is_handshaking() { let rd = __ray_rd_to(h); if let Err(e) = __g.handshake_wait(if rd > 0 { rd } else { wr }) { return Err(if e.kind() == std::io::ErrorKind::TimedOut { Rc::<str>::from(if rd > 0 { \"read timeout\" } else { \"write timeout\" }) } else { Rc::<str>::from(e.to_string()) }); } } return match __g.write_all_wait_timeout(bytes, wr) { Ok(()) => Ok(bytes.len() as i64), Err(e) if e.kind() == std::io::ErrorKind::TimedOut => Err(Rc::<str>::from(\"write timeout\")), Err(e) => Err(Rc::<str>::from(e.to_string())) }; } ",
+                // La regla de plazos de una escritura TLS vive en `TlsStream::write_all_deadlines`: si la
+                // sesión aún negocia conduce antes el handshake; el plazo de escritura es de la
+                // llamada entera y el de lectura acota además el handshake (DESIGN §534).
+                "if let Some(__t) = __ray_tls_get(h) { let mut __g = __t.lock().unwrap_or_else(|e| e.into_inner()); return match __g.write_all_deadlines(bytes, __ray_rd_to(h), __ray_wr_to(h)) { Ok(()) => Ok(bytes.len() as i64), Err(ray_runtime::tls::WriteFail::ReadTimeout) => Err(Rc::<str>::from(\"read timeout\")), Err(ray_runtime::tls::WriteFail::WriteTimeout) => Err(Rc::<str>::from(\"write timeout\")), Err(ray_runtime::tls::WriteFail::Io(e)) => Err(Rc::<str>::from(e.to_string())) }; } ",
             )
         } else if t.needs_rt_tls {
             (
                 // Sockets bloqueantes: el SO_RCVTIMEO vencido llega como WouldBlock/TimedOut → el mismo
                 // "read timeout" que la VM (antes salía el texto del sistema operativo).
                 "if let Some(__t) = __ray_tls_get(h) { let mut __g = __t.lock().unwrap(); return __RAY_RDBUF.with(|__b| { let mut buf = __b.borrow_mut(); match __g.read(&mut buf[..]) { Ok(n) => Ok(Rc::<[u8]>::from(&buf[..n])), Err(e) if e.kind() == std::io::ErrorKind::WouldBlock || e.kind() == std::io::ErrorKind::TimedOut => Err(Rc::<str>::from(\"read timeout\")), Err(e) => Err(Rc::<str>::from(e.to_string())) } }); } ",
-                // Sockets bloqueantes: si la escritura vence con el handshake AÚN en curso, lo que venció
-                // es la espera al peer (SO_RCVTIMEO) → "read timeout"; con el handshake hecho, es el
-                // SO_SNDTIMEO → "write timeout". Se mira DESPUÉS del fallo, no antes.
-                "if let Some(__t) = __ray_tls_get(h) { let mut __g = __t.lock().unwrap(); return match __g.write_all(bytes) { Ok(()) => Ok(bytes.len() as i64), Err(e) if e.kind() == std::io::ErrorKind::WouldBlock || e.kind() == std::io::ErrorKind::TimedOut => Err(Rc::<str>::from(if __g.is_handshaking() { \"read timeout\" } else { \"write timeout\" })), Err(e) => Err(Rc::<str>::from(e.to_string())) }; } ",
+                // La misma función con sockets bloqueantes: los plazos son los del socket.
+                "if let Some(__t) = __ray_tls_get(h) { let mut __g = __t.lock().unwrap(); return match __g.write_all_deadlines(bytes, 0, 0) { Ok(()) => Ok(bytes.len() as i64), Err(ray_runtime::tls::WriteFail::ReadTimeout) => Err(Rc::<str>::from(\"read timeout\")), Err(ray_runtime::tls::WriteFail::WriteTimeout) => Err(Rc::<str>::from(\"write timeout\")), Err(ray_runtime::tls::WriteFail::Io(e)) => Err(Rc::<str>::from(e.to_string())) }; } ",
             )
         } else {
             ("", "")

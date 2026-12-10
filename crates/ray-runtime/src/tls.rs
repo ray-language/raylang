@@ -334,25 +334,62 @@ mod imp {
         }
     }
 
+    /// Las configs de cliente NO reanudan sesiones: cada conexión hace el handshake entero. Así el
+    /// certificado se verifica en cada conexión y `tls_peer_cert` / `tls_peer_chain` devuelven el que
+    /// el servidor presenta AHORA (una sesión reanudada devuelve el de la original: un monitor de
+    /// certificados vería el viejo tras una rotación); y rustls no guarda por nombre de servidor el
+    /// grupo de intercambio elegido, que dejaría sin híbrido post-cuántico las conexiones posteriores
+    /// a un nombre que una vez negoció en clásico (DESIGN §532).
+    fn client_resumption() -> rustls::client::Resumption {
+        rustls::client::Resumption::disabled()
+    }
+
     /// Config de cliente: raíces de Mozilla + (como curl) los certificados extra de `SSL_CERT_FILE` (una CA
-    /// propia o —en pruebas— una autofirmada). Espeja `tls_client_config` de la VM (mismo comportamiento).
-    fn client_config() -> Arc<rustls::ClientConfig> {
-        let mut roots = rustls::RootCertStore::empty();
-        roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
-        if let Ok(path) = std::env::var("SSL_CERT_FILE") {
-            use rustls::pki_types::pem::PemObject;
-            if let Ok(certs) = rustls::pki_types::CertificateDer::pem_file_iter(&path) {
-                for cert in certs.flatten() {
-                    let _ = roots.add(cert);
+    /// propia o —en pruebas— una autofirmada). Es la de la VM y la del nativo.
+    pub fn client_config() -> Arc<rustls::ClientConfig> {
+        // Una sola por proceso: las raíces no se reparsean en cada conexión. `SSL_CERT_FILE` se lee
+        // aquí, en el primer uso de TLS del proceso.
+        static C: std::sync::OnceLock<Arc<rustls::ClientConfig>> = std::sync::OnceLock::new();
+        C.get_or_init(|| {
+            let mut roots = rustls::RootCertStore::empty();
+            roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
+            if let Ok(path) = std::env::var("SSL_CERT_FILE") {
+                use rustls::pki_types::pem::PemObject;
+                let mut added = 0;
+                if let Ok(certs) = rustls::pki_types::CertificateDer::pem_file_iter(&path) {
+                    for cert in certs.flatten() {
+                        if roots.add(cert).is_ok() {
+                            added += 1;
+                        }
+                    }
+                }
+                // Se lee una sola vez: un archivo que no está o no trae certificados se queda así
+                // hasta reiniciar, y sin aviso el síntoma sería un `UnknownIssuer` sin explicación.
+                if added == 0 && !path.is_empty() {
+                    eprintln!("warning: SSL_CERT_FILE={path:?} could not be read or holds no certificate; only the built-in roots are trusted");
                 }
             }
-        }
-        Arc::new(rustls::ClientConfig::builder().with_root_certificates(roots).with_no_client_auth())
+            let mut cfg = crate::pqkx::client_builder().with_root_certificates(roots).with_no_client_auth();
+            cfg.resumption = client_resumption();
+            Arc::new(cfg)
+        })
+        .clone()
+    }
+
+    /// La config por defecto ofreciendo ALPN `h2`. Cacheada.
+    pub fn h2_client_config() -> Arc<rustls::ClientConfig> {
+        static C: std::sync::OnceLock<Arc<rustls::ClientConfig>> = std::sync::OnceLock::new();
+        C.get_or_init(|| {
+            let mut cfg = (*client_config()).clone();
+            cfg.alpn_protocols = vec![b"h2".to_vec()];
+            Arc::new(cfg)
+        })
+        .clone()
     }
 
     /// Config de servidor a partir de los PEM de la cadena de certificados y la clave privada. No se cachea
-    /// (cada servidor puede tener su propio certificado). Espeja `tls_server_config` de la VM.
-    fn server_config(cert_pem: &str, key_pem: &str, alpn: Vec<Vec<u8>>) -> Result<Arc<rustls::ServerConfig>, String> {
+    /// (cada servidor puede tener su propio certificado). Es la de la VM y la del nativo.
+    pub fn server_config(cert_pem: &str, key_pem: &str, alpn: Vec<Vec<u8>>) -> Result<Arc<rustls::ServerConfig>, String> {
         use rustls::pki_types::pem::PemObject;
         let certs: Vec<rustls::pki_types::CertificateDer<'static>> =
             rustls::pki_types::CertificateDer::pem_slice_iter(cert_pem.as_bytes())
@@ -363,7 +400,7 @@ mod imp {
         }
         let key = rustls::pki_types::PrivateKeyDer::from_pem_slice(key_pem.as_bytes())
             .map_err(|e| crate::tls::pem_path_hint("key", key_pem).unwrap_or_else(|| format!("invalid private key: {e}")))?;
-        let mut cfg = rustls::ServerConfig::builder()
+        let mut cfg = crate::pqkx::server_builder()
             .with_no_client_auth()
             .with_single_cert(certs, key)
             .map_err(|e| e.to_string())?;
@@ -384,21 +421,9 @@ mod imp {
     /// Como [`connect`] pero ofreciendo ALPN `h2` (HTTP/2). Completa el handshake (bloqueante) para poder
     /// exigir que el servidor negocie `h2`; si no, error.
     pub fn connect_h2(host: &str, port: i64) -> Result<TlsStream, String> {
-        let mut roots = rustls::RootCertStore::empty();
-        roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
-        if let Ok(path) = std::env::var("SSL_CERT_FILE") {
-            use rustls::pki_types::pem::PemObject;
-            if let Ok(certs) = rustls::pki_types::CertificateDer::pem_file_iter(&path) {
-                for cert in certs.flatten() {
-                    let _ = roots.add(cert);
-                }
-            }
-        }
-        let mut cfg = rustls::ClientConfig::builder().with_root_certificates(roots).with_no_client_auth();
-        cfg.alpn_protocols = vec![b"h2".to_vec()];
         let sn = rustls::pki_types::ServerName::try_from(host.to_string())
             .map_err(|_| format!("invalid server name for TLS: {host}"))?;
-        let mut conn = rustls::ClientConnection::new(Arc::new(cfg), sn).map_err(|e| e.to_string())?;
+        let mut conn = rustls::ClientConnection::new(h2_client_config(), sn).map_err(|e| e.to_string())?;
         let mut sock = TcpStream::connect((host, port as u16)).map_err(|e| e.to_string())?;
         while conn.is_handshaking() {
             conn.complete_io(&mut sock).map_err(|e| handshake_eof(e, true).to_string())?;
@@ -454,13 +479,12 @@ mod imp {
     pub fn insecure_client_config() -> Arc<rustls::ClientConfig> {
         static C: std::sync::OnceLock<Arc<rustls::ClientConfig>> = std::sync::OnceLock::new();
         C.get_or_init(|| {
-            let provider = Arc::new(rustls::crypto::ring::default_provider());
-            let cfg = rustls::ClientConfig::builder_with_provider(provider.clone())
-                .with_safe_default_protocol_versions()
-                .expect("the ring provider supports the default protocol versions")
+            let provider = crate::pqkx::provider();
+            let mut cfg = crate::pqkx::client_builder()
                 .dangerous()
                 .with_custom_certificate_verifier(Arc::new(NoVerify(provider)))
                 .with_no_client_auth();
+            cfg.resumption = client_resumption();
             Arc::new(cfg)
         })
         .clone()
@@ -475,31 +499,24 @@ mod imp {
         let alpn = super::parse_alpn(protocols)?;
         let mut cfg = if insecure {
             (*insecure_client_config()).clone()
+        } else if ca_pem.trim().is_empty() {
+            // Las raíces de siempre: un clon de la config compartida (no reanuda sesiones).
+            (*client_config()).clone()
         } else {
+            use rustls::pki_types::pem::PemObject;
             let mut roots = rustls::RootCertStore::empty();
-            if ca_pem.trim().is_empty() {
-                roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
-                if let Ok(path) = std::env::var("SSL_CERT_FILE") {
-                    use rustls::pki_types::pem::PemObject;
-                    if let Ok(certs) = rustls::pki_types::CertificateDer::pem_file_iter(&path) {
-                        for cert in certs.flatten() {
-                            let _ = roots.add(cert);
-                        }
-                    }
-                }
-            } else {
-                use rustls::pki_types::pem::PemObject;
-                let mut added = 0;
-                for cert in rustls::pki_types::CertificateDer::pem_slice_iter(ca_pem.as_bytes()) {
-                    let cert = cert.map_err(|e| format!("invalid CA certificate (PEM): {e}"))?;
-                    roots.add(cert).map_err(|e| format!("invalid CA certificate: {e}"))?;
-                    added += 1;
-                }
-                if added == 0 {
-                    return Err("the CA text holds no PEM certificate (pass the PEM text, not a path)".to_string());
-                }
+            let mut added = 0;
+            for cert in rustls::pki_types::CertificateDer::pem_slice_iter(ca_pem.as_bytes()) {
+                let cert = cert.map_err(|e| format!("invalid CA certificate (PEM): {e}"))?;
+                roots.add(cert).map_err(|e| format!("invalid CA certificate: {e}"))?;
+                added += 1;
             }
-            rustls::ClientConfig::builder().with_root_certificates(roots).with_no_client_auth()
+            if added == 0 {
+                return Err("the CA text holds no PEM certificate (pass the PEM text, not a path)".to_string());
+            }
+            let mut own = crate::pqkx::client_builder().with_root_certificates(roots).with_no_client_auth();
+            own.resumption = client_resumption();
+            own
         };
         cfg.alpn_protocols = alpn;
         Ok(Arc::new(cfg))
@@ -549,10 +566,73 @@ mod imp {
         let conn = rustls::ServerConnection::new(cfg).map_err(|e| e.to_string())?;
         Ok(TlsStream::Server(rustls::StreamOwned::new(conn, sock)))
     }
+
+    #[cfg(test)]
+    mod tests {
+        /// Un handshake en memoria contra `server`; devuelve si fue completo o reanudado.
+        fn handshake_kind(client: std::sync::Arc<rustls::ClientConfig>, server: std::sync::Arc<rustls::ServerConfig>) -> rustls::HandshakeKind {
+            let name = rustls::pki_types::ServerName::try_from("localhost").unwrap();
+            let mut client = rustls::ClientConnection::new(client, name).unwrap();
+            let mut server = rustls::ServerConnection::new(server).unwrap();
+            // Unas vueltas de más tras el handshake: el servidor manda sus tickets después.
+            for _ in 0..12 {
+                let mut wire = Vec::new();
+                while client.wants_write() {
+                    client.write_tls(&mut wire).unwrap();
+                }
+                if !wire.is_empty() {
+                    server.read_tls(&mut &wire[..]).unwrap();
+                    server.process_new_packets().unwrap();
+                }
+                let mut wire = Vec::new();
+                while server.wants_write() {
+                    server.write_tls(&mut wire).unwrap();
+                }
+                if !wire.is_empty() {
+                    client.read_tls(&mut &wire[..]).unwrap();
+                    client.process_new_packets().unwrap();
+                }
+            }
+            assert!(!client.is_handshaking(), "el handshake no terminó");
+            client.handshake_kind().expect("handshake terminado")
+        }
+
+        /// El servidor es UNO para las dos conexiones (reparte tickets y los aceptaría): si la
+        /// segunda no reanuda es porque el cliente no lo intenta.
+        #[test]
+        fn a_reconnection_does_a_full_handshake_and_never_resumes() {
+            let server = super::server_config(
+                include_str!("../../../tests/fixtures/tls_cert.pem"),
+                include_str!("../../../tests/fixtures/tls_key.pem"),
+                Vec::new(),
+            )
+            .unwrap();
+            let client = super::insecure_client_config();
+            for attempt in 0..3 {
+                assert_eq!(handshake_kind(client.clone(), server.clone()), rustls::HandshakeKind::Full, "conexión {attempt}");
+            }
+            // Y la prueba de que el montaje detecta una reanudación: con el almacén por defecto de
+            // rustls la segunda conexión SÍ reanuda.
+            let mut resuming = (*client).clone();
+            resuming.resumption = rustls::client::Resumption::in_memory_sessions(8);
+            let resuming = std::sync::Arc::new(resuming);
+            assert_eq!(handshake_kind(resuming.clone(), server.clone()), rustls::HandshakeKind::Full);
+            assert_eq!(handshake_kind(resuming, server), rustls::HandshakeKind::Resumed);
+        }
+
+        #[test]
+        fn every_default_client_config_shares_the_cached_base() {
+            let base = super::client_config();
+            assert!(std::sync::Arc::ptr_eq(&base, &super::client_config()));
+            assert_eq!(super::h2_client_config().alpn_protocols, vec![b"h2".to_vec()]);
+            assert!(base.alpn_protocols.is_empty());
+
+        }
+    }
 }
 
 #[cfg(feature = "tls")]
-pub use imp::{accept, accept_alpn, client_config_opts, connect, connect_h2, connect_opts, insecure_client_config, upgrade, upgrade_insecure, TlsStream};
+pub use imp::{accept, accept_alpn, server_config, client_config, client_config_opts, h2_client_config, connect, connect_h2, connect_opts, insecure_client_config, upgrade, upgrade_insecure, TlsStream};
 
 // --- Stubs sin la feature `tls` (el binario compila sin rustls; el consumidor no los alcanza) ---
 #[cfg(not(feature = "tls"))]

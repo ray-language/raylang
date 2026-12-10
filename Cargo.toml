@@ -54,7 +54,7 @@ ui = ["ray-runtime/ui"]
 # rustls). El *stub* de slim/wasm sigue en `builtins.rs` (rama `not(net-tls)`).
 # (M100: `ray-runtime` dejó de ser opcional — el primitivo de procesos vive ahí y es del núcleo;
 # sin features extra el crate no arrastra ninguna dependencia → el build slim queda igual.)
-net-tls = ["ray-runtime/crypto", "ray-runtime/x509", "ray-runtime/tls", "dep:rustls", "dep:webpki-roots", "dep:rustls-pki-types"]
+net-tls = ["ray-runtime/crypto", "ray-runtime/x509", "ray-runtime/tls", "dep:rustls"]
 # M89.3: la carga de librerías nativas (extern/FFI, libloading) tras una feature (activa por
 # defecto). El slim sin ella tiene la propiedad "no puede cargar código nativo" (contenedores
 # endurecidos); un `extern fn` chequea igual y su llamada da un error de ejecución claro.
@@ -110,12 +110,10 @@ ray-runtime = { path = "crates/ray-runtime", default-features = false, features 
 # (oráculo intacto). No en wasm (no hay allocador de sistema que reemplazar y necesita C).
 mimalloc = { version = "0.1", default-features = false }
 # M19.4 — TLS. ÚNICA excepción a la invariante cero-deps (decisión §28.4): la criptografía no se
-# implementa a mano. `rustls` con el proveedor `ring` (Rust+C portable, sin cmake/OpenSSL) + las raíces
-# de confianza de Mozilla (`webpki-roots`) para verificar certificados de servidor.
-rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"], optional = true }
-webpki-roots = { version = "0.26", optional = true }
-# Para leer certificados PEM (SSL_CERT_FILE): la feature `std` de los tipos de rustls (ya en el árbol).
-rustls-pki-types = { version = "1", features = ["std"], optional = true }
+# implementa a mano. `rustls` con el proveedor `ring` (Rust+C portable, sin cmake/OpenSSL). Las raíces
+# de confianza de Mozilla (`webpki-roots`) y la lectura de PEM las declara `ray-runtime`, que es quien
+# arma toda configuración TLS (DESIGN §532).
+rustls = { version = "0.23.46", default-features = false, features = ["ring", "std", "tls12"], optional = true }
 # M43 — cripto de PRODUCCIÓN (SHA/HMAC/Ed25519/AEAD): se movió a `ray-runtime` (feature `crypto`) en P2.b
 # → mismo código que el binario transpilado. `ring` ya no se declara directo aquí (llega vía ray-runtime +
 # transitivo de rustls). Las implementaciones en raylang (`examples/web/*.ray`) se conservan como DEMO.

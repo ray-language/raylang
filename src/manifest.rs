@@ -79,6 +79,9 @@ pub struct Manifest {
     /// del binario nativo —y el cargador de la VM— buscan las librerías de un `extern "lib"`
     /// propias del proyecto (un puente en C compilado junto a la app). Vacío si no hay.
     pub native_link_dirs: Vec<String>,
+    /// DESIGN §532: `[tls] post_quantum` — `false` quita del handshake TLS el intercambio de claves
+    /// híbrido post-cuántico; sin la clave, va encendido.
+    pub tls_post_quantum: Option<bool>,
     /// M369: `[web] package = "web"` — el directorio (relativo a la raíz) con un paquete npm
     /// (`package.json` con `name` y `exports`) que el PAQUETE ofrece a las apps que dependen de
     /// él: entra al espacio embed como `node_modules/<nombre npm>/…`, `std/ui` lo sirve en
@@ -297,6 +300,7 @@ pub(crate) fn parse(src: &str, root: PathBuf) -> Result<Manifest, String> {
     let mut native_without = Vec::new();
     let mut native_embed = Vec::new();
     let mut native_link_dirs = Vec::new();
+    let mut tls_post_quantum = None;
     let mut app_macos_frameworks = Vec::new();
     let mut web_package = None;
     let mut dev_listen = None;
@@ -420,6 +424,13 @@ pub(crate) fn parse(src: &str, root: PathBuf) -> Result<Manifest, String> {
                         .ok_or_else(|| err(num, "the value must be an array of strings, e.g. [\"out\"]"))?;
                 }
                 _ => {} // otras claves de [native] se ignoran por ahora (extensibilidad)
+            },
+            "tls" => match key {
+                // DESIGN §532: la salida para una app empaquetada, que no recibe `RAY_TLS_PQ`.
+                "post_quantum" => tls_post_quantum = Some(as_bool()?),
+                // A diferencia de otras secciones, una clave desconocida es un error: esta sección
+                // es un interruptor de seguridad y `post_quantun = false` no puede pasar en silencio.
+                _ => return Err(err(num, "unknown key in [tls] (the only one is post_quantum)")),
             },
             "web" => match key {
                 // M369: `package = "web"` — el paquete npm que este paquete ofrece a sus apps.
@@ -612,6 +623,7 @@ pub(crate) fn parse(src: &str, root: PathBuf) -> Result<Manifest, String> {
         native_without,
         native_embed,
         native_link_dirs,
+        tls_post_quantum,
         app_macos_frameworks,
         web_package,
         dev_listen,
@@ -964,6 +976,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(m.app_build, Some(42));
+        assert_eq!(m.tls_post_quantum, None);
         assert_eq!(m.ios_devices, vec!["iphone"]);
         assert_eq!(m.ios_orientations, vec!["portrait", "landscape_left"]);
         assert_eq!(m.ios_privacy_manifest.as_deref(), Some("assets/PrivacyInfo.xcprivacy"));
@@ -1092,5 +1105,19 @@ util = \"git+https://ejemplo/util@v2.1\"
         assert!(parse_src("[package]\nname = x\n").unwrap_err().contains("quotes"));
         assert!(parse_src("[package]\nname = \"x\"\n").unwrap_err().contains("missing 'version'"));
         assert!(parse_src("[package\n").unwrap_err().contains("without ']'"));
+    }
+
+    #[test]
+    fn the_tls_section_reads_post_quantum_as_a_bool() {
+        let base = "[package]\nname = \"demo\"\nversion = \"1.0.0\"\n\n[tls]\n";
+        let m = parse(&format!("{base}post_quantum = false\n"), PathBuf::from("/x")).unwrap();
+        assert_eq!(m.tls_post_quantum, Some(false));
+        let m = parse(&format!("{base}post_quantum = true\n"), PathBuf::from("/x")).unwrap();
+        assert_eq!(m.tls_post_quantum, Some(true));
+        assert!(parse(&format!("{base}post_quantum = \"no\"\n"), PathBuf::from("/x")).is_err());
+        assert!(parse(&format!("{base}post_quantun = false\n"), PathBuf::from("/x")).is_err());
+        // El nombre de la clave no es especial fuera de `[tls]`: un paquete puede llamarse así.
+        let text = "[package]\nname = \"demo\"\nversion = \"1.0.0\"\n\n[dependencies]\npost_quantum = \"path:../post_quantum\"\n";
+        assert_eq!(parse(text, PathBuf::from("/x")).unwrap().tls_post_quantum, None);
     }
 }

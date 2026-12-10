@@ -4,6 +4,29 @@ Todas las versiones notables de raylang. El formato sigue el espíritu de
 [Keep a Changelog](https://keepachangelog.com/) y el versionado es
 [SemVer](https://semver.org/) (la versión del lenguaje y la de la stdlib van juntas; ver `SPEC.md` §12).
 
+## Sin publicar
+
+- **TLS — intercambio de claves híbrido post-cuántico por defecto**: en TLS 1.3, cliente y
+  servidor negocian `X25519MLKEM768` (X25519 más ML-KEM-768, FIPS 203) cuando el otro lado lo
+  habla, y el X25519 de siempre cuando no, sin ida y vuelta extra. Como servidor se sigue el
+  orden de preferencia del cliente: uno que prefiera el X25519 lo obtiene, y uno que prefiera el
+  híbrido sin mandar su clave en el primer mensaje paga una ida y vuelta más. El tráfico grabado hoy deja
+  de poder descifrarse el día que exista un ordenador cuántico. No cambia ninguna función ni
+  ningún programa; vale para la VM y para el binario nativo. Costes: el `ClientHello` pasa de
+  unos 240 bytes a unos 1460, el handshake gasta unos 30 µs más por lado y el binario crece
+  entre 50 y 90 KB. La memoria por conexión viva de un servidor no cambia (medido: 125 KB
+  con y sin el híbrido; ML-KEM corre en una pila auxiliar por hilo, no en la de la fibra). `RAY_TLS_PQ=0` lo desactiva si una red intermedia no tolera el
+  `ClientHello` más grande, y `[tls] post_quantum = false` en `ray.toml` lo deja apagado
+  dentro del binario nativo y del bundle (una app de móvil no recibe variables de entorno);
+  la variable manda sobre la clave. Los certificados y sus firmas no cambian.
+- **Binario nativo — `SSL_CERT_FILE` se lee una vez por proceso**, en el primer uso de TLS, como
+  ya hacía la VM. Un archivo de CAs cambiado en disco pide reiniciar el proceso; si la variable
+  apunta a un archivo que no se puede leer o que no trae certificados, ahora lo avisa por stderr.
+- **TLS — el cliente no reanuda sesiones**: cada conexión hace el handshake entero, así que el
+  certificado se verifica siempre y `net.tls_peer_cert` / `tls_peer_chain` devuelven el que el
+  servidor presenta en ese momento. Cambia `net.tls_connect` en la VM, que reanudaba; el nativo
+  y las conexiones HTTP/2 ya hacían el handshake entero.
+
 ## 1.27.131 — 2026-12-09
 
 - **`std/process` — la app lee su propia versión** (ray-giftcard #579): `process.app_version()`

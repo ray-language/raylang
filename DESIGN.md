@@ -24841,31 +24841,231 @@ declarado, `""` si el `ray.toml` no lo trae aunque el bundle salga con uno por d
 `ray run` la identidad sale del `ray.toml` sobre el archivo de entrada, no del cwd; y el
 builtin sigue siendo un `[string]` posicional en vez de accesores con nombre.
 
-## 532. TLS híbrido post-cuántico: fusionado y retirado de main el mismo día (10 dic 2026)
+## 532. TLS con intercambio de claves híbrido post-cuántico (`X25519MLKEM768`)
 
-El intercambio de claves híbrido `X25519MLKEM768` (IDEAS, «Cifrado post-cuántico») entró en
-main con la PR #750 tras seis tandas de code-review y salió con esta, sin llegar a ninguna
-release. **Decisión del usuario**: quedan casos por investigar y el trabajo sigue en la rama
-`exp/tls-hybrid-kx`, que conserva todo (código, pruebas, documentación y la crónica completa
-de las tandas en su propio DESIGN §532).
+**Por qué.** Un ordenador cuántico rompe X25519, y el tráfico TLS que alguien grabe hoy se
+descifra el día que exista. Lo simétrico aguanta y las firmas pueden esperar (la WebPKI aún no
+emite certificados post-cuánticos), así que lo urgente es el intercambio de claves. El
+contexto y las medidas del experimento están en IDEAS, «Cifrado post-cuántico».
 
-Por qué no se publicó. Ninguna tanda halló un fallo en el intercambio de claves, pero la
-integración alrededor siguió dando hallazgos hasta la revisión previa a la release:
+**Decisión.** TLS 1.3 negocia por defecto el grupo híbrido `X25519MLKEM768`
+(draft-ietf-tls-ecdhe-mlkem), en cliente y servidor, en la VM y en el nativo. Se mantiene el
+proveedor `ring` de rustls y se le añade un grupo propio (`crates/ray-runtime/src/pqkx.rs`):
+el X25519 es el de `ring`, ML-KEM-768 lo pone el crate `ml-kem`, y el secreto es la
+concatenación de los dos. El grupo declara su mitad clásica, de modo que rustls ofrece en el
+mismo `ClientHello` un X25519 suelto con la misma clave: un servidor que no conoce el híbrido
+contesta al clásico sin ida y vuelta extra. Toda configuración TLS del proyecto sale de
+`pqkx::client_builder()` / `pqkx::server_builder()`.
 
-- La configuración de cliente cacheada reanudaba sesiones: una reconexión no verificaba el
-  certificado y `tls_peer_cert` devolvía el de la sesión original. En la rama el cliente no
-  reanuda sesiones; el coste de eso (un handshake entero por conexión) está sin medir.
-- ML-KEM gasta hasta ~51 KB de pila: un servidor TLS nativo pasaba de 125 a 174 KB por
-  conexión viva. En la rama corre sobre una pila auxiliar por hilo y vuelve a 125 KB; el caso
-  de no poder reservar esa pila queda sin resolver.
-- `ml-kem` no tiene auditoría independiente y va fijado con `=`, pero sus dependencias flotan
-  en los builds nativos porque el `Cargo.lock` no viaja al proyecto generado.
-- El interruptor (`RAY_TLS_PQ`, `[tls] post_quantum`) acumuló casos: clave desconocida como
-  error duro frente a compatibilidad hacia delante, cargadores de manifiesto que se tragan
-  errores, valor que solo cuenta antes del primer uso de TLS.
-- Sin ejecutar en un dispositivo físico (sí en el emulador de Android y el simulador de iOS).
+**Por qué no `aws-lc-rs`.** Trae ML-KEM, pero pide cmake y un compilador de C en cada destino,
+y el binario nativo se compila en la máquina del usuario.
 
-Lección de método: dos de los fallos los introdujeron correcciones de la tanda anterior
-(una caché sugerida por la revisión, una guarda por nombre de clave). En código de seguridad,
-al corregir conviene quitar mecanismo antes que afinarlo, y medir (memoria por conexión, no
-solo profundidad de pila) antes de dar una pieza por cerrada.
+**`ml-kem` frente a `libcrux-ml-kem`** (medido el 10 dic 2026, macOS arm64, misma base):
+
+| | `ml-kem` 0.3.7 | `libcrux-ml-kem` 0.0.13 |
+|---|---|---|
+| Garantía | sin auditoría independiente | verificado con hax/F* según su README |
+| `unsafe` | ninguno en `ml-kem`; sí en `keccak` (intrínsecos SHA3 de ARMv8), `cmov` (`asm!`) y `hybrid-array` | en sus caminos SIMD (NEON, AVX2) y auxiliares, unas 345 apariciones |
+| Código | ~3 000 líneas | ~21 700 solo el crate principal |
+| Rust mínimo | 1.87 | 1.88, dependencias fijadas con `=` |
+| Crates compilados / entradas en el lock | 13 / 18 (`pkcs8`, `der`, `spki`, `const-oid` y `base64ct` son opcionales y no se compilan) | 8 / 43 |
+| Intercambio, cliente / servidor | 74 µs / 47 µs | 74 µs / 48 µs |
+| `ray` (release) | 16,94 MB | 17,05 MB |
+| Nativo de un cliente HTTPS | 2,21 MB | 2,29 MB |
+
+Se eligió `ml-kem` (decisión del usuario sobre esta tabla): sin `unsafe` propio, la aritmética
+de ML-KEM es un solo camino en todas las arquitecturas y hay mucho menos que revisar. Lo que le falta, la auditoría,
+queda acotado por el híbrido: un fallo en ML-KEM deja la sesión con el X25519 de antes. La
+variante con libcrux queda en la rama `exp/tls-hybrid-kx-libcrux`.
+
+**La salida.** `RAY_TLS_PQ=0` (también `off`, `false`, `no`; sin mirar mayúsculas ni espacios)
+deja el proveedor como estaba. Existe
+por el `ClientHello`: pasa de 236 a 1458 bytes, al borde de un segmento TCP, y una caja
+intermedia vieja puede cortarlo. Los navegadores ya mandan uno así, por eso va encendido.
+
+**Probado.** Contra OpenSSL 3.5 en los dos sentidos (híbrido, solo X25519, P-256 con
+`HelloRetryRequest`, P-384); Cloudflare reporta `kex=X25519MLKEM768`; las suites `tls_*` en
+macOS y en Linux aarch64, en la VM y en nativo.
+
+**La clave del proyecto.** `[tls] post_quantum = false` en `ray.toml` cambia el valor por
+defecto (pedida por el usuario tras la primera tanda de revisión). Una app de iOS o Android, o
+un `.app` abierto desde Finder, no recibe variables de entorno: sin la clave no habría forma de
+apagar el híbrido sin recompilar la toolchain. Bajo `ray run`, `ray dev` y `ray test` se lee del
+`ray.toml` (`configure_embed_with`); `ray build --native` y `ray bundle` la hornean como una
+llamada a `pqkx::set_default` al principio del `main`, antes del primer uso de TLS. La variable
+manda sobre la clave en los dos sentidos (`RAY_TLS_PQ=1` enciende lo que el manifiesto apagó),
+para poder diagnosticar sin recompilar. `tests/tls_post_quantum_cli.rs` lo cubre contra un
+servidor que solo acepta el híbrido.
+
+**Sin hacer.** No hay opción por conexión (`TlsOptions`): el valor es del proceso y se decide
+una vez. No hay forma de preguntar qué grupo se negoció. `std/crypto` no expone ML-KEM y no hay
+firmas post-cuánticas: siguen en IDEAS.
+
+**Arquitecturas.** La aritmética de `ml-kem` es la misma en todas, pero `keccak` usa los
+intrínsecos SHA3 de ARMv8 en aarch64 y un camino portable en el resto, y `cmov` lleva `asm!`
+por arquitectura. Las dos máquinas de prueba (macOS arm64, Linux aarch64) toman el camino de
+aarch64; el portable y el de x86 los ejecuta por primera vez el CI: el job de Linux x86_64
+corre las pruebas de `ray-runtime` con la feature `tls`, y el de Windows las del grupo y
+`tls_post_quantum_cli` (VM y nativo). Sin ejecutar en Android ni iOS.
+
+**Pila.** ML-KEM gasta pila: medidos 51 / 30 / 22 KB en generar, encapsular y decapsular,
+frente a ~1,5 KB del X25519 (con la feature `alloc` de `ml-kem`; sin ella, 39 / 40 / 33 KB).
+En un binario nativo el handshake corre en la pila de la fibra: cabe de sobra en el 1 MiB por
+defecto, pero no en el mínimo de 32 KiB que admitía `RAY_FIBER_STACK_KIB`, donde el desborde
+es un SIGSEGV mudo. El mínimo sube a 128 KiB (segunda tanda): un valor menor se eleva a 128.
+`alloc` se mantiene por el servidor, que es quien tiene muchas fibras a la vez.
+
+**Revisión previa a fusionar** (una tanda de code-review). Corregido: los secretos intermedios
+(semilla, aleatoriedad del encapsulado, secreto de ML-KEM) se borran y el secreto final se
+reserva de una vez; `RAY_TLS_PQ` tolera mayúsculas, espacios y `no`; el CSPRNG ya no construye
+un proveedor por llamada; `insecure_client_config` usa `client_builder()`; una prueba hace un
+handshake entero y comprueba el grupo negociado (híbrido entre nosotros, X25519 con un par que
+no lo conoce, en los dos sentidos); `tests/tls_provider_policy.rs` falla si una configuración
+TLS no sale de `pqkx`; el CI corre estas pruebas. SECURITY.md decía «sin `unsafe`» de los trece
+crates y era falso: corregido.
+
+**Segunda tanda** (sin fallos en el intercambio; operativos). Corregido: el mínimo de pila de
+fibra sube de 32 a 128 KiB; la guarda de configuraciones TLS ya no exige `rustls` en la línea;
+`ml-kem` queda fijado en `=0.3.7` (el lock del repo no viaja al proyecto de un build nativo,
+así que sin fijar entraría código sin revisar en binarios de usuario) y `rustls` declara
+`0.23.46` como suelo, que es la API que `pqkx.rs` usa; en el servidor el X25519 se completa
+antes de encapsular, para que un fallo suyo no deje un secreto de ML-KEM sin borrar; la
+configuración de cliente del nativo se cachea como la de la VM (lo de recordar el grupo de
+cada servidor se corrigió en la cuarta tanda); el job de Windows
+ejecuta las pruebas. Sin hacer: el error de un handshake cortado por una caja intermedia sigue
+siendo el genérico, sin pista hacia `RAY_TLS_PQ` (un cierre a medio saludo tiene muchas causas
+y la pista sería ruido en casi todas); y los cinco sitios que arman «raíces + `SSL_CERT_FILE` +
+builder» en la VM y en el nativo siguen duplicados.
+
+**Tercera tanda** (sin fallos en el intercambio). Corregido: la llamada a `pqkx::set_default`
+de la CLI no excluía wasm y rompía el build del playground; el paso nuevo de Windows llevaba dos
+órdenes en un bloque de pwsh, que solo falla por la última, y ahora son dos pasos; la
+configuración de cliente por defecto es UNA, cacheada en `ray_runtime::tls::client_config()`
+y compartida por la VM y el nativo, y de ella salen la de `h2` y la de `tls_connect_opts` sin
+CA propia (antes HTTP/2 y gRPC armaban una nueva por conexión y nunca recordaban al servidor;
+de paso desaparecen cuatro de las cinco copias de «raíces + `SSL_CERT_FILE`»); la clave del
+manifiesto viaja en `set_native_app_info`, un solo sitio; bajo `ray run` se fija siempre (sin
+la clave, encendido), no solo cuando está. `zeroize` anotado en SECURITY.md. Límite que queda:
+el valor se decide antes del primer uso de TLS del proceso, así que cambiar la clave durante
+una sesión de `ray dev --device` pide reiniciar la app. La guarda sigue siendo una búsqueda de
+texto; `CryptoProvider::install_default` haría que un `builder()` suelto heredase el híbrido,
+pero el proveedor es global del proceso y un programa nativo con una librería que instale el
+suyo chocaría: se deja como está.
+
+**Cuarta tanda** (sin fallos en el intercambio). La caché de la tercera tanda traía un
+problema propio: rustls recuerda por nombre de servidor, sin puerto, el grupo negociado y la
+vez siguiente manda solo esa clave, así que UNA negociación clásica con un nombre dejaba sin
+híbrido todas las conexiones posteriores a ese nombre, en silencio. Ahora las configs de
+cliente usan un almacén de sesiones propio (`SessionStore` en `tls.rs`) que no recuerda el
+X25519: el cliente manda siempre el híbrido y el X25519 juntos, y el servidor clásico contesta
+igual, sin ida y vuelta extra. Los demás grupos (P-256, P-384) sí se recuerdan, que es lo que
+ahorra el `HelloRetryRequest`. El coste es el del diseño: un par ML-KEM por conexión. Se
+retira lo dicho en la segunda tanda sobre «dejar de mandar el híbrido a quien no lo habla».
+
+Además: el mínimo de pila de 128 KiB vale solo para un binario con la feature `tls` (sin ella
+sigue en 32); un `RAY_TLS_PQ` que no se reconoce avisa por stderr y una clave desconocida en
+`[tls]` es un error del manifiesto (las demás secciones las ignoran; esta es un interruptor de
+seguridad y `post_quantun = false` no puede pasar en silencio); las pruebas no leen el
+`RAY_TLS_PQ` de quien las corre (`pqkx::provider_with`); la config de servidor es una sola,
+exportada desde `ray_runtime::tls`. Documentado y no cambiado: en el nativo `SSL_CERT_FILE` se
+lee ahora una vez por proceso, como en la VM (CHANGELOG); y `=0.3.7` fija solo `ml-kem`, no sus
+dependencias, que flotan en un build nativo como las de `ring` y `rustls`, porque el
+`Cargo.lock` del repo no viaja al proyecto generado. Ese hueco es anterior y general: cerrarlo
+es llevar el lock a los builds nativos (IDEAS).
+
+**Quinta tanda** (sin fallos en el intercambio; el usuario decidió seguir y no retirar la
+pieza). El almacén de la cuarta tanda descartaba el recuerdo de X25519 pero conservaba uno
+anterior de P-256 o P-384 para el mismo nombre: tras hablar una vez con un servicio que solo
+acepta P-256, las conexiones a otro puerto de ese nombre mandaban solo la clave P-256. Ahora
+el almacén **no recuerda ningún grupo**: el cliente ofrece siempre el híbrido y el X25519
+juntos. Es la regla sin excepciones que debió ser desde el principio; el coste es un
+`HelloRetryRequest` en cada conexión contra un servidor que solo acepte P-256 o P-384, que
+antes se pagaba solo en la primera.
+
+Además: `post_quantum` escrito en otra sección (`[TLS]`, `[tsl]`, `[native]`) es un error en
+vez de ignorarse; la config de una conexión con CA propia no reserva caché de sesiones; la
+guarda busca por el prefijo `ClientConfig::builder` / `ServerConfig::builder`; el CSPRNG no
+pasa por el proveedor global; y el crate raíz deja de declarar `webpki-roots` y
+`rustls-pki-types`, que ya solo usa `ray-runtime` (vuelven a ser 19 dependencias directas
+contando `ml-kem` y `zeroize`). Sin cambiar: la clave desconocida en `[tls]` sigue siendo un
+error duro aunque un cargador de manifiestos de dependencias se trague ese error (la clave es
+de la app, no de una librería); el borrado de la semilla y de la aleatoriedad cubre las
+variables locales, no las copias que `ml-kem` recibe por valor; y el recorredor de archivos
+de las pruebas de política está repetido en tres archivos.
+
+**Sexta tanda** (sin fallos en el intercambio; ninguno grave). La guarda de la quinta tanda que
+rechazaba `post_quantum` fuera de `[tls]` miraba el nombre de la clave en CUALQUIER sección y
+rompía un proyecto con una dependencia llamada así: se retira. Una sección mal escrita
+(`[tsl]`) vuelve a ignorarse, como toda sección desconocida; lo que sí es error es una clave
+desconocida dentro de `[tls]`. La interfaz legada `ray archivo.ray` no pasa por
+`load_manifest` y se tragaba el error del manifiesto: ahora lo avisa por stderr y sigue sin
+los ajustes del proyecto (`manifest_or_warn`). `pqkx::set_default` avisa si el valor cambia
+cuando el proveedor ya está decidido (editar la clave durante `ray dev --device`). El REPL
+dentro de un proyecto aplica la clave. Sin cambiar: los programas de la propia toolchain
+(`ray release`, `ray serve`, `ray keygen`) no leen la clave, solo `RAY_TLS_PQ`; el
+`HelloRetryRequest` por conexión contra servidores solo-P-256 es el coste elegido; y lo ya
+anotado sobre el error duro en `[tls]`, la semilla y el recorredor repetido.
+
+**Revisión previa a la 1.27.132** (sin fallos en el intercambio). Un hallazgo que se corrige
+antes del tag: la config de cliente cacheada reanudaba sesiones, así que una reconexión no
+verificaba el certificado y `tls_peer_cert` devolvía la cadena de la sesión original, justo lo
+que un monitor de certificados no puede permitirse; antes de este arco el nativo y HTTP/2
+hacían siempre el handshake entero. **El cliente ya no reanuda sesiones** (`Resumption::disabled`
+en toda config de cliente). Con eso desaparece el almacén de sesiones a medida de las tandas
+cuarta y quinta: sin sesiones guardadas, rustls no tiene dónde recordar el grupo de un
+servidor. Cambia `net.tls_connect` en la VM, que sí reanudaba (CHANGELOG). Una prueba hace tres
+conexiones seguidas al mismo servidor y exige handshake completo en las tres, con un control
+que demuestra que el montaje detecta una reanudación.
+
+Además: el aviso de `pqkx::set_default` compara con lo que el proveedor usa de verdad y calla
+si `RAY_TLS_PQ` decide; `SSL_CERT_FILE` ilegible o sin certificados avisa por stderr (se lee
+una vez); `--repl` aplica la clave del proyecto como `ray repl`; y el cliente completa el
+X25519 antes de decapsular, como el servidor. Sin cambiar: la config de servidor se arma por
+conexión (un servidor raylang no reanuda sesiones; ya era así) y `ClientConnection::new` se
+llama antes de marcar, de modo que un dial fallido gasta un par ML-KEM.
+
+**Segunda tanda previa a la 1.27.132: la memoria por conexión.** La revisión pidió medir lo que
+la pila de ML-KEM cuesta en residencia, no solo en profundidad. Medido con un servidor TLS
+nativo y 2000 conexiones vivas (macOS arm64, páginas de 16 KiB): **174 KB por conexión con el
+híbrido frente a 125 KB sin él** (+49 KB, +40 %): las páginas que el encapsulado toca en la
+pila de la fibra quedan residentes mientras viva la conexión. Corregido: las tres operaciones
+de ML-KEM corren sobre una pila auxiliar del hilo (`fibers::on_scratch_stack`, con
+`corosensei::on_stack`), que se toca una vez por worker. Después: **125,4 KB con el híbrido,
+124,9 KB sin él**. Con eso el mínimo de pila de fibra vuelve a 32 KiB (se retira la subida a
+128 de las tandas segunda y cuarta): un cliente y un servidor nativos con
+`RAY_FIBER_STACK_KIB=32` completan el handshake híbrido. Sin la feature `fibers` no hay pila
+de fibra que proteger y las operaciones corren en la del hilo.
+
+**Probado en móvil antes del tag.** Emulador de Android (aarch64): la app negocia
+`kex=X25519MLKEM768` contra Cloudflare, y `kex=X25519` con `[tls] post_quantum = false` en el
+`ray.toml`. Simulador de iOS: `kex=X25519MLKEM768`. La librería para iPhone real compila
+(`aarch64-apple-ios`); no se ejecutó en un dispositivo físico.
+
+Además: `ray bundle` con un `ray.toml` ilegible es un error (65) en vez de un bundle sin
+identidad; la guarda exige `Resumption::disabled()` en cada config de cliente; el CHANGELOG
+dice que el servidor sigue la preferencia del cliente. Sin cambiar: el coste de no reanudar
+sesiones (un handshake entero por conexión) no se midió; la config de servidor se arma por
+conexión; y `port as u16` trunca un puerto fuera de rango en `tls_connect` (anterior a este
+arco; pendiente).
+
+**Retirado de main (10 dic 2026), sigue en esta rama.** El usuario decidió no publicar la
+1.27.132: quedan casos por investigar. Main volvió al estado de la 1.27.131 y esta rama
+(`exp/tls-hybrid-kx`) conserva todo lo anterior, con la versión sin subir. Pendiente, de la
+última tanda (sin bloqueantes) y de las anteriores:
+
+- Si la pila auxiliar no se puede reservar, ML-KEM corre en la pila de la fibra (desborda con
+  `RAY_FIBER_STACK_KIB=32`). Valorar `Yielder::on_parent_stack`, no usarla fuera de una fibra,
+  y una prueba propia de `on_scratch_stack` (el CI no compila `tls` y `fibers` juntos en
+  pruebas unitarias).
+- Medir el coste de no reanudar sesiones; valorar la reanudación como opción por conexión.
+- `ml-kem` fijado con `=`: una versión retirada rompería los builds nativos sin caché; el
+  `Cargo.lock` no viaja al proyecto generado (IDEAS).
+- La config de servidor se arma por conexión y emite dos tickets inútiles (anterior al arco).
+- La clave desconocida en `[tls]` como error duro salta antes que el mensaje de versión mínima.
+- `SSL_CERT_FILE` se lee una vez por proceso en el nativo, sin recarga.
+- La guarda de reanudación es un conteo de texto; lo de fondo es un constructor único.
+- `port as u16` trunca un puerto fuera de rango en `tls_connect` (anterior al arco).
+- Limpieza: llaves redundantes en `start_hybrid`, arranque del REPL duplicado.
+- Sin ejecutar en un dispositivo físico; x86_64 solo por el CI.
+- Al volver a main: esta rama parte del commit que revierte la #750, así que se fusiona tal
+  cual (no hace falta revertir la reversión).

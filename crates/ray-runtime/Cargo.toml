@@ -24,7 +24,7 @@ crypto = ["dep:ring", "dep:x25519-dalek", "dep:subtle"]
 # TLS de PRODUCCIÓN (rustls). El binario transpilado usa hilos de SO reales → I/O TLS BLOQUEANTE
 # (StreamOwned), a diferencia de la VM (no-bloqueante + fibras). ring provee el proveedor de rustls.
 # M124: `tls` arrastra `x509` — todo consumidor de TLS puede inspeccionar el certificado del peer.
-tls = ["dep:rustls", "dep:webpki-roots", "dep:rustls-pki-types", "x509"]
+tls = ["dep:rustls", "dep:webpki-roots", "dep:rustls-pki-types", "dep:ml-kem", "dep:zeroize", "x509"]
 # M124 — resumen del certificado X.509 del peer (`net.tls_peer_cert`): subject/issuer/validez/SAN
 # desde el DER que rustls ya tiene en mano. `x509-parser` (rusticata) en vez de un walk DER a mano:
 # parsear nombres X.500 + GeneralizedTime + GeneralNames es exactamente la clase de código
@@ -113,7 +113,16 @@ x25519-dalek = { version = "3", default-features = false, features = ["static_se
 subtle = { version = "2.6", default-features = false, optional = true }
 # M19.4 — rustls (proveedor ring, sin OpenSSL): TLS puro Rust+C portable. Mismas versiones/features que
 # usaba el binario `ray` → mismo comportamiento. Las raíces de Mozilla (webpki-roots) verifican certificados.
-rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"], optional = true }
+rustls = { version = "0.23.46", default-features = false, features = ["ring", "std", "tls12"], optional = true }
+# DESIGN §532: ML-KEM-768 (FIPS 203), la mitad post-cuántica del grupo híbrido X25519MLKEM768 de TLS 1.3
+# (`pqkx.rs`). `alloc` baja la pila del lado SERVIDOR (encapsular 40 → 30 KB, decapsular 33 → 22 KB) y
+# la sube en generar el par del cliente (39 → 51 KB): se elige por el servidor, que tiene muchas fibras
+# a la vez. Versión FIJADA: el crate no tiene auditoría independiente y subirla es una decisión que pasa
+# por aquí (SECURITY.md). OJO: fija solo `ml-kem`; sus dependencias (`module-lattice`, `sha3`, `keccak`,
+# `cmov`, `hybrid-array`) flotan en un build nativo, igual que las de `ring` y `rustls`, porque el
+# `Cargo.lock` del repo no viaja al proyecto generado.
+ml-kem = { version = "=0.3.7", default-features = false, features = ["alloc", "hazmat", "zeroize"], optional = true }
+zeroize = { version = "1", default-features = false, optional = true }
 # M124 — parser X.509 (rusticata) para `net.tls_peer_cert`: subject/issuer/validez/SAN del DER.
 x509-parser = { version = "0.17", optional = true }
 # M195 — std/bigint (feature `bigint`).

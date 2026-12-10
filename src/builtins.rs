@@ -3301,13 +3301,39 @@ fn pipe_write_once(h: i64, bytes: &[u8]) -> Result<usize, String> {
 //     Las escrituras (handshake/datos) caben casi siempre en el buffer de envío del SO; en el raro
 //     `WouldBlock` de escritura se gira (`yield_now`), porque el poller de M17 solo notifica lectura.
 
+/// La configuración de cliente TLS (raíces de Mozilla vía `webpki-roots` + `SSL_CERT_FILE`). Verifica
+/// el certificado del servidor como un navegador. Se construye una vez y se comparte.
+#[cfg(all(feature = "net-tls", not(target_arch = "wasm32")))]
+fn tls_client_config() -> std::sync::Arc<rustls::ClientConfig> {
+    static C: std::sync::OnceLock<std::sync::Arc<rustls::ClientConfig>> = std::sync::OnceLock::new();
+    C.get_or_init(|| {
+        let mut roots = rustls::RootCertStore::empty();
+        roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
+        // Igual que curl/OpenSSL: `SSL_CERT_FILE` añade certificados de confianza extra (una CA propia,
+        // un proxy corporativo, o —en las pruebas— una CA autofirmada local). Se ignoran los inválidos.
+        if let Ok(path) = std::env::var("SSL_CERT_FILE") {
+            use rustls::pki_types::pem::PemObject;
+            if let Ok(certs) = rustls::pki_types::CertificateDer::pem_file_iter(&path) {
+                for cert in certs.flatten() {
+                    let _ = roots.add(cert);
+                }
+            }
+        }
+        let cfg = rustls::ClientConfig::builder()
+            .with_root_certificates(roots)
+            .with_no_client_auth();
+        std::sync::Arc::new(cfg)
+    })
+    .clone()
+}
+
 /// Abre una conexión TLS de cliente a `host:port` (handshake en la primera I/O); el `host` valida el
 /// certificado (SNI). Builtin `__tls_connect` (M19.4a).
 #[cfg(all(feature = "net-tls", not(target_arch = "wasm32")))]
 pub fn tls_connect(host: &str, port: i64) -> Result<i64, String> {
     let server_name = rustls::pki_types::ServerName::try_from(host.to_string())
         .map_err(|_| format!("invalid server name for TLS: {host}"))?;
-    let client = rustls::ClientConnection::new(ray_runtime::tls::client_config(), server_name)
+    let client = rustls::ClientConnection::new(tls_client_config(), server_name)
         .map_err(|e| e.to_string())?;
     let sock = std::net::TcpStream::connect((host, port as u16)).map_err(|e| e.to_string())?;
     let mut reg = registry().lock().unwrap();
@@ -3489,12 +3515,25 @@ pub fn tls_peer_chain(_h: i64) -> Result<Vec<Vec<u8>>, String> {
 /// registro/rutas de I/O que `tls_connect`). Builtin `__tls_connect_h2`.
 #[cfg(all(feature = "net-tls", not(target_arch = "wasm32")))]
 pub fn tls_connect_h2(host: &str, port: i64) -> Result<i64, String> {
-    // La config por defecto con ALPN `h2`, cacheada (la misma que el nativo).
-    let cfg = ray_runtime::tls::h2_client_config();
+    // Config propia (la cacheada no lleva ALPN); reusa el mismo almacén de raíces + SSL_CERT_FILE.
+    let mut roots = rustls::RootCertStore::empty();
+    roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
+    if let Ok(path) = std::env::var("SSL_CERT_FILE") {
+        use rustls::pki_types::pem::PemObject;
+        if let Ok(certs) = rustls::pki_types::CertificateDer::pem_file_iter(&path) {
+            for cert in certs.flatten() {
+                let _ = roots.add(cert);
+            }
+        }
+    }
+    let mut cfg = rustls::ClientConfig::builder()
+        .with_root_certificates(roots)
+        .with_no_client_auth();
+    cfg.alpn_protocols = vec![b"h2".to_vec()];
 
     let server_name = rustls::pki_types::ServerName::try_from(host.to_string())
         .map_err(|_| format!("invalid server name for TLS: {host}"))?;
-    let mut client = rustls::ClientConnection::new(cfg, server_name)
+    let mut client = rustls::ClientConnection::new(std::sync::Arc::new(cfg), server_name)
         .map_err(|e| e.to_string())?;
     let mut sock = std::net::TcpStream::connect((host, port as u16)).map_err(|e| e.to_string())?;
     // Handshake bloqueante hasta terminar (para poder consultar el ALPN negociado).
@@ -3540,6 +3579,28 @@ pub fn tls_connect_opts(_host: &str, _port: i64, _protocols: &str, _ca_pem: &str
     Err(NET_TLS_UNAVAILABLE.to_string())
 }
 
+/// Construye una configuración de servidor TLS a partir de los PEM de la cadena de certificados y la
+/// clave privada (M19.4b). Cada servidor puede tener su propio certificado, así que NO se cachea.
+#[cfg(all(feature = "net-tls", not(target_arch = "wasm32")))]
+fn tls_server_config(cert_pem: &str, key_pem: &str, alpn: Vec<Vec<u8>>) -> Result<std::sync::Arc<rustls::ServerConfig>, String> {
+    use rustls::pki_types::pem::PemObject;
+    let certs: Vec<rustls::pki_types::CertificateDer<'static>> =
+        rustls::pki_types::CertificateDer::pem_slice_iter(cert_pem.as_bytes())
+            .collect::<Result<_, _>>()
+            .map_err(|e| format!("invalid certificate: {e}"))?;
+    if certs.is_empty() {
+        return Err(ray_runtime::tls::pem_path_hint("certificate", cert_pem).unwrap_or_else(|| "the PEM contains no certificate".to_string()));
+    }
+    let key = rustls::pki_types::PrivateKeyDer::from_pem_slice(key_pem.as_bytes())
+        .map_err(|e| ray_runtime::tls::pem_path_hint("key", key_pem).unwrap_or_else(|| format!("invalid private key: {e}")))?;
+    let mut cfg = rustls::ServerConfig::builder()
+        .with_no_client_auth()
+        .with_single_cert(certs, key)
+        .map_err(|e| e.to_string())?;
+    cfg.alpn_protocols = alpn;
+    Ok(std::sync::Arc::new(cfg))
+}
+
 /// Convierte una conexión TCP ya aceptada (handle `h`, `OpenHandle::Tcp`) en una conexión TLS de
 /// **servidor** con el certificado/clave dados (M19.4b). Reusa el MISMO handle (saca el socket del
 /// registro y lo reinserta envuelto). El handshake ocurre en la primera I/O. Builtin `__tls_accept`.
@@ -3552,7 +3613,7 @@ pub fn tls_accept(h: i64, cert_pem: &str, key_pem: &str) -> Result<i64, String> 
 /// comas, en orden de preferencia del servidor; vacío = sin ALPN). Builtin `__tls_accept_alpn`.
 #[cfg(all(feature = "net-tls", not(target_arch = "wasm32")))]
 pub fn tls_accept_alpn(h: i64, cert_pem: &str, key_pem: &str, protocols: &str) -> Result<i64, String> {
-    let config = ray_runtime::tls::server_config(cert_pem, key_pem, ray_runtime::tls::parse_alpn(protocols)?)?;
+    let config = tls_server_config(cert_pem, key_pem, ray_runtime::tls::parse_alpn(protocols)?)?;
     let server = rustls::ServerConnection::new(config).map_err(|e| e.to_string())?;
     let mut reg = registry().lock().unwrap();
     let sock = match reg.open.remove(&h) {
@@ -3582,7 +3643,7 @@ pub fn tls_alpn_nb(_h: i64) -> Result<Option<String>, String> { Err(NET_TLS_UNAV
 pub fn tls_upgrade(h: i64, host: &str) -> Result<i64, String> {
     let server_name = rustls::pki_types::ServerName::try_from(host.to_string())
         .map_err(|_| format!("invalid server name for TLS: {host}"))?;
-    let client = rustls::ClientConnection::new(ray_runtime::tls::client_config(), server_name)
+    let client = rustls::ClientConnection::new(tls_client_config(), server_name)
         .map_err(|e| e.to_string())?;
     let mut reg = registry().lock().unwrap();
     let sock = match reg.open.remove(&h) {

@@ -395,7 +395,7 @@ impl Scheduler {
 
 /// Default PROGRAMÁTICO de la pila de fibra en KiB (0 = no fijado). Lo fija el binario emitido
 /// ANTES de la primera fibra — p. ej. 1 MiB cuando el programa declara externs (FFI): el código C
-/// asume pilas de hilo grandes y la pila de una fibra puede quedarse corta si se bajó (la página de
+/// asume pilas de hilo grandes y los 128 KiB de una fibra pueden quedarse cortos (la página de
 /// guarda convierte el desborde en SIGSEGV limpio, pero mudo). Reserva virtual: solo cuestan las
 /// páginas tocadas.
 static DEFAULT_STACK_KIB: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
@@ -406,21 +406,16 @@ pub fn set_default_fiber_stack_kib(kib: usize) {
     DEFAULT_STACK_KIB.store(kib, std::sync::atomic::Ordering::Relaxed);
 }
 
-/// El mínimo de pila de una fibra, en KiB. 32 por seguridad; 128 en un binario con TLS: el handshake
-/// con el intercambio de claves híbrido gasta hasta ~51 KB de pila (DESIGN §532) y por debajo el
-/// desborde es un SIGSEGV mudo. Un binario sin TLS conserva el 32 de siempre.
-const MIN_STACK_KIB: usize = if cfg!(feature = "tls") { 128 } else { 32 };
-
 /// Tamaño de RESERVA de la pila de cada fibra. Reserva virtual: con página de guarda, solo cuestan
 /// las páginas tocadas. Precedencia: `RAY_FIBER_STACK_KIB` (usuario) > default programático
-/// (`set_default_fiber_stack_kib`, p. ej. FFI) > 1 MiB. Nunca por debajo de [`MIN_STACK_KIB`].
+/// (`set_default_fiber_stack_kib`, p. ej. FFI) > 128 KiB. Mínimo 32 KiB, por seguridad.
 fn fiber_stack_size() -> usize {
     static SIZE: OnceLock<usize> = OnceLock::new();
     *SIZE.get_or_init(|| {
         std::env::var("RAY_FIBER_STACK_KIB")
             .ok()
             .and_then(|v| v.parse::<usize>().ok())
-            .map(|k| k.max(MIN_STACK_KIB) * 1024)
+            .map(|k| k.max(32) * 1024)
             .unwrap_or_else(|| {
                 // M295: el default sube de 128 KiB a 1 MiB, escalando con `RAYLANG_MAX_DEPTH` (1 KiB
                 // por marco): el contador de profundidad debe saltar ANTES que la página de guarda
@@ -429,7 +424,7 @@ fn fiber_stack_size() -> usize {
                 // tocadas, así que una fibra corta sigue costando lo mismo.
                 match DEFAULT_STACK_KIB.load(std::sync::atomic::Ordering::Relaxed) {
                     0 => (max_call_depth() as usize).max(1024) * 1024,
-                    kib => kib.max(MIN_STACK_KIB) * 1024,
+                    kib => kib.max(32) * 1024,
                 }
             })
     })

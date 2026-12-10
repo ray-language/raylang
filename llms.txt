@@ -486,7 +486,7 @@ and `login.finish(p, client, pending, query_map)` returns the `Tokens` with the 
 `yaml.render(doc)`; YAML 1.2 into the same ordered `json.Doc` as `json.parse_doc`, so OpenAPI in JSON
 or YAML reads alike; net 0.12/db 0.6 also need 1.27.81: `http.request_opts(method, url, body,
 [(name, value)], o)` with `var o = http.options(); o.insecure_skip_verify = true;` accepts any
-certificate — development only, trust a CA with `SSL_CERT_FILE=ca.pem` instead (its certificates are ADDED to the built-in roots, not a replacement; TLS 1.3 negotiates the post-quantum hybrid key exchange `X25519MLKEM768` by default on both client and server, falling back to X25519 with peers that lack it, and `RAY_TLS_PQ=0` turns it off; `[tls] post_quantum = false` in `ray.toml` turns it off inside a native binary or bundle, where no environment variable reaches the app) —, and
+certificate — development only, trust a CA with `SSL_CERT_FILE=ca.pem` instead (its certificates are ADDED to the built-in roots, not a replacement) —, and
 `sqlite.exec_opt(c, sql, [Option<string>])` binds `None` as SQL NULL), `mcp` (Model Context Protocol client: `import mcp/mcp;` → `mcp.connect_stdio(cmd, args)`,
 `mcp.tools(c)`, `mcp.call_json(c, tool, json_text)`, `mcp.close(c)`; server side: `import mcp/serve;` →
 `serve.provider(name, version)`, `serve.tool(p, name, description, schema_json_text, run)` where `run` takes the

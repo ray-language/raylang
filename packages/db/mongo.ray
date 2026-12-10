@@ -430,10 +430,9 @@ pub fn connect_auth_timeout(
 }
 
 /// `connect_tls` with the deadline of `connect_timeout` (it also bounds the TLS handshake).
-/// KNOWN LIMIT: in a native binary (`ray build --native`) the deadline bounds the TCP connect and
-/// what goes in the clear, but not the TLS handshake nor the authentication after it: a server
-/// that accepts TLS and then goes silent blocks the call. Under `ray run` it bounds everything.
-/// It is a bug of the native runtime, not of this function.
+/// With raylang 1.27.132 or older, in a native binary (`ray build --native`) the deadline did not
+/// bound the TLS handshake nor the authentication after it (a bug of the native runtime, fixed in
+/// the release after 1.27.132); under `ray run` it always did.
 pub fn connect_tls_timeout(
     host: string,
     port: int,
@@ -446,8 +445,7 @@ pub fn connect_tls_timeout(
     dial(host, port, user, password, database, database, nonce, true, timeout_ms)
 }
 
-/// `connect_tls_auth` with the deadline of `connect_timeout`, and the known limit of
-/// `connect_tls_timeout` in a native binary.
+/// `connect_tls_auth` with the deadline of `connect_timeout` (see `connect_tls_timeout`).
 pub fn connect_tls_auth_timeout(
     host: string,
     port: int,
@@ -464,9 +462,9 @@ pub fn connect_tls_auth_timeout(
 /// The socket handle of the session, for `net.set_read_timeout(mongo.socket(c), ms)` around a
 /// command that may take long, or `net.peer_addr`. A command that fails with `read timeout`
 /// leaves the connection UNUSABLE: its late reply is still on the wire and the next command would
-/// read it as its own. `disconnect` it and connect again (a pool does it for you). In a native
-/// binary built `--without fibers` a read timeout cannot be set on a TLS session (the limit of
-/// `connect_tls_timeout`).
+/// read it as its own. `disconnect` it and connect again (a pool does it for you). With raylang
+/// 1.27.132 or older, a native binary built `--without fibers` could not set a read timeout on a
+/// TLS session.
 pub fn socket(c: Conn) -> int {
     c.handle
 }
@@ -501,11 +499,11 @@ fn dial(
     let handle = net.tcp_connect_timeout(host, port, timeout_ms)?;
     // MongoDB cifra desde el octeto cero: con plazo, el TLS se sube sobre el socket recién
     // conectado (lo mismo que `net.tls_connect`).
-    // El plazo de lectura se pone DESPUÉS de `tls_upgrade`, no antes: en un binario nativo sin
-    // fibras `set_read_timeout` no alcanza un handle TLS, así que un plazo puesto antes de subir
-    // ya no se podría quitar y se quedaría en la sesión (una consulta lenta fallaría a los
-    // `timeout_ms`). El precio: en un nativo el handshake TLS y lo que sigue quedan sin acotar
-    // (IDEAS: los plazos de un socket no sobreviven a `tls_upgrade`). La VM lo acota todo.
+    // El plazo de lectura se pone DESPUÉS de `tls_upgrade`, no antes: es el orden que
+    // funciona también con raylang 1.27.132, que este paquete admite. Ahí, en un binario nativo
+    // sin fibras, `set_read_timeout` no alcanzaba un handle TLS: un plazo puesto antes de subir
+    // ya no se podía quitar y se quedaba en la sesión. Desde la release siguiente el runtime
+    // conserva los plazos al subir a TLS (DESIGN §534) y los dos órdenes valen.
     let opened = if (tls) {
         match (net.tls_upgrade(handle, host)) {
             Result.Ok(_) => {

@@ -26,6 +26,21 @@ Todas las versiones notables de raylang. El formato sigue el espíritu de
   certificado se verifica siempre y `net.tls_peer_cert` / `tls_peer_chain` devuelven el que el
   servidor presenta en ese momento. Cambia `net.tls_connect` en la VM, que reanudaba; el nativo
   y las conexiones HTTP/2 ya hacían el handshake entero.
+- **Binario nativo — los plazos de un socket sobreviven a `net.tls_upgrade`**: un
+  `net.set_read_timeout` puesto antes de subir a TLS se perdía en silencio (con fibras) o ya no
+  se podía quitar ni cambiar (sin fibras), y un servidor que aceptaba el TLS y callaba dejaba el
+  programa colgado. Ahora el plazo acota el handshake y las lecturas siguientes, y se puede
+  poner y quitar sobre un handle TLS, con el mismo `read timeout` que la VM. Afectaba a
+  cualquier STARTTLS con plazo y a `connect_tls_timeout` de `db/mysql`, `db/postgres` y
+  `db/mongo`. Un programa nativo que perdía el plazo sin saberlo empezará a recibirlo. En un
+  nativo el handshake lo conduce la primera escritura: pon el plazo antes de escribir.
+- **Paquete `net` 0.18.3 — `net/http` acota también el handshake TLS**: el plazo de una
+  petición queda puesto antes de escribirla. En un binario nativo, una petición HTTPS con
+  `timeout_millis` contra un servidor que aceptaba el TCP y no contestaba se quedaba colgada.
+  Sobre una conexión persistente, ese plazo vencido se devuelve en vez de reintentarse, y una
+  petición sin plazo no hereda el de la anterior. Pide además esta versión del lenguaje.
+- **Paquete `db` 0.12.1** (solo documentación): `connect_tls_timeout` deja de anunciar un
+  límite en binarios nativos y dice desde qué versión de raylang está corregido.
 
 ## 1.27.132 — 2026-12-10
 

@@ -373,7 +373,7 @@ primero F4, luego el default.
 
 Lo que faltaba para que `--fibers` cubra TODA la superficie de red:
 
-- **TLS** (`ray_runtime::tls`): variantes `read_wait`/`write_all_wait` (feature `fibers`) que en
+- **TLS** (`ray_runtime::tls`): variantes `read_wait`/`write_all_deadlines` (feature `fibers`) que en
   `WouldBlock` esperan readiness y reintentan — en fibra APARCAN, fuera hacen poll(2). La
   **dirección** de la espera sale de la sesión rustls (`wants_write`): el handshake alterna
   lecturas y escrituras, y aparcar por lectura cuando toca escribir interbloquearía. El timeout de

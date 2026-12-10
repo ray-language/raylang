@@ -944,8 +944,7 @@ fn send_pairs(
                                 port: u.port,
                                 tls: u.tls,
                                 open: true,
-                                connect_timeout_ms: 0,
-                                served: false
+                                connect_timeout_ms: 0
                             };
                             let r = conn_read_response(c, method, deadline);
                             conn_close(c);
@@ -1059,11 +1058,6 @@ pub struct Conn {
     tls: bool,
     open: bool,
     connect_timeout_ms: int,
-    // ¿Ya se completó alguna respuesta sobre ESTE socket? Solo entonces un fallo al escribir
-    // puede ser «el servidor cerró la conexión en el ocio» (y se reintenta sobre otra). En un
-    // socket sin estrenar, el fallo de la primera escritura es el del handshake TLS —un
-    // certificado inválido, un plazo vencido— y se devuelve tal cual.
-    served: bool,
 }
 
 /// Opens a persistent connection to the server of `base_url` (scheme + host[:port]; any
@@ -1090,8 +1084,7 @@ pub fn connect_timeout(base_url: string, ms: int) -> Result<Conn, string> {
                         port: u.port,
                         tls: u.tls,
                         open: true,
-                        connect_timeout_ms: ms,
-                        served: false
+                        connect_timeout_ms: ms
                     }
                 ),
             }
@@ -1117,7 +1110,6 @@ fn conn_reopen(c: Conn) -> Result<int, string> {
             c.h = h;
             c.buf = b"";
             c.open = true;
-            c.served = false;
             Result.Ok(0)
         },
     }
@@ -1192,12 +1184,12 @@ fn conn_attempt(
     match (net.socket_write_bytes(c.h, wire)) {
         Result.Err(e) => {
             // Escribir en una conexión que el servidor ya cerró en el ocio falla aquí o en la
-            // lectura, y se reintenta sobre otra. No lo es un plazo vencido, ni el fallo de una
-            // conexión sin estrenar (el handshake TLS, que en un binario nativo conduce esta
-            // escritura): esos se devuelven.
-            let fresh: bool = !c.served;
+            // lectura, y se reintenta sobre otra. Un plazo vencido no es eso: se devuelve. (En un
+            // binario nativo esta escritura conduce el handshake TLS de una conexión sin
+            // estrenar; cualquier otro fallo suyo —un certificado inválido— sigue saliendo como
+            // conexión caída: IDEAS.)
             conn_close(c);
-            Result.Err(if (fresh || is_timeout(e)) { "error sending: " + e } else { err_dropped() })
+            Result.Err(if (is_timeout(e)) { "error sending: " + e } else { err_dropped() })
         },
         Result.Ok(_) => {
             match (conn_read_response(c, method, deadline)) {
@@ -1218,7 +1210,6 @@ fn conn_attempt(
                                 },
                                 Option.None => { },
                             }
-                            c.served = true;
                             if (close) {
                                 conn_close(c);
                             }
@@ -1520,10 +1511,7 @@ pub fn stream_with(
                             return Result.Err(e);
                         },
                     };
-                    net.set_read_timeout(
-                        h,
-                        if (idle_timeout_ms > 0) { idle_timeout_ms } else { 0 }
-                    );
+                    net.set_read_timeout(h, idle_timeout_ms);
                     match (net.socket_write_bytes(h, wire)) {
                         Result.Err(e) => {
                             stream_close(s);
@@ -1849,7 +1837,6 @@ fn stream_finish(s: Stream) {
             c.h = s.h;
             c.buf = s.buf;
             c.open = true;
-            c.served = true;
             s.open = false;
             stream_settle(s, true);
         },
@@ -1947,13 +1934,12 @@ fn conn_stream_attempt(
         reusable: true,
         settled: false
     };
-    let fresh: bool = !c.served;
     c.open = false;
-    net.set_read_timeout(s.h, if (idle_timeout_ms > 0) { idle_timeout_ms } else { 0 });
+    net.set_read_timeout(s.h, idle_timeout_ms);
     match (net.socket_write_bytes(s.h, wire)) {
         Result.Err(e) => {
             stream_close(s);
-            Result.Err(if (fresh || is_timeout(e)) { "error sending: " + e } else { err_dropped() })
+            Result.Err(if (is_timeout(e)) { "error sending: " + e } else { err_dropped() })
         },
         Result.Ok(_) => match (stream_head(s, method)) {
             Result.Ok(ready) => {

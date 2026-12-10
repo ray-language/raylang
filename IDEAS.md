@@ -5173,6 +5173,17 @@ También: `tls_peer_cert`, `tls_alpn` y `tls_peer_chain` usan un tope fijo de 10
 plazo del handle, y WebSocket, HTTP/2 y gRPC escriben primero tras `tls_connect` sin plazo de
 lectura. Impacto: cambia cuándo vuelve la primera escritura TLS en la VM.
 
+Del mismo origen, en `net/http` (reproducido, anterior a §534): sobre una conexión persistente
+sin estrenar, un error del handshake —un certificado inválido— sale en el binario nativo como
+«the persistent connection closed» tras un reintento, porque ahí lo destapa la escritura y el
+cliente toma todo fallo de escritura por conexión caída; la VM da el error real. Un intento de
+distinguirlo con una marca en la conexión se retiró (rompía la reconexión de una conexión
+cerrada en el ocio antes de usarse). La solución de fondo: que `dial` complete el handshake,
+acotado por el plazo de conexión, y que ese fallo salga como «could not connect: …» en los
+tres motores; con eso sobran `arm_deadline` y la excepción de los plazos vencidos. Y en la VM,
+una primera escritura de más de 64 KiB contra un servidor que calla gira sin ceder
+(`tls_write_nb`) si no hay plazo de escritura.
+
 ## Nativo: los plazos de un socket no sobreviven a `tls_upgrade` (dic 2026) — ARREGLADO (DESIGN §534)
 
 Visto en la revisión de db 0.12.0 (DESIGN §533) y reproducido. `net.set_read_timeout(h, ms)`

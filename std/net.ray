@@ -376,8 +376,12 @@ pub fn local_port(h: int) -> int {
 /// fails with the stable error "read timeout". Applies to any blocking wait on the handle —
 /// TCP/TLS reads, UDP receives (M121) and, on a LISTENER, `tcp_accept` (M306: an accept that
 /// waits longer than `ms` fails with "read timeout" — the way to poll a listener with a
-/// deadline instead of closing it from another fiber). Reads only: a write is not bounded by it.
-/// Total: non-socket handles are ignored.
+/// deadline instead of closing it from another fiber). It bounds reads, and the TLS handshake:
+/// after `tls_upgrade`/`tls_connect` the handshake runs in the first read or write, so in a
+/// native binary a first WRITE that waits for the peer also fails with "read timeout" (on the VM
+/// the write is queued and the next read fails). Other writes are bounded by `set_write_timeout`.
+/// The deadline belongs to the handle and survives `tls_upgrade`. Total: non-socket handles are
+/// ignored.
 pub fn set_read_timeout(h: int, ms: int) {
     __socket_set_read_timeout(h, ms);
 }

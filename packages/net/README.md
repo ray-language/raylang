@@ -81,12 +81,14 @@ fn main() -> int {
 - **`net/webserver`** devuelve **413** a un cuerpo mayor que `max_body_bytes`, **431** a unas cabeceras
   mayores que `max_header_bytes` y **408** al vencer el plazo de lectura (antes todo era 400; M354).
   **0.18.3** — `net/http`: el plazo de una petición (`timeout_millis`, o el de inactividad de un
-  stream) queda puesto antes de escribirla, no solo antes de leer la respuesta. En un binario
-  nativo la primera escritura sobre TLS espera el handshake: contra un servidor que aceptaba el
-  TCP y no contestaba, la petición se quedaba colgada a pesar de su plazo. Sobre una conexión
-  persistente (`http.connect`), el fallo de la primera petición —un certificado inválido, un
-  plazo vencido— se devuelve tal cual en vez de «the persistent connection closed», y una
-  petición sin plazo ya no hereda el de la anterior.
+  stream) queda puesto antes de escribirla, no solo antes de leer la respuesta, en sus cuatro
+  caminos de envío. En un binario nativo la primera escritura sobre TLS espera el handshake:
+  contra un servidor que aceptaba el TCP y no contestaba, la petición se quedaba colgada a pesar
+  de su plazo. Sobre una conexión persistente, ese plazo vencido se devuelve en vez de tomarse
+  por una conexión caída (que se reintentaba), y una petición sin plazo ya no hereda el de la
+  anterior. El arreglo en nativo pide además una toolchain posterior a raylang 1.27.132, que es
+  la que hace que el plazo de lectura acote ese handshake; con una anterior el paquete funciona
+  igual que la 0.18.2.
   **0.18.2** — `net/dns_message` lee y escribe los registros PTR como `Data.Name` (constante `PTR`,
   `type_name(12)` = `"PTR"`): antes llegaban como `Data.Other`, con un puntero de compresión
   inservible fuera del mensaje (ray-remote #493). Un punto o una `\` DENTRO de una etiqueta (una

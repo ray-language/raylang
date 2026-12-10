@@ -135,12 +135,6 @@ impl Probe {
     /// La salida estándar del programa en `engine` con `args`. Un proceso que no termina en 60 s
     /// se da por colgado, que es justo el fallo que se prueba.
     fn run(&self, engine: Engine, args: &[String]) -> String {
-        self.run_trusting(engine, args, true)
-    }
-
-    /// Como [`run`](Self::run); con `trust = false` el cliente NO confía en la CA de prueba, así
-    /// que el certificado del servidor le resulta inválido.
-    fn run_trusting(&self, engine: Engine, args: &[String], trust: bool) -> String {
         let mut command = match engine {
             Engine::Vm => {
                 let mut c = Command::new(BIN);
@@ -162,13 +156,9 @@ impl Probe {
             }
         };
         let ca = format!("{}/tests/fixtures/tls_ca.pem", env!("CARGO_MANIFEST_DIR"));
-        if trust {
-            command.env("SSL_CERT_FILE", ca);
-        } else {
-            command.env_remove("SSL_CERT_FILE");
-        }
         let mut child = command
             .args(args)
+            .env("SSL_CERT_FILE", ca)
             .stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::piped())
             .spawn()
@@ -342,32 +332,6 @@ fn an_https_request_with_a_timeout_gives_up_on_a_server_that_never_answers_the_h
             "{engine:?}"
         );
         assert_eq!(accepted.load(std::sync::atomic::Ordering::SeqCst), 2, "{engine:?}: sin reintento sobre otra conexión");
-    }
-}
-
-/// Sobre una conexión persistente sin estrenar, el fallo del handshake es el error que se
-/// devuelve —un certificado que el cliente no acepta— y no «la conexión persistente se cerró»,
-/// que es como salía en el binario nativo (donde lo destapa la escritura, y se reintentaba).
-#[test]
-fn a_certificate_error_on_a_fresh_persistent_connection_is_reported_as_such() {
-    let port = launch_slow_tls_server(Duration::from_millis(0));
-    let probe = Probe::new(
-        "cert",
-        r#"import net/http;
-
-fn main() -> int {
-    let headers: Map<string, string> = Map.new();
-    let c = http.connect("https://localhost:${args()[0]}").unwrap();
-    match (http.conn_request_bytes(c, "GET", "/", b"", headers, 5000)) {
-        Result.Ok(_) => print("ok"),
-        Result.Err(e) => print("mentions the certificate: ${e.contains("invalid peer certificate")}"),
-    }
-    0
-}
-"#,
-    );
-    for engine in engines(&ALL) {
-        assert_eq!(probe.run_trusting(engine, &[port.to_string()], false), "mentions the certificate: true\n", "{engine:?}");
     }
 }
 

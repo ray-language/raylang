@@ -25078,9 +25078,8 @@ Consecuencia visible, documentada en MANUAL: contra un servidor que calla, el er
 `read timeout` lo devuelve la LECTURA en la VM y la ESCRITURA en el nativo. Mismo texto, mismo
 momento, otra llamada. La prueba imprime las dos por separado y exige a cada motor lo suyo.
 
-**Probado.** `tests/tls_deadline_cli.rs`, cinco pruebas (la de HTTPS cuenta las conexiones que
-recibe el servidor para comprobar que no hay reintento; otra cubre el error de certificado
-sobre una conexión persistente). En la VM, el nativo con fibras y el
+**Probado.** `tests/tls_deadline_cli.rs`, cuatro pruebas (la de HTTPS cuenta las conexiones que
+recibe el servidor para comprobar que no hay reintento). En la VM, el nativo con fibras y el
 nativo sin fibras: contra un servidor que acepta TCP y calla, con plazo de lectura de 0,8 s y
 de escritura de 30 s, el programa falla a los 0,8 s con `read timeout`; contra un servidor TLS
 que contesta a los 6 s, el plazo se puede quitar, poner después de subir o dejar puesto; una
@@ -25101,7 +25100,7 @@ sin saberlo empieza a recibirlo. Un plazo de lectura muy corto (de sondeo) puest
 primera escritura puede hacerla fallar con `read timeout` si el handshake no ha terminado;
 reintentar la escritura continúa el handshake.
 
-**Revisión** (cuatro tandas, con triage).
+**Revisión** (cinco tandas, con triage).
 - Primera versión: acotaba la escritura ENTERA con el plazo de lectura y lo ignoraba si había
   uno de escritura. Reproducido (cortaba a los 2,5 s con `write timeout` en vez de a los
   0,4 s).
@@ -25121,12 +25120,19 @@ reintentar la escritura continúa el handshake.
   el corte distinto (dos `now`): ahora corta el de lectura en los dos. El plazo de lectura se
   consultaba en cada escritura TLS aunque el handshake hubiera terminado (un candado global;
   medido con plazos puestos, 180 ms frente a 178 ms por 200 000 escrituras): solo mientras
-  negocia. Dos fallos de `net/http` anteriores a este arco, reproducidos y corregidos: sobre
-  una conexión persistente sin estrenar, un error del handshake (un certificado inválido)
-  salía en nativo como «the persistent connection closed» tras reintentar —ahora la conexión
-  recuerda si ya sirvió alguna respuesta, y solo entonces un fallo al escribir cuenta como
-  conexión caída—; y una petición sin plazo sobre una conexión reutilizada heredaba el plazo
-  de la anterior.
+  negocia. En `net/http`, una petición sin plazo sobre una conexión reutilizada heredaba el
+  plazo de la anterior (anterior a este arco): corregido.
+- Quinta tanda: UNA CORRECCIÓN DE LA CUARTA SE RETIRA. Sobre una conexión persistente sin
+  estrenar, un error del handshake (un certificado inválido) sale en nativo como «the
+  persistent connection closed» tras reintentar (reproducido; la VM da el error real; es
+  anterior al arco). Se arregló con una marca «ya sirvió una respuesta» en la conexión, y la
+  marca rompía otro caso: una conexión abierta al arrancar que el servidor cierra en el ocio
+  antes de la primera petición dejaba de reconectarse sola. Se quita la marca entera y queda
+  solo la excepción revisada (un plazo vencido no se reintenta). El error de certificado mal
+  etiquetado vuelve a IDEAS, con la solución de fondo que apuntó la revisión: completar el
+  handshake al conectar, para que salga como «could not connect» en los tres motores.
+  Además: la documentación de `set_read_timeout` en `std/net` y en REFERENCE decía «solo
+  lecturas».
 - Sin fibras, poner un plazo podía quedarse bloqueado tras una lectura en curso (`try_lock`).
   Los plazos de una subida fallida no se soltaban, tampoco si fallaba duplicar el socket.
 - Límite del modelo sin fibras: los plazos son SO_RCVTIMEO/SO_SNDTIMEO, que valen por
@@ -25142,4 +25148,5 @@ reintentar la escritura continúa el handshake.
 
 **El paquete `db`** no cambia de código: desde la 0.12.0 pone el plazo después de subir a
 TLS, que funciona con el runtime de antes y con este. Su documentación deja de hablar de un
-límite conocido y dice desde qué versión de raylang está corregido.
+límite conocido y dice desde qué versión de raylang está corregido; como la 0.12.0 ya está
+publicada y es inmutable, ese texto va como 0.12.1.

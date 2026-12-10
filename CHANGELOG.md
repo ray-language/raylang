@@ -16,9 +16,13 @@ Todas las versiones notables de raylang. El formato sigue el espíritu de
   `ClientHello` más grande, y `[tls] post_quantum = false` en `ray.toml` lo deja apagado
   dentro del binario nativo y del bundle (una app de móvil no recibe variables de entorno);
   la variable manda sobre la clave. Los certificados y sus firmas no cambian.
-- **Binario nativo — el mínimo de `RAY_FIBER_STACK_KIB` sube de 32 a 128**: un valor menor se
-  eleva a 128. El handshake TLS usa ahora hasta ~50 KB de pila y por debajo el desborde era un
-  cierre sin mensaje. El valor por defecto (1 MiB) no cambia.
+- **Binario nativo con TLS — el mínimo de `RAY_FIBER_STACK_KIB` sube de 32 a 128**: un valor
+  menor se eleva a 128. El handshake TLS usa ahora hasta ~50 KB de pila y por debajo el desborde
+  era un cierre sin mensaje. El valor por defecto (1 MiB) no cambia, ni el mínimo de un binario
+  sin TLS.
+- **Binario nativo — `SSL_CERT_FILE` se lee una vez por proceso**, en el primer uso de TLS, como
+  ya hacía la VM: la configuración de cliente se construye una vez y las sesiones se reanudan.
+  Un archivo de CAs cambiado en disco pide reiniciar el proceso.
 
 ## 1.27.131 — 2026-12-09
 

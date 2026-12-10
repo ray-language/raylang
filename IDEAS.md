@@ -5224,6 +5224,16 @@ por el cable, con vuelta atrás por variable de entorno.
 - **ML-DSA** solo cuando haya quien la consuma (JWT u `oidc` con algoritmos nuevos,
   certificados). Hoy no lo hay.
 
+### El `Cargo.lock` no viaja a los builds nativos (hueco anterior, visto aquí)
+
+`ray build --native` genera un proyecto Cargo y resuelve las versiones en la máquina del
+usuario: solo reutiliza el lock que esa máquina tenga cacheado. Las versiones revisadas en el
+repo (las de `ring`, `rustls`, y ahora `ml-kem` y sus dependencias) no son necesariamente las
+que acaban en el binario del usuario. `ml-kem` va fijado con `=`, pero sus dependencias no.
+La solución es embeber el `Cargo.lock` del repo (la parte de `ray-runtime`) en el proyecto
+generado. Impacto: aditivo, pero cambia qué versiones compila un usuario y obliga a regenerar
+ese lock en cada bump de dependencias.
+
 ### Preparación de la superficie (vale aunque no se haga nada de lo anterior)
 
 - **Tamaños**: no asumir 32 o 64 bytes en claves y firmas. Una clave de ML-KEM-768 son 1184

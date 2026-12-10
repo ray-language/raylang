@@ -161,32 +161,50 @@ pub fn set_default(on: bool) {
 /// tolera el `ClientHello` más grande; la clave del `ray.toml`, la de una app empaquetada, que no
 /// recibe variables de entorno.
 pub fn enabled() -> bool {
-    enabled_for(std::env::var("RAY_TLS_PQ").ok().as_deref(), DEFAULT_ON.load(Ordering::Relaxed))
+    let value = std::env::var("RAY_TLS_PQ").ok();
+    let default = DEFAULT_ON.load(Ordering::Relaxed);
+    // Un valor que no se reconoce no puede apagar ni encender nada en silencio: es la salida de
+    // quien tiene una red que corta el `ClientHello`, y tiene que saber que no surtió efecto.
+    if let Some(v) = value.as_deref()
+        && !v.trim().is_empty()
+        && recognized(v).is_none()
+    {
+        eprintln!("warning: RAY_TLS_PQ={v:?} is not recognized (use 0 or 1); the post-quantum key exchange stays {}", if default { "on" } else { "off" });
+    }
+    enabled_for(value.as_deref(), default)
+}
+
+/// Lo que dice un valor de `RAY_TLS_PQ`, o `None` si no se reconoce.
+fn recognized(value: &str) -> Option<bool> {
+    match value.trim().to_ascii_lowercase().as_str() {
+        "0" | "off" | "false" | "no" => Some(false),
+        "1" | "on" | "true" | "yes" => Some(true),
+        _ => None,
+    }
 }
 
 /// La regla de `RAY_TLS_PQ`: `0`, `off`, `false` y `no` lo apagan; `1`, `on`, `true` y `yes` lo
 /// encienden; sin mirar mayúsculas ni espacios alrededor (en `cmd`, `set RAY_TLS_PQ=0 && app` deja
 /// un espacio detrás del `0`). Sin variable, o con otro valor, rige `default`.
 fn enabled_for(value: Option<&str>, default: bool) -> bool {
-    match value.map(|v| v.trim().to_ascii_lowercase()).as_deref() {
-        Some("0") | Some("off") | Some("false") | Some("no") => false,
-        Some("1") | Some("on") | Some("true") | Some("yes") => true,
-        _ => default,
+    value.and_then(recognized).unwrap_or(default)
+}
+
+/// El proveedor de `ring`, con el híbrido como grupo preferido si `hybrid`. Sin caché ni variable
+/// de entorno: lo usan [`provider`] y las pruebas, que no deben depender del entorno de quien las corre.
+pub fn provider_with(hybrid: bool) -> CryptoProvider {
+    let mut provider = rustls::crypto::ring::default_provider();
+    if hybrid {
+        static GROUP: X25519MlKem768 = X25519MlKem768;
+        provider.kx_groups.insert(0, &GROUP);
     }
+    provider
 }
 
 /// El proveedor de todo el TLS de raylang: el de `ring`, con el híbrido como grupo preferido.
 pub fn provider() -> Arc<CryptoProvider> {
     static P: OnceLock<Arc<CryptoProvider>> = OnceLock::new();
-    P.get_or_init(|| {
-        let mut provider = rustls::crypto::ring::default_provider();
-        if enabled() {
-            static GROUP: X25519MlKem768 = X25519MlKem768;
-            provider.kx_groups.insert(0, &GROUP);
-        }
-        Arc::new(provider)
-    })
-    .clone()
+    P.get_or_init(|| Arc::new(provider_with(enabled()))).clone()
 }
 
 /// `rustls::ClientConfig::builder()` con [`provider`].
@@ -255,10 +273,11 @@ mod tests {
 
     #[test]
     fn the_provider_prefers_the_hybrid_group_and_keeps_the_classical_ones() {
-        let p = provider();
+        let p = provider_with(true);
         assert_eq!(p.kx_groups[0].name(), NamedGroup::X25519MLKEM768);
         assert!(p.kx_groups[1..].iter().any(|g| g.name() == NamedGroup::X25519));
         assert_eq!(p.kx_groups.len(), rustls::crypto::ring::default_provider().kx_groups.len() + 1);
+        assert_eq!(provider_with(false).kx_groups.len(), rustls::crypto::ring::default_provider().kx_groups.len());
     }
 
     /// Un handshake TLS 1.3 entero en memoria; devuelve el grupo que negoció cada lado.
@@ -310,25 +329,27 @@ mod tests {
         builder.with_no_client_auth().with_single_cert(certs, key).unwrap()
     }
 
-    /// El proveedor de `ring` tal cual, sin el híbrido: un par que no lo conoce.
-    fn classical_provider() -> Arc<CryptoProvider> {
-        Arc::new(rustls::crypto::ring::default_provider())
+    /// Los builders con el proveedor dado de forma explícita: `client_builder()` y `server_builder()`
+    /// leen `RAY_TLS_PQ`, y la prueba no debe depender del entorno de quien la corre.
+    fn client_with(hybrid: bool) -> rustls::ConfigBuilder<rustls::ClientConfig, rustls::WantsVerifier> {
+        rustls::ClientConfig::builder_with_provider(Arc::new(provider_with(hybrid))).with_safe_default_protocol_versions().unwrap()
+    }
+
+    fn server_with(hybrid: bool) -> rustls::ConfigBuilder<rustls::ServerConfig, rustls::WantsVerifier> {
+        rustls::ServerConfig::builder_with_provider(Arc::new(provider_with(hybrid))).with_safe_default_protocol_versions().unwrap()
     }
 
     #[test]
-    fn a_full_handshake_between_our_builders_negotiates_the_hybrid() {
-        let groups = handshake(client_config(client_builder()), server_config(server_builder()));
+    fn a_full_handshake_between_two_hybrid_sides_negotiates_the_hybrid() {
+        let groups = handshake(client_config(client_with(true)), server_config(server_with(true)));
         assert_eq!(groups, (Some(NamedGroup::X25519MLKEM768), Some(NamedGroup::X25519MLKEM768)));
     }
 
     #[test]
     fn a_peer_without_the_hybrid_gets_plain_x25519_in_both_directions() {
-        let plain_server = rustls::ServerConfig::builder_with_provider(classical_provider()).with_safe_default_protocol_versions().unwrap();
-        let groups = handshake(client_config(client_builder()), server_config(plain_server));
+        let groups = handshake(client_config(client_with(true)), server_config(server_with(false)));
         assert_eq!(groups, (Some(NamedGroup::X25519), Some(NamedGroup::X25519)));
-
-        let plain_client = rustls::ClientConfig::builder_with_provider(classical_provider()).with_safe_default_protocol_versions().unwrap();
-        let groups = handshake(client_config(plain_client), server_config(server_builder()));
+        let groups = handshake(client_config(client_with(false)), server_config(server_with(true)));
         assert_eq!(groups, (Some(NamedGroup::X25519), Some(NamedGroup::X25519)));
     }
 

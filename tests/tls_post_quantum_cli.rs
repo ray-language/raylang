@@ -44,7 +44,8 @@ fn launch_hybrid_only_server(connections: usize) -> u16 {
     let certs: Vec<CertificateDer<'static>> =
         CertificateDer::pem_slice_iter(CERT_PEM.as_bytes()).collect::<Result<_, _>>().expect("certificado de prueba válido");
     let key = PrivateKeyDer::from_pem_slice(KEY_PEM.as_bytes()).expect("clave de prueba válida");
-    let mut provider = (*ray_runtime::pqkx::provider()).clone();
+    // `provider_with`, no `provider()`: este proceso no debe mirar el `RAY_TLS_PQ` de quien corre la suite.
+    let mut provider = ray_runtime::pqkx::provider_with(true);
     provider.kx_groups.retain(|g| g.name() == NamedGroup::X25519MLKEM768);
     assert_eq!(provider.kx_groups.len(), 1, "el proveedor de la prueba debe llevar el híbrido");
     let config = Arc::new(

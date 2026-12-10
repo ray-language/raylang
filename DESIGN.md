@@ -24930,8 +24930,8 @@ fibra sube de 32 a 128 KiB; la guarda de configuraciones TLS ya no exige `rustls
 así que sin fijar entraría código sin revisar en binarios de usuario) y `rustls` declara
 `0.23.46` como suelo, que es la API que `pqkx.rs` usa; en el servidor el X25519 se completa
 antes de encapsular, para que un fallo suyo no deje un secreto de ML-KEM sin borrar; la
-configuración de cliente del nativo se cachea como la de la VM, con lo que rustls recuerda qué
-grupo eligió cada servidor y deja de mandar el híbrido a quien no lo habla; el job de Windows
+configuración de cliente del nativo se cachea como la de la VM (lo de recordar el grupo de
+cada servidor se corrigió en la cuarta tanda); el job de Windows
 ejecuta las pruebas. Sin hacer: el error de un handshake cortado por una caja intermedia sigue
 siendo el genérico, sin pista hacia `RAY_TLS_PQ` (un cierre a medio saludo tiene muchas causas
 y la pista sería ruido en casi todas); y los cinco sitios que arman «raíces + `SSL_CERT_FILE` +
@@ -24951,3 +24951,24 @@ una sesión de `ray dev --device` pide reiniciar la app. La guarda sigue siendo 
 texto; `CryptoProvider::install_default` haría que un `builder()` suelto heredase el híbrido,
 pero el proveedor es global del proceso y un programa nativo con una librería que instale el
 suyo chocaría: se deja como está.
+
+**Cuarta tanda** (sin fallos en el intercambio). La caché de la tercera tanda traía un
+problema propio: rustls recuerda por nombre de servidor, sin puerto, el grupo negociado y la
+vez siguiente manda solo esa clave, así que UNA negociación clásica con un nombre dejaba sin
+híbrido todas las conexiones posteriores a ese nombre, en silencio. Ahora las configs de
+cliente usan un almacén de sesiones propio (`SessionStore` en `tls.rs`) que no recuerda el
+X25519: el cliente manda siempre el híbrido y el X25519 juntos, y el servidor clásico contesta
+igual, sin ida y vuelta extra. Los demás grupos (P-256, P-384) sí se recuerdan, que es lo que
+ahorra el `HelloRetryRequest`. El coste es el del diseño: un par ML-KEM por conexión. Se
+retira lo dicho en la segunda tanda sobre «dejar de mandar el híbrido a quien no lo habla».
+
+Además: el mínimo de pila de 128 KiB vale solo para un binario con la feature `tls` (sin ella
+sigue en 32); un `RAY_TLS_PQ` que no se reconoce avisa por stderr y una clave desconocida en
+`[tls]` es un error del manifiesto (las demás secciones las ignoran; esta es un interruptor de
+seguridad y `post_quantun = false` no puede pasar en silencio); las pruebas no leen el
+`RAY_TLS_PQ` de quien las corre (`pqkx::provider_with`); la config de servidor es una sola,
+exportada desde `ray_runtime::tls`. Documentado y no cambiado: en el nativo `SSL_CERT_FILE` se
+lee ahora una vez por proceso, como en la VM (CHANGELOG); y `=0.3.7` fija solo `ml-kem`, no sus
+dependencias, que flotan en un build nativo como las de `ring` y `rustls`, porque el
+`Cargo.lock` del repo no viaja al proyecto generado. Ese hueco es anterior y general: cerrarlo
+es llevar el lock a los builds nativos (IDEAS).

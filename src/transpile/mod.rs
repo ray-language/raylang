@@ -739,7 +739,7 @@ pub fn transpile_entry(prog: &Program, exclude: &[String], fast: bool, fibers: b
         out.push_str(&format!("    ray_runtime::pqkx::set_default({on}); // [tls] post_quantum\n"));
     }
     // FFI × fibras: el programa declara externs → el código C correrá sobre pilas de fibra, y el C
-    // asume pilas de hilo grandes (los 128 KiB del default pueden quedarse cortos: la página de
+    // asume pilas de hilo grandes (una pila de fibra reducida puede quedarse corta: la página de
     // guarda da un SIGSEGV limpio pero mudo). Default de 1 MiB — reserva VIRTUAL, solo cuestan las
     // páginas tocadas — fijado antes de la primera fibra; `RAY_FIBER_STACK_KIB` siempre gana.
     if fibers && !prog.externs.is_empty() {

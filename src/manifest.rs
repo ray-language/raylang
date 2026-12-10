@@ -428,7 +428,9 @@ pub(crate) fn parse(src: &str, root: PathBuf) -> Result<Manifest, String> {
             "tls" => match key {
                 // DESIGN §532: la salida para una app empaquetada, que no recibe `RAY_TLS_PQ`.
                 "post_quantum" => tls_post_quantum = Some(as_bool()?),
-                _ => {} // otras claves de [tls] se ignoran por ahora (extensibilidad)
+                // A diferencia de otras secciones, una clave desconocida es un error: esta sección
+                // es un interruptor de seguridad y `post_quantun = false` no puede pasar en silencio.
+                _ => return Err(err(num, "unknown key in [tls] (the only one is post_quantum)")),
             },
             "web" => match key {
                 // M369: `package = "web"` — el paquete npm que este paquete ofrece a sus apps.
@@ -1113,5 +1115,6 @@ util = \"git+https://ejemplo/util@v2.1\"
         let m = parse(&format!("{base}post_quantum = true\n"), PathBuf::from("/x")).unwrap();
         assert_eq!(m.tls_post_quantum, Some(true));
         assert!(parse(&format!("{base}post_quantum = \"no\"\n"), PathBuf::from("/x")).is_err());
+        assert!(parse(&format!("{base}post_quantun = false\n"), PathBuf::from("/x")).is_err());
     }
 }

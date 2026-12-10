@@ -43,8 +43,6 @@ pub mod process;
 pub mod regex;
 pub mod sqlite;
 pub mod tls;
-#[cfg(feature = "tls")]
-pub mod pqkx;
 pub mod ui;
 pub mod unicode;
 pub mod watch;

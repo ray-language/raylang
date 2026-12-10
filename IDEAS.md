@@ -5143,7 +5143,7 @@ Linux queda fuera: no hay un equivalente de escritorio para una app sin privileg
 autentica para acciones del sistema, no para una app).
 
 
-## Cifrado post-cuántico: TLS híbrido primero (dic 2026) — TLS HÍBRIDO HECHO (DESIGN §532, con `ml-kem`); `std/crypto` y firmas, pendientes
+## Cifrado post-cuántico: TLS híbrido primero (dic 2026) — EN TRABAJO en la rama `exp/tls-hybrid-kx`; fusionado el 10 dic (#750) y RETIRADO de main el mismo día, sin release (DESIGN §532)
 
 Un ordenador cuántico rompe el intercambio de claves y las firmas de hoy (X25519, Ed25519,
 P-256, RSA); lo simétrico aguanta (ChaCha20-Poly1305, SHA-2, HMAC, HKDF). Lo urgente es el
@@ -5163,7 +5163,7 @@ la superficie de las librerías (ver «Preparación» abajo).
 `ring` no trae ML-KEM. El otro proveedor de rustls, `aws-lc-rs`, sí, pero pide cmake y un
 compilador de C en cada destino, que es lo que se evitó al elegir `ring` (y el nativo se
 compila en la máquina del usuario). El experimento mantiene `ring` y añade a rustls un grupo
-propio (`crates/ray-runtime/src/pqkx.rs`): el X25519 es el de `ring` y
+propio (`crates/ray-runtime/src/pqkx.rs`, unas 150 líneas): el X25519 es el de `ring` y
 ML-KEM-768 lo pone el crate `ml-kem` de RustCrypto, Rust puro. El grupo va primero en el
 proveedor, para cliente y servidor, en la VM y en el binario nativo. `RAY_TLS_PQ=0` lo quita.
 
@@ -5190,7 +5190,7 @@ híbrido contesta al clásico sin ida y vuelta extra.
 - Diez sitios reales (Google, GitHub, AWS, Let's Encrypt…) responden igual que antes.
 - Las suites `tls_*_cli` pasan en la VM y en nativo. Compila para iOS.
 
-**Lo que frenaba fusionarlo** (se fusionó con `ml-kem`; la comparación con libcrux y lo que queda sin hacer, en DESIGN §532):
+**Lo que frena fusionarlo, por orden:**
 
 1. **`ml-kem` no tiene auditoría independiente** (lo dice su README). `ring` sí es código
    auditado, y la política de SECURITY.md es esa. El riesgo está acotado por el híbrido: un
@@ -5223,16 +5223,6 @@ por el cable, con vuelta atrás por variable de entorno.
   pública del otro lado» que combinar. Aditivo.
 - **ML-DSA** solo cuando haya quien la consuma (JWT u `oidc` con algoritmos nuevos,
   certificados). Hoy no lo hay.
-
-### El `Cargo.lock` no viaja a los builds nativos (hueco anterior, visto aquí)
-
-`ray build --native` genera un proyecto Cargo y resuelve las versiones en la máquina del
-usuario: solo reutiliza el lock que esa máquina tenga cacheado. Las versiones revisadas en el
-repo (las de `ring`, `rustls`, y ahora `ml-kem` y sus dependencias) no son necesariamente las
-que acaban en el binario del usuario. `ml-kem` va fijado con `=`, pero sus dependencias no.
-La solución es embeber el `Cargo.lock` del repo (la parte de `ray-runtime`) en el proyecto
-generado. Impacto: aditivo, pero cambia qué versiones compila un usuario y obliga a regenerar
-ese lock en cada bump de dependencias.
 
 ### Preparación de la superficie (vale aunque no se haga nada de lo anterior)
 

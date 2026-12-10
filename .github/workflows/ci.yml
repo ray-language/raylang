@@ -150,12 +150,11 @@ jobs:
         run: cargo test --no-fail-fast
       # `cargo test` a secas solo corre el paquete raíz: las pruebas unitarias de `std/ui` en el
       # runtime (los colores CSS de `color.rs`, el puente, el esquema `ray://`) no corrían en
-      # ningún sitio. Con `tls` corren también las del intercambio de claves híbrido (`pqkx.rs`,
-      # DESIGN §532). Las de los módulos tras otras features (fibras, procesos, cripto) siguen
+      # ningún sitio. Las de los módulos tras otras features (fibras, procesos, cripto) siguen
       # sin correr aquí. Corre aunque el paso anterior falle, para que un rojo no tape al otro.
-      - name: Tests del runtime (ray-runtime, con las features ui y tls)
+      - name: Tests del runtime (ray-runtime, con la feature ui)
         if: ${{ !cancelled() }}
-        run: cargo test -p ray-runtime --features ui,tls --lib --no-fail-fast
+        run: cargo test -p ray-runtime --features ui --lib --no-fail-fast
 
   # El agregador: el nombre que exige la protección de main (y que ci-docs.yml replica como
   # no-op). Verde solo si `lint` y `tests` lo están; omitido si el gate los omitió.
@@ -263,14 +262,6 @@ jobs:
       # el scheduler los tomaba por durmientes y todo servidor colgaba en el primer accept).
       - name: Red sin poller (par local + webserver y fetch locales)
         run: cargo test --release --test net_no_poller_cli -- --nocapture
-      # DESIGN §532: el intercambio de claves híbrido post-cuántico va por defecto también aquí. Las
-      # pruebas del grupo (x86_64: el Keccak portable y el `asm!` de `cmov`) y el handshake contra un
-      # servidor que solo acepta el híbrido, en la VM y en el binario nativo.
-      # Dos pasos: en pwsh un bloque de varias órdenes solo falla por la última.
-      - name: TLS híbrido post-cuántico en Windows (el grupo)
-        run: cargo test --release -p ray-runtime --features tls --lib pqkx -- --nocapture
-      - name: TLS híbrido post-cuántico en Windows (VM + nativo)
-        run: cargo test --release --test tls_post_quantum_cli -- --nocapture
       # M172 (W3): `ray dev` en Windows — reinicio con drenado (CTRL_BREAK al grupo del hijo),
       # sin huérfanos (Job Object) y socket-activation (handle heredable). El supervisor bajo test
       # recibe una consola propia oculta (CREATE_NO_WINDOW), así que no depende de la del runner.

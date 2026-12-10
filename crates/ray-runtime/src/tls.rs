@@ -334,82 +334,25 @@ mod imp {
         }
     }
 
-    /// El almacén de sesiones del cliente: el de rustls, pero SIN recordar qué grupo de intercambio
-    /// eligió cada servidor. rustls guarda ese grupo por nombre de servidor (sin puerto) y la vez
-    /// siguiente manda solo esa clave: una negociación clásica con un nombre —X25519, o P-256 con
-    /// otro servicio del mismo host— dejaría sin híbrido post-cuántico las conexiones posteriores a
-    /// ese nombre, en silencio. Sin recuerdo, el cliente ofrece SIEMPRE el híbrido y el X25519
-    /// juntos. El coste: un servidor que solo acepta P-256 o P-384 pide `HelloRetryRequest` en cada
-    /// conexión en vez de solo en la primera.
-    #[derive(Debug)]
-    struct SessionStore(rustls::client::ClientSessionMemoryCache);
-
-    impl rustls::client::ClientSessionStore for SessionStore {
-        fn set_kx_hint(&self, _server_name: rustls::pki_types::ServerName<'static>, _group: rustls::NamedGroup) {}
-        fn kx_hint(&self, _server_name: &rustls::pki_types::ServerName<'_>) -> Option<rustls::NamedGroup> {
-            None
-        }
-        fn set_tls12_session(&self, server_name: rustls::pki_types::ServerName<'static>, value: rustls::client::Tls12ClientSessionValue) {
-            self.0.set_tls12_session(server_name, value);
-        }
-        fn tls12_session(&self, server_name: &rustls::pki_types::ServerName<'_>) -> Option<rustls::client::Tls12ClientSessionValue> {
-            self.0.tls12_session(server_name)
-        }
-        fn remove_tls12_session(&self, server_name: &rustls::pki_types::ServerName<'static>) {
-            self.0.remove_tls12_session(server_name);
-        }
-        fn insert_tls13_ticket(&self, server_name: rustls::pki_types::ServerName<'static>, value: rustls::client::Tls13ClientSessionValue) {
-            self.0.insert_tls13_ticket(server_name, value);
-        }
-        fn take_tls13_ticket(&self, server_name: &rustls::pki_types::ServerName<'static>) -> Option<rustls::client::Tls13ClientSessionValue> {
-            self.0.take_tls13_ticket(server_name)
-        }
-    }
-
-    /// El `Resumption` de toda config de cliente: reanudación de sesiones con [`SessionStore`].
-    pub fn client_resumption() -> rustls::client::Resumption {
-        rustls::client::Resumption::store(Arc::new(SessionStore(rustls::client::ClientSessionMemoryCache::new(256))))
-    }
-
     /// Config de cliente: raíces de Mozilla + (como curl) los certificados extra de `SSL_CERT_FILE` (una CA
-    /// propia o —en pruebas— una autofirmada). Es la de la VM y la del nativo.
-    pub fn client_config() -> Arc<rustls::ClientConfig> {
-        // Una sola por proceso: las raíces no se reparsean en cada conexión y las sesiones se
-        // reanudan. `SSL_CERT_FILE` se lee aquí, en el primer uso de TLS del proceso.
-        static C: std::sync::OnceLock<Arc<rustls::ClientConfig>> = std::sync::OnceLock::new();
-        C.get_or_init(|| {
-            let mut roots = rustls::RootCertStore::empty();
-            roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
-            if let Ok(path) = std::env::var("SSL_CERT_FILE") {
-                use rustls::pki_types::pem::PemObject;
-                if let Ok(certs) = rustls::pki_types::CertificateDer::pem_file_iter(&path) {
-                    for cert in certs.flatten() {
-                        let _ = roots.add(cert);
-                    }
+    /// propia o —en pruebas— una autofirmada). Espeja `tls_client_config` de la VM (mismo comportamiento).
+    fn client_config() -> Arc<rustls::ClientConfig> {
+        let mut roots = rustls::RootCertStore::empty();
+        roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
+        if let Ok(path) = std::env::var("SSL_CERT_FILE") {
+            use rustls::pki_types::pem::PemObject;
+            if let Ok(certs) = rustls::pki_types::CertificateDer::pem_file_iter(&path) {
+                for cert in certs.flatten() {
+                    let _ = roots.add(cert);
                 }
             }
-            let mut cfg = crate::pqkx::client_builder().with_root_certificates(roots).with_no_client_auth();
-            cfg.resumption = client_resumption();
-            Arc::new(cfg)
-        })
-        .clone()
-    }
-
-    /// La config por defecto ofreciendo ALPN `h2`. Cacheada, y comparte con [`client_config`] el
-    /// almacén de sesiones (y con él lo que rustls recuerda de cada servidor).
-    pub fn h2_client_config() -> Arc<rustls::ClientConfig> {
-        static C: std::sync::OnceLock<Arc<rustls::ClientConfig>> = std::sync::OnceLock::new();
-        C.get_or_init(|| {
-            let mut cfg = (*client_config()).clone();
-            cfg.alpn_protocols = vec![b"h2".to_vec()];
-            Arc::new(cfg)
-        })
-        .clone()
+        }
+        Arc::new(rustls::ClientConfig::builder().with_root_certificates(roots).with_no_client_auth())
     }
 
     /// Config de servidor a partir de los PEM de la cadena de certificados y la clave privada. No se cachea
-    /// (cada servidor puede tener su propio certificado). Es la de la VM y la del nativo.
-    pub fn server_config(cert_pem: &str, key_pem: &str, alpn: Vec<Vec<u8>>) -> Result<Arc<rustls::ServerConfig>, String> {
+    /// (cada servidor puede tener su propio certificado). Espeja `tls_server_config` de la VM.
+    fn server_config(cert_pem: &str, key_pem: &str, alpn: Vec<Vec<u8>>) -> Result<Arc<rustls::ServerConfig>, String> {
         use rustls::pki_types::pem::PemObject;
         let certs: Vec<rustls::pki_types::CertificateDer<'static>> =
             rustls::pki_types::CertificateDer::pem_slice_iter(cert_pem.as_bytes())
@@ -420,7 +363,7 @@ mod imp {
         }
         let key = rustls::pki_types::PrivateKeyDer::from_pem_slice(key_pem.as_bytes())
             .map_err(|e| crate::tls::pem_path_hint("key", key_pem).unwrap_or_else(|| format!("invalid private key: {e}")))?;
-        let mut cfg = crate::pqkx::server_builder()
+        let mut cfg = rustls::ServerConfig::builder()
             .with_no_client_auth()
             .with_single_cert(certs, key)
             .map_err(|e| e.to_string())?;
@@ -441,9 +384,21 @@ mod imp {
     /// Como [`connect`] pero ofreciendo ALPN `h2` (HTTP/2). Completa el handshake (bloqueante) para poder
     /// exigir que el servidor negocie `h2`; si no, error.
     pub fn connect_h2(host: &str, port: i64) -> Result<TlsStream, String> {
+        let mut roots = rustls::RootCertStore::empty();
+        roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
+        if let Ok(path) = std::env::var("SSL_CERT_FILE") {
+            use rustls::pki_types::pem::PemObject;
+            if let Ok(certs) = rustls::pki_types::CertificateDer::pem_file_iter(&path) {
+                for cert in certs.flatten() {
+                    let _ = roots.add(cert);
+                }
+            }
+        }
+        let mut cfg = rustls::ClientConfig::builder().with_root_certificates(roots).with_no_client_auth();
+        cfg.alpn_protocols = vec![b"h2".to_vec()];
         let sn = rustls::pki_types::ServerName::try_from(host.to_string())
             .map_err(|_| format!("invalid server name for TLS: {host}"))?;
-        let mut conn = rustls::ClientConnection::new(h2_client_config(), sn).map_err(|e| e.to_string())?;
+        let mut conn = rustls::ClientConnection::new(Arc::new(cfg), sn).map_err(|e| e.to_string())?;
         let mut sock = TcpStream::connect((host, port as u16)).map_err(|e| e.to_string())?;
         while conn.is_handshaking() {
             conn.complete_io(&mut sock).map_err(|e| handshake_eof(e, true).to_string())?;
@@ -499,12 +454,13 @@ mod imp {
     pub fn insecure_client_config() -> Arc<rustls::ClientConfig> {
         static C: std::sync::OnceLock<Arc<rustls::ClientConfig>> = std::sync::OnceLock::new();
         C.get_or_init(|| {
-            let provider = crate::pqkx::provider();
-            let mut cfg = crate::pqkx::client_builder()
+            let provider = Arc::new(rustls::crypto::ring::default_provider());
+            let cfg = rustls::ClientConfig::builder_with_provider(provider.clone())
+                .with_safe_default_protocol_versions()
+                .expect("the ring provider supports the default protocol versions")
                 .dangerous()
                 .with_custom_certificate_verifier(Arc::new(NoVerify(provider)))
                 .with_no_client_auth();
-            cfg.resumption = client_resumption();
             Arc::new(cfg)
         })
         .clone()
@@ -519,25 +475,31 @@ mod imp {
         let alpn = super::parse_alpn(protocols)?;
         let mut cfg = if insecure {
             (*insecure_client_config()).clone()
-        } else if ca_pem.trim().is_empty() {
-            // Las raíces de siempre: la config compartida (y su memoria de cada servidor).
-            (*client_config()).clone()
         } else {
-            use rustls::pki_types::pem::PemObject;
             let mut roots = rustls::RootCertStore::empty();
-            let mut added = 0;
-            for cert in rustls::pki_types::CertificateDer::pem_slice_iter(ca_pem.as_bytes()) {
-                let cert = cert.map_err(|e| format!("invalid CA certificate (PEM): {e}"))?;
-                roots.add(cert).map_err(|e| format!("invalid CA certificate: {e}"))?;
-                added += 1;
+            if ca_pem.trim().is_empty() {
+                roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
+                if let Ok(path) = std::env::var("SSL_CERT_FILE") {
+                    use rustls::pki_types::pem::PemObject;
+                    if let Ok(certs) = rustls::pki_types::CertificateDer::pem_file_iter(&path) {
+                        for cert in certs.flatten() {
+                            let _ = roots.add(cert);
+                        }
+                    }
+                }
+            } else {
+                use rustls::pki_types::pem::PemObject;
+                let mut added = 0;
+                for cert in rustls::pki_types::CertificateDer::pem_slice_iter(ca_pem.as_bytes()) {
+                    let cert = cert.map_err(|e| format!("invalid CA certificate (PEM): {e}"))?;
+                    roots.add(cert).map_err(|e| format!("invalid CA certificate: {e}"))?;
+                    added += 1;
+                }
+                if added == 0 {
+                    return Err("the CA text holds no PEM certificate (pass the PEM text, not a path)".to_string());
+                }
             }
-            if added == 0 {
-                return Err("the CA text holds no PEM certificate (pass the PEM text, not a path)".to_string());
-            }
-            // Config de UNA conexión: no hay nada que reanudar ni caché que reservar.
-            let mut own = crate::pqkx::client_builder().with_root_certificates(roots).with_no_client_auth();
-            own.resumption = rustls::client::Resumption::disabled();
-            own
+            rustls::ClientConfig::builder().with_root_certificates(roots).with_no_client_auth()
         };
         cfg.alpn_protocols = alpn;
         Ok(Arc::new(cfg))
@@ -587,33 +549,10 @@ mod imp {
         let conn = rustls::ServerConnection::new(cfg).map_err(|e| e.to_string())?;
         Ok(TlsStream::Server(rustls::StreamOwned::new(conn, sock)))
     }
-
-    #[cfg(test)]
-    mod tests {
-        use rustls::client::ClientSessionStore;
-
-        #[test]
-        fn the_session_store_never_remembers_a_key_exchange_group() {
-            let store = super::SessionStore(rustls::client::ClientSessionMemoryCache::new(8));
-            let name = rustls::pki_types::ServerName::try_from("example.test").unwrap();
-            for group in [rustls::NamedGroup::X25519, rustls::NamedGroup::secp256r1, rustls::NamedGroup::X25519MLKEM768] {
-                store.set_kx_hint(name.clone(), group);
-                assert_eq!(store.kx_hint(&name), None, "un grupo recordado puede dejar al servidor sin híbrido");
-            }
-        }
-
-        #[test]
-        fn every_default_client_config_shares_the_cached_base() {
-            let base = super::client_config();
-            assert!(std::sync::Arc::ptr_eq(&base, &super::client_config()));
-            assert_eq!(super::h2_client_config().alpn_protocols, vec![b"h2".to_vec()]);
-            assert!(base.alpn_protocols.is_empty());
-        }
-    }
 }
 
 #[cfg(feature = "tls")]
-pub use imp::{accept, accept_alpn, server_config, client_config, client_config_opts, h2_client_config, connect, connect_h2, connect_opts, insecure_client_config, upgrade, upgrade_insecure, TlsStream};
+pub use imp::{accept, accept_alpn, client_config_opts, connect, connect_h2, connect_opts, insecure_client_config, upgrade, upgrade_insecure, TlsStream};
 
 // --- Stubs sin la feature `tls` (el binario compila sin rustls; el consumidor no los alcanza) ---
 #[cfg(not(feature = "tls"))]

@@ -5143,7 +5143,7 @@ Linux queda fuera: no hay un equivalente de escritorio para una app sin privileg
 autentica para acciones del sistema, no para una app).
 
 
-## Cifrado post-cuántico: TLS híbrido primero (dic 2026) — EXPERIMENTO HECHO (rama `exp/tls-hybrid-kx`), sin decidir
+## Cifrado post-cuántico: TLS híbrido primero (dic 2026) — TLS HÍBRIDO HECHO (DESIGN §532, con `ml-kem`); `std/crypto` y firmas, pendientes
 
 Un ordenador cuántico rompe el intercambio de claves y las firmas de hoy (X25519, Ed25519,
 P-256, RSA); lo simétrico aguanta (ChaCha20-Poly1305, SHA-2, HMAC, HKDF). Lo urgente es el
@@ -5190,7 +5190,7 @@ híbrido contesta al clásico sin ida y vuelta extra.
 - Diez sitios reales (Google, GitHub, AWS, Let's Encrypt…) responden igual que antes.
 - Las suites `tls_*_cli` pasan en la VM y en nativo. Compila para iOS.
 
-**Lo que frena fusionarlo, por orden:**
+**Lo que frenaba fusionarlo** (se fusionó con `ml-kem`; la comparación con libcrux y lo que queda sin hacer, en DESIGN §532):
 
 1. **`ml-kem` no tiene auditoría independiente** (lo dice su README). `ring` sí es código
    auditado, y la política de SECURITY.md es esa. El riesgo está acotado por el híbrido: un

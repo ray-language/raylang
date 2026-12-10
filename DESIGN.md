@@ -24840,3 +24840,54 @@ se fija al empaquetar (un número cambiado después en Xcode o Gradle no se ve; 
 declarado, `""` si el `ray.toml` no lo trae aunque el bundle salga con uno por defecto; bajo
 `ray run` la identidad sale del `ray.toml` sobre el archivo de entrada, no del cwd; y el
 builtin sigue siendo un `[string]` posicional en vez de accesores con nombre.
+
+## 532. TLS con intercambio de claves híbrido post-cuántico (`X25519MLKEM768`)
+
+**Por qué.** Un ordenador cuántico rompe X25519, y el tráfico TLS que alguien grabe hoy se
+descifra el día que exista. Lo simétrico aguanta y las firmas pueden esperar (la WebPKI aún no
+emite certificados post-cuánticos), así que lo urgente es el intercambio de claves. El
+contexto y las medidas del experimento están en IDEAS, «Cifrado post-cuántico».
+
+**Decisión.** TLS 1.3 negocia por defecto el grupo híbrido `X25519MLKEM768`
+(draft-ietf-tls-ecdhe-mlkem), en cliente y servidor, en la VM y en el nativo. Se mantiene el
+proveedor `ring` de rustls y se le añade un grupo propio (`crates/ray-runtime/src/pqkx.rs`):
+el X25519 es el de `ring`, ML-KEM-768 lo pone el crate `ml-kem`, y el secreto es la
+concatenación de los dos. El grupo declara su mitad clásica, de modo que rustls ofrece en el
+mismo `ClientHello` un X25519 suelto con la misma clave: un servidor que no conoce el híbrido
+contesta al clásico sin ida y vuelta extra. Toda configuración TLS del proyecto sale de
+`pqkx::client_builder()` / `pqkx::server_builder()`.
+
+**Por qué no `aws-lc-rs`.** Trae ML-KEM, pero pide cmake y un compilador de C en cada destino,
+y el binario nativo se compila en la máquina del usuario.
+
+**`ml-kem` frente a `libcrux-ml-kem`** (medido el 10 dic 2026, macOS arm64, misma base):
+
+| | `ml-kem` 0.3.7 | `libcrux-ml-kem` 0.0.13 |
+|---|---|---|
+| Garantía | sin auditoría independiente | verificado con hax/F* según su README |
+| `unsafe` | ninguno | en sus caminos SIMD (NEON, AVX2) y auxiliares |
+| Código | ~3 000 líneas | ~21 700 solo el crate principal |
+| Rust mínimo | 1.87 | 1.88, dependencias fijadas con `=` |
+| Crates compilados / entradas en el lock | 13 / 13 | 8 / 43 |
+| Intercambio, cliente / servidor | 74 µs / 47 µs | 74 µs / 48 µs |
+| `ray` (release) | 16,94 MB | 17,05 MB |
+| Nativo de un cliente HTTPS | 2,21 MB | 2,29 MB |
+
+Se eligió `ml-kem` (decisión del usuario sobre esta tabla): sin `unsafe`, un solo camino de
+código en todas las arquitecturas y mucho menos que revisar. Lo que le falta, la auditoría,
+queda acotado por el híbrido: un fallo en ML-KEM deja la sesión con el X25519 de antes. La
+variante con libcrux queda en la rama `exp/tls-hybrid-kx-libcrux`.
+
+**La salida.** `RAY_TLS_PQ=0` (también `off`, `false`) deja el proveedor como estaba. Existe
+por el `ClientHello`: pasa de 236 a 1458 bytes, al borde de un segmento TCP, y una caja
+intermedia vieja puede cortarlo. Los navegadores ya mandan uno así, por eso va encendido.
+
+**Probado.** Contra OpenSSL 3.5 en los dos sentidos (híbrido, solo X25519, P-256 con
+`HelloRetryRequest`, P-384); Cloudflare reporta `kex=X25519MLKEM768`; las suites `tls_*` en
+macOS y en Linux aarch64, en la VM y en nativo.
+
+**Sin hacer.** No hay opción por conexión (`TlsOptions`): la variable es del proceso y se lee
+una vez. No hay forma de preguntar qué grupo se negoció. Sin ejecutar en Windows, Android ni
+iOS: `ml-kem` compila para los tres y su código es el mismo en todas las arquitecturas; el
+runner de Windows y el de Linux x86_64 del CI son la primera ejecución allí.
+`std/crypto` no expone ML-KEM y no hay firmas post-cuánticas: siguen en IDEAS.

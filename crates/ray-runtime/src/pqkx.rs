@@ -132,7 +132,12 @@ impl ActiveKeyExchange for Active {
 /// `false` con `RAY_TLS_PQ=0` (o `off`/`false`): la vía de escape si una red intermedia no tolera el
 /// `ClientHello` más grande.
 pub fn enabled() -> bool {
-    !matches!(std::env::var("RAY_TLS_PQ").as_deref(), Ok("0") | Ok("off") | Ok("false"))
+    enabled_for(std::env::var("RAY_TLS_PQ").ok().as_deref())
+}
+
+/// La regla de `RAY_TLS_PQ`: solo `0`, `off` y `false` lo apagan; sin variable, encendido.
+fn enabled_for(value: Option<&str>) -> bool {
+    !matches!(value, Some("0") | Some("off") | Some("false"))
 }
 
 /// El proveedor de todo el TLS de raylang: el de `ring`, con el híbrido como grupo preferido.
@@ -219,6 +224,16 @@ mod tests {
         assert_eq!(p.kx_groups[0].name(), NamedGroup::X25519MLKEM768);
         assert!(p.kx_groups[1..].iter().any(|g| g.name() == NamedGroup::X25519));
         assert_eq!(p.kx_groups.len(), rustls::crypto::ring::default_provider().kx_groups.len() + 1);
+    }
+
+    #[test]
+    fn only_an_explicit_off_value_disables_the_hybrid() {
+        assert!(enabled_for(None));
+        assert!(enabled_for(Some("1")));
+        assert!(enabled_for(Some("")));
+        for off in ["0", "off", "false"] {
+            assert!(!enabled_for(Some(off)));
+        }
     }
 
     /// Medición a mano: `cargo test -p ray-runtime --release --features tls pqkx -- --ignored --nocapture`.

@@ -839,7 +839,7 @@ hacen que el default sea la vía Cargo; `--without mimalloc,ahash,fibers` recupe
 hilo-por-tarea. `[native] without = ["tls", …]` en `ray.toml` fija una política de exclusión estable del
 proyecto.
 
-Variables de entorno: `SSL_CERT_FILE` (CAs extra para TLS), `RAY_INDEX` (índice de paquetes;
+Variables de entorno: `SSL_CERT_FILE` (CAs extra para TLS), `RAY_TLS_PQ` (`0` quita del handshake TLS el intercambio de claves híbrido post-cuántico `X25519MLKEM768`, que va por defecto en cliente y servidor de TLS 1.3; es la salida si una red intermedia no tolera el `ClientHello` más grande, unos 1,4 KB), `RAY_INDEX` (índice de paquetes;
 sin ella ni `[registry] index` se usa el oficial `ray-language/ray-index`; vacía = sin índice),
 `RAY_MIRROR` (mirror de descarga), `RAY_KEY` (clave Ed25519 de publicación),
 `RAYLANG_THREADS` (nº de hilos worker del scheduler, por defecto uno por núcleo; `1` = determinista. Un servidor de red con pocas conexiones por worker rinde MÁS con menos workers: cada despertar de un worker atiende pocas conexiones y el coste de dormir y despertar manda — medido con 50 conexiones, 2 workers dan 279k peticiones/s al 145 % de CPU y 11 workers 205k al 344 %, PERFORMANCE §19; empieza por 2–4 y sube solo si la CPU de los workers se satura),

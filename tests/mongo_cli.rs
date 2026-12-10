@@ -617,7 +617,7 @@ fn project_with(base: &std::path::Path, main: &str) -> std::path::PathBuf {
 /// dicen qué campo falla; `mongo.write_error` saca el primer `writeErrors` de una respuesta.
 #[test]
 fn mongo_a_malformed_raw_is_an_error_and_write_errors_are_reachable() {
-    let base = std::env::temp_dir().join("ray_mongo_raw_cli");
+    let base = std::env::temp_dir().join(format!("ray_mongo_raw_cli_{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&base);
     let port = launch_server();
     let main = format!(
@@ -684,6 +684,13 @@ fn main() -> int {{
     print(mongo.write_error(find_reply));
     let concern = [bson.field("n", bson.Bson.Int(1)), bson.field("writeConcernError", bson.Bson.Doc([bson.field("errmsg", bson.Bson.Str("waiting for replication timed out"))])), bson.field("ok", bson.Bson.Double(1.0))];
     print(mongo.write_error(concern));
+    // El fallo de un bulkWrite puede no venir en el primer lote de resultados: `nErrors` lo cuenta.
+    let later = [
+        bson.field("cursor", bson.Bson.Doc([bson.field("firstBatch", bson.Bson.Arr([bson.Bson.Doc([bson.field("ok", bson.Bson.Double(1.0)), bson.field("idx", bson.Bson.Int(0))])]))])),
+        bson.field("nErrors", bson.Bson.Int(2)),
+        bson.field("ok", bson.Bson.Double(1.0))
+    ];
+    print(mongo.write_error(later));
     0
 }}
 "#
@@ -705,7 +712,8 @@ Option.None\n\
 Option.Some(mongo: E11000 duplicate key)\n\
 Option.Some(mongo: E11000 in bulk)\n\
 Option.None\n\
-Option.Some(mongo: waiting for replication timed out)\n";
+Option.Some(mongo: waiting for replication timed out)\n\
+Option.Some(mongo: 2 bulkWrite operation(s) failed (not in the first batch of results))\n";
     assert_eq!(run(&app, &[]), expected, "VM");
     assert_eq!(run(&app, &["--interp"]), expected, "intérprete");
 }
@@ -723,7 +731,7 @@ fn mongo_connect_timeout_gives_up_on_a_silent_server() {
         }
     });
     let port = launch_server();
-    let base = std::env::temp_dir().join("ray_mongo_timeout_cli");
+    let base = std::env::temp_dir().join(format!("ray_mongo_timeout_cli_{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&base);
     let main = format!(
         r#"import db/mongo;

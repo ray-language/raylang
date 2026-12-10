@@ -761,7 +761,7 @@ fn mysql_null_binary_and_unsigned_cells() {
 /// result set (que con `query` es un error) y el error del servidor; el pool al final.
 #[test]
 fn mysql_query_rows_gives_the_column_names() {
-    let base = std::env::temp_dir().join("ray_mysql_rows_cli");
+    let base = std::env::temp_dir().join(format!("ray_mysql_rows_cli_{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&base);
     let db = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("packages/db");
     let app = base.join("app");

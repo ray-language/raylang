@@ -257,7 +257,9 @@ pub fn connect_tls_timeout(
 /// The socket handle of the session, for `net.set_read_timeout(postgres.socket(c), ms)` around a
 /// query that may take long, or `net.peer_addr`. A query that fails with `read timeout` leaves
 /// the connection UNUSABLE: its late reply is still on the wire and the next query would read it
-/// as its own. `disconnect` it and connect again (a pool does it for you).
+/// as its own. `disconnect` it and connect again (a pool does it for you). In a native binary
+/// built `--without fibers` a read timeout cannot be set on a TLS session (the limit of
+/// `connect_tls_timeout`).
 pub fn socket(c: Conn) -> int {
     c.handle
 }

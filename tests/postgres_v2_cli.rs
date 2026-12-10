@@ -519,7 +519,7 @@ const EXPECTED_ROWS: &str = "select: [col0, col1] 2 row(s)\n  ada|36\n  fixes0|f
 
 #[test]
 fn postgres_query_rows_gives_the_column_names() {
-    let base = std::env::temp_dir().join("ray_pg_rows_cli");
+    let base = std::env::temp_dir().join(format!("ray_pg_rows_cli_{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&base);
     std::fs::create_dir_all(&base).unwrap();
     let port = launch_server();
@@ -530,7 +530,7 @@ fn postgres_query_rows_gives_the_column_names() {
 
 #[test]
 fn postgres_pool_query_rows_gives_the_column_names() {
-    let base = std::env::temp_dir().join("ray_pg_pool_rows_cli");
+    let base = std::env::temp_dir().join(format!("ray_pg_pool_rows_cli_{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&base);
     let db = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("packages/db");
     let app = base.join("app");
@@ -571,7 +571,7 @@ fn postgres_connect_timeout_gives_up_on_a_silent_server() {
             held.push(s); // aceptada, sin contestar nunca
         }
     });
-    let base = std::env::temp_dir().join("ray_pg_timeout_cli");
+    let base = std::env::temp_dir().join(format!("ray_pg_timeout_cli_{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&base);
     let db = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("packages/db");
     let app = base.join("app");

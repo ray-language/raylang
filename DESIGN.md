@@ -25015,3 +25015,19 @@ escrito en la documentación de las tres `connect_tls_timeout` y en el README de
   una celda es el de su motor, y lo dicen `db/rows` y el README.
 - No se toca (ya triado): condiciones de `bson.check` duplicadas, doble cierre del socket,
   esqueleto de conexión con plazo repetido en los tres clientes.
+
+**Quinta tanda** (sin fallos bloqueantes; la tanda limpia).
+
+- *PostgreSQL daría `""` en una base SQL_ASCII*: comprobado contra una base SQL_ASCII real con
+  un octeto que no es UTF-8, y **no es así**: con `client_encoding = UTF8` el servidor contesta
+  con un error (`invalid byte sequence for encoding "UTF8"`), que el cliente devuelve. Descartado.
+- *`write_error` no veía un fallo de `bulkWrite` fuera del primer lote de resultados*: ahora
+  mira también `nErrors`.
+- *La documentación de `socket(c)` no avisaba del límite del nativo sin fibras sobre TLS*:
+  añadido en postgres y mongo.
+- *La comprobación de «un documento codificado» estaba repetida*: `enc_value` usa ya
+  `is_encoded_document`.
+- *Las pruebas nuevas usaban directorios temporales de nombre fijo*: llevan el pid.
+- No se toca: el arreglo de SQLite sigue apoyándose en capturar el pánico de rusqlite (no da
+  acceso al statement crudo; leer los nombres por FFI exigiría preparar la sentencia dos veces
+  con `unsafe`), y la definición de columna de MySQL se recorre en tres funciones.

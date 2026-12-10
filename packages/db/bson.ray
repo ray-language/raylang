@@ -190,13 +190,7 @@ fn enc_value(out: BytesBuilder, v: Bson) {
             bytesbuilder.push(out, b);
         },
         Bson.Raw(b) => {
-            // Un documento codificado lleva su longitud en los 4 primeros octetos y acaba en 0x00.
-            let declared = if (b.len() >= 5) {
-                b[0] | b[1] << 8 | b[2] << 16 | b[3] << 24
-            } else {
-                0 - 1
-            };
-            if (declared != b.len() || b[b.len() - 1] != 0) {
+            if (!is_encoded_document(b)) {
                 panic(
                     "Bson.Raw must hold one encoded document ("
                         + to_string(b.len())

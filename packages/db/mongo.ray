@@ -263,6 +263,14 @@ pub fn write_error(reply: [bson.Field]) -> Option<string> {
         },
         _ => { },
     }
+    // Un bulkWrite con muchos resultados los reparte en varios lotes del cursor: el fallo puede
+    // no estar en el primero, pero `nErrors` (en la raíz) lo cuenta igual.
+    let failed = int_field(reply, "nErrors");
+    if (failed > 0) {
+        return Option.Some(
+            "mongo: ${failed} bulkWrite operation(s) failed (not in the first batch of results)"
+        );
+    }
     return match (bson.get(reply, "writeConcernError")) {
         Option.Some(bson.Bson.Doc(concern)) => Option.Some("mongo: " + error_of(concern)),
         _ => Option.None,
@@ -456,7 +464,9 @@ pub fn connect_tls_auth_timeout(
 /// The socket handle of the session, for `net.set_read_timeout(mongo.socket(c), ms)` around a
 /// command that may take long, or `net.peer_addr`. A command that fails with `read timeout`
 /// leaves the connection UNUSABLE: its late reply is still on the wire and the next command would
-/// read it as its own. `disconnect` it and connect again (a pool does it for you).
+/// read it as its own. `disconnect` it and connect again (a pool does it for you). In a native
+/// binary built `--without fibers` a read timeout cannot be set on a TLS session (the limit of
+/// `connect_tls_timeout`).
 pub fn socket(c: Conn) -> int {
     c.handle
 }

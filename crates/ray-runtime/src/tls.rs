@@ -25,6 +25,15 @@ mod imp {
         Server(rustls::StreamOwned<rustls::ServerConnection, TcpStream>),
     }
 
+    /// Por qué falló una escritura con plazos ([`TlsStream::write_all_deadlines`]): venció el
+    /// plazo de lectura (la espera al peer durante el handshake), el de escritura, u otro error.
+    #[derive(Debug)]
+    pub enum WriteFail {
+        ReadTimeout,
+        WriteTimeout,
+        Io(std::io::Error),
+    }
+
     /// El peer cerró el TCP antes de terminar el handshake (mismo texto en la VM).
     pub const TLS_HANDSHAKE_EOF: &str = "tls: the peer closed the connection during the handshake";
 
@@ -57,8 +66,76 @@ mod imp {
             }
         }
 
-        /// ¿El handshake sigue en curso? (el certificado del peer solo está tras completarlo).
-        fn is_handshaking(&self) -> bool {
+        /// La escritura de un handle en el camino hilo-por-tarea (sockets BLOQUEANTES: los plazos
+        /// son el SO_RCVTIMEO y el SO_SNDTIMEO del socket, así que `_read_ms`/`_write_ms` no se
+        /// usan, y cada plazo es POR OPERACIÓN del socket —se renueva en cada `recv`/`send`—, no
+        /// un límite absoluto de la llamada como con fibras). Misma regla en lo demás: si la
+        /// sesión aún negocia se conduce antes el handshake, que es esperar al peer. Si solo hay
+        /// plazo de escritura, o es menor que el de lectura, el `recv` del handshake no lo
+        /// respetaría (SO_SNDTIMEO no acota un `recv`): se le presta mientras dura el handshake y
+        /// después se repone el de lectura.
+        #[cfg(not(feature = "fibers"))]
+        pub fn write_all_deadlines(&mut self, data: &[u8], _read_ms: i64, _write_ms: i64) -> Result<(), WriteFail> {
+            let expired = |e: &std::io::Error| e.kind() == std::io::ErrorKind::WouldBlock || e.kind() == std::io::ErrorKind::TimedOut;
+            if self.is_handshaking() {
+                let (read, write) = match self {
+                    TlsStream::Client(s) => (s.sock.read_timeout().ok().flatten(), s.sock.write_timeout().ok().flatten()),
+                    TlsStream::Server(s) => (s.sock.read_timeout().ok().flatten(), s.sock.write_timeout().ok().flatten()),
+                };
+                // El plazo de escritura es de la llamada entera: si es el que vence antes (o el
+                // único), es el que tiene que cortar el `recv` del handshake.
+                let lent = match (read, write) {
+                    (None, Some(_)) => true,
+                    (Some(r), Some(w)) => w < r,
+                    _ => false,
+                };
+                if lent {
+                    let _ = self.set_read_timeout(write);
+                }
+                let mut failed = None;
+                while self.is_handshaking() {
+                    if let Err(e) = self.complete_io_once() {
+                        failed = Some(e);
+                        break;
+                    }
+                }
+                if lent {
+                    let _ = self.set_read_timeout(read);
+                }
+                if let Some(e) = failed {
+                    return Err(if !expired(&e) {
+                        WriteFail::Io(e)
+                    } else if lent {
+                        WriteFail::WriteTimeout
+                    } else {
+                        WriteFail::ReadTimeout
+                    });
+                }
+            }
+            self.write_all(data).map_err(|e| if expired(&e) { WriteFail::WriteTimeout } else { WriteFail::Io(e) })
+        }
+
+        /// El SO_RCVTIMEO del socket (el camino hilo-por-tarea, sockets bloqueantes): para que
+        /// `net.set_read_timeout` alcance un handle que ya subió a TLS.
+        pub fn set_read_timeout(&self, d: Option<std::time::Duration>) -> std::io::Result<()> {
+            match self {
+                TlsStream::Client(s) => s.sock.set_read_timeout(d),
+                TlsStream::Server(s) => s.sock.set_read_timeout(d),
+            }
+        }
+
+        /// El SO_SNDTIMEO del socket (raysec #234; el camino hilo-por-tarea, sockets bloqueantes).
+        pub fn set_write_timeout(&self, d: Option<std::time::Duration>) -> std::io::Result<()> {
+            match self {
+                TlsStream::Client(s) => s.sock.set_write_timeout(d),
+                TlsStream::Server(s) => s.sock.set_write_timeout(d),
+            }
+        }
+
+        /// ¿El handshake sigue en curso? (el certificado del peer solo está tras completarlo). El
+        /// runtime emitido lo consulta al escribir: la escritura que conduce el handshake espera
+        /// al peer, y esa espera la acota el plazo de LECTURA del handle.
+        pub fn is_handshaking(&self) -> bool {
             match self {
                 TlsStream::Client(s) => s.conn.is_handshaking(),
                 TlsStream::Server(s) => s.conn.is_handshaking(),
@@ -105,30 +182,35 @@ mod imp {
             chain.filter(|c| !c.is_empty()).ok_or_else(|| "the peer presented no certificate".to_string())
         }
 
-        /// Conduce el handshake si sigue pendiente (acotado a 10 s).
+        /// Conduce el handshake si sigue pendiente (acotado a 10 s con fibras; sin fibras el
+        /// socket es bloqueante y manda su propio plazo).
         fn finish_handshake(&mut self) -> Result<(), String> {
             #[cfg(feature = "fibers")]
-            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
-            while self.is_handshaking() {
-                match self.complete_io_once() {
-                    Ok(()) => {}
-                    #[cfg(feature = "fibers")]
-                    Err(ref e)
-                        if e.kind() == std::io::ErrorKind::WouldBlock
-                            || e.kind() == std::io::ErrorKind::Interrupted =>
-                    {
-                        self.wait_ready(Some(deadline)).map_err(|e| {
-                            if e.kind() == std::io::ErrorKind::TimedOut {
-                                "TLS handshake timeout".to_string()
-                            } else {
-                                e.to_string()
-                            }
-                        })?;
+            {
+                let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+                self.handshake_until(Some(deadline)).map_err(|e| {
+                    if e.kind() == std::io::ErrorKind::TimedOut {
+                        "TLS handshake timeout".to_string()
+                    } else {
+                        e.to_string()
                     }
-                    Err(e) => return Err(e.to_string()),
-                }
+                })
             }
-            Ok(())
+            #[cfg(not(feature = "fibers"))]
+            {
+                // Socket bloqueante: si vence su SO_RCVTIMEO sale como WouldBlock/TimedOut; se
+                // nombra igual que el tope de 10 s del camino con fibras y de la VM.
+                while self.is_handshaking() {
+                    self.complete_io_once().map_err(|e| {
+                        if e.kind() == std::io::ErrorKind::WouldBlock || e.kind() == std::io::ErrorKind::TimedOut {
+                            "TLS handshake timeout".to_string()
+                        } else {
+                            e.to_string()
+                        }
+                    })?;
+                }
+                Ok(())
+            }
         }
 
         /// Lee hasta `buf.len()` octetos de texto plano (descifra; conduce el handshake si hace falta).
@@ -210,14 +292,6 @@ mod imp {
             }
         }
 
-        /// El SO_SNDTIMEO del socket (raysec #234; el camino hilo-por-tarea, sockets bloqueantes).
-        pub fn set_write_timeout(&self, d: Option<std::time::Duration>) -> std::io::Result<()> {
-            match self {
-                TlsStream::Client(s) => s.sock.set_write_timeout(d),
-                TlsStream::Server(s) => s.sock.set_write_timeout(d),
-            }
-        }
-
         /// Como [`TlsStream::read`], esperando readiness en WouldBlock. `timeout_ms > 0` acota la
         /// operación completa (el read-timeout M56.4); vencido → `ErrorKind::TimedOut` (el
         /// llamador lo normaliza a "read timeout", byte-idéntico a la VM).
@@ -241,20 +315,65 @@ mod imp {
             }
         }
 
-        /// Como [`TlsStream::write_all`], esperando readiness en WouldBlock, sin plazo.
-        pub fn write_all_wait(&mut self, data: &[u8]) -> std::io::Result<()> {
-            self.write_all_wait_timeout(data, 0)
+        /// Conduce el handshake pendiente esperando readiness en WouldBlock, hasta `deadline`
+        /// (`None` = sin plazo); vencido → `ErrorKind::TimedOut`.
+        fn handshake_until(&mut self, deadline: Option<std::time::Instant>) -> std::io::Result<()> {
+            while self.is_handshaking() {
+                match self.complete_io_once() {
+                    Ok(()) => {}
+                    Err(e)
+                        if e.kind() == std::io::ErrorKind::WouldBlock
+                            || e.kind() == std::io::ErrorKind::Interrupted =>
+                    {
+                        self.wait_ready(deadline)?;
+                    }
+                    Err(e) => return Err(e),
+                }
+            }
+            Ok(())
         }
 
-        /// Como [`write_all_wait`](Self::write_all_wait) con plazo (raysec #234, el write-timeout
-        /// del handle): `timeout_ms > 0` acota la escritura ENTERA (cifrado + vaciado al socket);
-        /// vencido → `ErrorKind::TimedOut` (el llamador lo normaliza a "write timeout").
-        pub fn write_all_wait_timeout(&mut self, data: &[u8], timeout_ms: i64) -> std::io::Result<()> {
-            let deadline = if timeout_ms > 0 {
-                Some(std::time::Instant::now() + std::time::Duration::from_millis(timeout_ms as u64))
-            } else {
-                None
-            };
+        /// La escritura de un handle con sus dos plazos (ms; 0 = sin plazo), para el runtime
+        /// emitido. Si la sesión aún negocia —tras `tls_connect`/`tls_upgrade` el handshake lo
+        /// conduce la primera E/S— primero se conduce el handshake y después se escribe:
+        ///
+        /// - El plazo de ESCRITURA es de la llamada entera (handshake + cifrar y vaciar los
+        ///   datos): un solo límite, no uno por fase.
+        /// - El handshake es esperar a que el peer conteste, así que además lo acota el plazo de
+        ///   LECTURA. Manda el que venza antes, y el error dice cuál fue.
+        ///
+        /// Conducir el handshake aquí (en vez de encolar el texto y volver) es lo que hace que
+        /// un cliente que escribe y cierra sin leer entregue sus datos.
+        pub fn write_all_deadlines(&mut self, data: &[u8], read_ms: i64, write_ms: i64) -> Result<(), WriteFail> {
+            // Un solo `now` para los dos: a plazos IGUALES corta el de lectura (la espera al peer),
+            // como en el camino sin fibras y en la VM.
+            let now = std::time::Instant::now();
+            let after = |ms: i64| (ms > 0).then(|| now + std::time::Duration::from_millis(ms as u64));
+            let write_deadline = after(write_ms);
+            if self.is_handshaking() {
+                let read_deadline = after(read_ms);
+                let (deadline, read_first) = match (read_deadline, write_deadline) {
+                    (Some(r), Some(w)) if w < r => (Some(w), false),
+                    (None, Some(w)) => (Some(w), false),
+                    (r, _) => (r, true),
+                };
+                self.handshake_until(deadline).map_err(|e| {
+                    if e.kind() != std::io::ErrorKind::TimedOut {
+                        WriteFail::Io(e)
+                    } else if read_first {
+                        WriteFail::ReadTimeout
+                    } else {
+                        WriteFail::WriteTimeout
+                    }
+                })?;
+            }
+            self.write_all_until(data, write_deadline).map_err(|e| {
+                if e.kind() == std::io::ErrorKind::TimedOut { WriteFail::WriteTimeout } else { WriteFail::Io(e) }
+            })
+        }
+
+        /// El cuerpo de la escritura: cifra y vacía `data` esperando readiness, hasta `deadline`.
+        fn write_all_until(&mut self, data: &[u8], deadline: Option<std::time::Instant>) -> std::io::Result<()> {
             // M351: `write` (cifra al búfer de rustls) y `flush` (vacía al socket) se tratan POR
             // SEPARADO. Antes iban encadenados y un `flush` con WouldBlock descartaba el `n` que
             // `write` ya había aceptado: el reintento volvía a cifrar los mismos bytes y el peer
@@ -311,7 +430,7 @@ mod imp {
         fn wait_ready(&self, deadline: Option<std::time::Instant>) -> std::io::Result<()> {
             let fd = self.raw_fd();
             // El plazo (si lo hay) acota la operación entera, en la dirección que toque: la de una
-            // lectura (`read_wait`) o la de una escritura (`write_all_wait_timeout`, raysec #234).
+            // lectura (`read_wait`) o la de una escritura (`write_all_deadlines`, raysec #234).
             let ms = match deadline {
                 None => 0,
                 Some(d) => {
@@ -552,7 +671,7 @@ mod imp {
 }
 
 #[cfg(feature = "tls")]
-pub use imp::{accept, accept_alpn, client_config_opts, connect, connect_h2, connect_opts, insecure_client_config, upgrade, upgrade_insecure, TlsStream};
+pub use imp::{accept, accept_alpn, client_config_opts, connect, connect_h2, connect_opts, insecure_client_config, upgrade, upgrade_insecure, TlsStream, WriteFail};
 
 // --- Stubs sin la feature `tls` (el binario compila sin rustls; el consumidor no los alcanza) ---
 #[cfg(not(feature = "tls"))]

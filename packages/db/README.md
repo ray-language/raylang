@@ -23,12 +23,12 @@ Dentro del monorepo de raylang, los ejemplos y tests pueden usar la ruta (`db = 
 
 ## Módulos
 
-> **Límite conocido de `connect_tls_timeout`** (`db/mysql`, `db/postgres`, `db/mongo`): en un
-> binario nativo (`ray build --native`) el plazo acota el connect de TCP y lo que va en claro,
-> pero no el handshake TLS ni la autenticación que le sigue; un servidor que acepta TLS y luego
-> calla deja la llamada esperando. Bajo `ray run` lo acota todo. Es un fallo del runtime nativo
-> (los plazos de un socket no sobreviven a `tls_upgrade`), pendiente de arreglo; `connect_timeout`
-> sin TLS no lo sufre. El plazo nunca se queda puesto en la sesión una vez conectado.
+> **`connect_tls_timeout` en binarios nativos** (`db/mysql`, `db/postgres`, `db/mongo`): con
+> raylang 1.27.132 o anterior, en un binario nativo el plazo no acotaba el handshake TLS ni la
+> autenticación que le sigue (un fallo del runtime nativo: los plazos de un socket no
+> sobrevivían a `tls_upgrade`). Está corregido en la release posterior a la 1.27.132; bajo
+> `ray run` siempre lo acotó. Con la toolchain corregida no hace falta cambiar nada en el código
+> que usa el paquete.
 
 **0.12.0** (pide raylang 1.27.132): `query_rows` en `db/sqlite`, `db/postgres` y `db/mysql` — las
 filas con los nombres de sus columnas, para mostrar una consulta que no se conoce de antemano

@@ -5143,7 +5143,48 @@ Linux queda fuera: no hay un equivalente de escritorio para una app sin privileg
 autentica para acciones del sistema, no para una app).
 
 
-## Nativo: los plazos de un socket no sobreviven a `tls_upgrade` (dic 2026) — BUG, sin arreglar
+## VM: un cliente TLS que escribe y cierra sin leer PIERDE los datos (dic 2026) — BUG, sin arreglar
+
+Visto al revisar los plazos tras `tls_upgrade` (DESIGN §534) y reproducido con la 1.27.132:
+
+```ray
+let h = net.tls_connect("localhost", port).unwrap();
+print(net.socket_write(h, "hello\n"));   // Result.Ok(6) en los tres motores
+close(h);
+```
+
+En la VM y en el intérprete el servidor no recibe nada: ve un cierre a medio handshake. En el
+binario nativo recibe el texto. La causa: tras `tls_connect`/`tls_upgrade` el handshake lo
+conduce la primera E/S; la escritura de la VM (`builtins::tls_write_nb`) encola el texto en
+rustls (hasta 64 KiB), envía solo el `ClientHello` y devuelve `Ok` sin esperar al peer, y el
+handshake solo avanza en una LECTURA. Si el programa cierra sin leer, lo encolado se descarta.
+El nativo conduce el handshake entero en la escritura.
+
+Quien lo sufre: un emisor de solo escritura sobre TLS (syslog, métricas, un webhook del que no
+se lee la respuesta) ejecutado con `ray run`. Con un `socket_read` después funciona.
+
+Efecto asociado: contra un servidor que calla, el `read timeout` lo devuelve la lectura en la
+VM y la escritura en el nativo (MANUAL lo dice).
+
+Arreglo a estudiar: que la escritura de la VM aparque la fibra hasta completar el handshake,
+como el nativo (acotada por el plazo de lectura del handle, o el de escritura); o, como mínimo,
+que `close` de una sesión con texto encolado conduzca el handshake y lo vacíe, con tope.
+También: `tls_peer_cert`, `tls_alpn` y `tls_peer_chain` usan un tope fijo de 10 s en vez del
+plazo del handle, y WebSocket, HTTP/2 y gRPC escriben primero tras `tls_connect` sin plazo de
+lectura. Impacto: cambia cuándo vuelve la primera escritura TLS en la VM.
+
+Del mismo origen, en `net/http` (reproducido, anterior a §534): sobre una conexión persistente
+sin estrenar, un error del handshake —un certificado inválido— sale en el binario nativo como
+«the persistent connection closed» tras un reintento, porque ahí lo destapa la escritura y el
+cliente toma todo fallo de escritura por conexión caída; la VM da el error real. Un intento de
+distinguirlo con una marca en la conexión se retiró (rompía la reconexión de una conexión
+cerrada en el ocio antes de usarse). La solución de fondo: que `dial` complete el handshake,
+acotado por el plazo de conexión, y que ese fallo salga como «could not connect: …» en los
+tres motores; con eso sobran `arm_deadline` y la excepción de los plazos vencidos. Y en la VM,
+una primera escritura de más de 64 KiB contra un servidor que calla gira sin ceder
+(`tls_write_nb`) si no hay plazo de escritura.
+
+## Nativo: los plazos de un socket no sobreviven a `tls_upgrade` (dic 2026) — ARREGLADO (DESIGN §534)
 
 Visto en la revisión de db 0.12.0 (DESIGN §533) y reproducido. `net.set_read_timeout(h, ms)`
 seguido de `net.tls_upgrade(h, host)`:

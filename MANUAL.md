@@ -2585,10 +2585,19 @@ primer día):
   El cliente `net/http` ya acota sus diales (el plazo de la petición, o 10 s; `http.connect_timeout`).
 - `net.set_read_timeout(h, ms)` — la lectura que espere más falla con `"read timeout"`. Aplica a
   TCP, TLS **y UDP** (`udp.recv_from`: un datagrama perdido ya no cuelga la fibra).
+  El plazo es del handle y sigue valiendo si después lo subes a TLS con `net.tls_upgrade`: acota
+  también el handshake, que ocurre en la primera lectura o escritura. Contra un servidor que
+  acepta la conexión y calla, en la VM la escritura devuelve `Ok` (el texto queda en cola) y es
+  la lectura la que falla con `"read timeout"`; en un binario nativo la primera escritura espera
+  el handshake y es ella la que falla. Trata ese error igual venga de donde venga, y pon el
+  plazo ANTES de la primera escritura, no solo antes de leer.
 - `net.set_write_timeout(h, ms)` — la escritura que no logre entregar todos sus octetos en `ms`
   (el peer dejó de leer y su ventana está llena) falla con `"write timeout"`. El plazo es de la
   escritura entera: un peer que acepta un octeto cada tanto no lo renueva. El webserver lo pone
   por conexión (`Limits.write_timeout_millis`, 30 s).
+  En un binario nativo, una escritura sobre una sesión TLS que aún negocia cuenta el handshake
+  dentro de ese plazo; si además hay plazo de lectura, corta el que venza antes y el error dice
+  cuál (`"read timeout"` o `"write timeout"`).
 - `net.peer_addr(h)` — `"ip:puerto"` del otro extremo (TCP o TLS): logs con origen, rate-limit
   por IP. El webserver la expone directa en `Request.remote` (+ `webserver.remote_ip(req)`).
 - `net.tls_peer_cert(h) -> Result<PeerCert, _>` — el certificado del peer: **"expira en N días"**

@@ -3,7 +3,7 @@
 //!
 //! `ring` no trae ML-KEM, y el otro proveedor de rustls (`aws-lc-rs`) pide cmake y un compilador de C
 //! en cada destino. Aquí el X25519 sigue siendo el de `ring` y solo se añade ML-KEM-768 (FIPS 203) con
-//! el crate `ml-kem` de RustCrypto, Rust puro. El secreto de la sesión es la concatenación de los dos:
+//! el crate `libcrux-ml-kem` (Rust puro, verificado con hax/F*). El secreto de la sesión es la concatenación de los dos:
 //! quien rompa uno solo no obtiene nada, así que el híbrido nunca es más débil que el X25519 de hoy.
 //!
 //! El cliente ofrece el híbrido **y** un X25519 suelto en el mismo `ClientHello` (rustls reutiliza la
@@ -12,8 +12,7 @@
 
 use std::sync::{Arc, OnceLock};
 
-use ml_kem::kem::{Decapsulate, KeyExport};
-use ml_kem::{Ciphertext, DecapsulationKey768, EncapsulationKey768, MlKem768, Seed, B32};
+use libcrux_ml_kem::mlkem768::{self, MlKem768Ciphertext, MlKem768KeyPair, MlKem768PublicKey};
 use rustls::crypto::{ActiveKeyExchange, CompletedKeyExchange, CryptoProvider, SharedSecret, SupportedKxGroup};
 use rustls::{Error, NamedGroup, PeerMisbehaved, ProtocolVersion};
 
@@ -44,12 +43,11 @@ struct X25519MlKem768;
 impl SupportedKxGroup for X25519MlKem768 {
     /// Lado cliente: un par ML-KEM-768 nuevo más un X25519 nuevo.
     fn start(&self) -> Result<Box<dyn ActiveKeyExchange>, Error> {
-        let seed: [u8; 64] = random()?;
-        let decapsulation = DecapsulationKey768::from_seed(Seed::from(seed));
+        let pair = mlkem768::generate_key_pair(random()?);
         let classical = classical().start()?;
-        let mut pub_key = decapsulation.encapsulation_key().to_bytes().to_vec();
+        let mut pub_key = pair.pk().to_vec();
         pub_key.extend_from_slice(classical.pub_key());
-        Ok(Box::new(Active { decapsulation, classical, pub_key }))
+        Ok(Box::new(Active { pair, classical, pub_key }))
     }
 
     /// Lado servidor: encapsula contra la clave del cliente y completa el X25519, de una vez.
@@ -58,15 +56,15 @@ impl SupportedKxGroup for X25519MlKem768 {
             return Err(INVALID_KEY_SHARE);
         }
         let (pq_share, classical_share) = client_share.split_at(MLKEM768_ENCAP_LEN);
-        // `new` valida la clave (FIPS 203 §7.2: cada coeficiente por debajo del módulo).
-        let key = ml_kem::array::Array::try_from(pq_share).map_err(|_| INVALID_KEY_SHARE)?;
-        let encapsulation = EncapsulationKey768::new(&key).map_err(|_| INVALID_KEY_SHARE)?;
-        // FIPS 203 §7.2: encapsular es elegir 32 octetos al azar y aplicar la función interna.
-        let m: [u8; 32] = random()?;
-        let (ciphertext, pq_secret) = encapsulation.encapsulate_deterministic(&B32::from(m));
+        let key = MlKem768PublicKey::try_from(pq_share).map_err(|_| INVALID_KEY_SHARE)?;
+        // FIPS 203 §7.2: cada coeficiente de la clave, por debajo del módulo.
+        if !mlkem768::validate_public_key(&key) {
+            return Err(INVALID_KEY_SHARE);
+        }
+        let (ciphertext, pq_secret) = mlkem768::encapsulate(&key, random()?);
         let cl = classical().start_and_complete(classical_share)?;
 
-        let mut pub_key = ciphertext.to_vec();
+        let mut pub_key = ciphertext.as_slice().to_vec();
         pub_key.extend_from_slice(&cl.pub_key);
         let mut secret = pq_secret.to_vec();
         secret.extend_from_slice(cl.secret.secret_bytes());
@@ -87,7 +85,7 @@ impl SupportedKxGroup for X25519MlKem768 {
 }
 
 struct Active {
-    decapsulation: DecapsulationKey768,
+    pair: MlKem768KeyPair,
     classical: Box<dyn ActiveKeyExchange>,
     pub_key: Vec<u8>,
 }
@@ -98,10 +96,10 @@ impl ActiveKeyExchange for Active {
             return Err(INVALID_KEY_SHARE);
         }
         let (pq_share, classical_share) = peer_pub_key.split_at(MLKEM768_CIPHERTEXT_LEN);
-        let ciphertext: Ciphertext<MlKem768> = ml_kem::array::Array::try_from(pq_share).map_err(|_| INVALID_KEY_SHARE)?;
+        let ciphertext = MlKem768Ciphertext::try_from(pq_share).map_err(|_| INVALID_KEY_SHARE)?;
         // Un texto cifrado manipulado no falla: da un secreto distinto (rechazo implícito) y el
         // handshake muere después, al comprobar el `Finished`.
-        let mut secret = self.decapsulation.decapsulate(&ciphertext).to_vec();
+        let mut secret = mlkem768::decapsulate(self.pair.private_key(), &ciphertext).to_vec();
         let cl = self.classical.complete(classical_share)?;
         secret.extend_from_slice(cl.secret_bytes());
         Ok(SharedSecret::from(secret))

@@ -27,6 +27,29 @@ Todas las versiones notables de raylang. El formato sigue el espíritu de
   servidor presenta en ese momento. Cambia `net.tls_connect` en la VM, que reanudaba; el nativo
   y las conexiones HTTP/2 ya hacían el handshake entero.
 
+## 1.27.132 — 2026-12-10
+
+- **`db/sqlite` puede devolver los nombres de las columnas**: el lenguaje gana el primitivo que
+  usa `sqlite.query_rows` del paquete `db` 0.12.0 (ray-sublime #581). Sin cambios para quien no
+  lo use.
+- **Paquete `db` 0.12.0 — las filas con los nombres de sus columnas** (ray-sublime #581, #583):
+  `query_rows(c, sql, params)` en `db/sqlite`, `db/postgres` y `db/mysql` devuelve
+  `Rows { columns, rows }` (el mismo tipo en los tres: módulo `db/rows`), para mostrar una
+  consulta que no se conoce de antemano; los nombres llegan aunque no haya filas.
+  `pool_query_rows` en postgres y mysql. En `db/postgres`, un `COPY … FROM STDIN` devuelve un
+  error en vez de dejar la conexión colgada (también con `query` y `exec`). En SQLite pide raylang
+  1.27.132, que trae el primitivo.
+- **Paquete `db` 0.12.0 — `db/postgres` pide `client_encoding = UTF8`**: en una base que no es
+  UTF-8 (LATIN1, WIN1252) un texto con acentos se leía como cadena vacía y se escribía mal;
+  ahora el servidor convierte en los dos sentidos.
+- **Paquete `db` 0.12.0 — plazo de conexión en `db/postgres` y `db/mongo`** (ray-sublime #583,
+  raycdc #477): `connect_timeout` y `connect_tls_timeout` (y las variantes `_auth` de mongo),
+  como en `db/mysql`: un host que no contesta falla en ese plazo y no en el del sistema.
+- **Paquete `db` 0.12.0 — `db/mongo` y `db/bson` devuelven errores en vez de abortar** (raycdc
+  #476): un `Bson.Raw` mal formado es un `Err` en `insert`, `update` y `run_command*`;
+  `bson.encode_checked` y `bson.check` para lo que viene de fuera; `mongo.write_error(reply)`
+  saca el primer `writeErrors` de la respuesta de `run_command` y `run_command_seq`.
+
 ## 1.27.131 — 2026-12-09
 
 - **`std/process` — la app lee su propia versión** (ray-giftcard #579): `process.app_version()`

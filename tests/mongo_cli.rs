@@ -596,3 +596,212 @@ fn mongo_tls_connection_and_encrypted_find() {
     assert_eq!(run_tls(&app, &[]), EXPECTED_TLS, "VM");
     assert_eq!(run_tls(&app, &["--interp"]), EXPECTED_TLS, "intérprete");
 }
+
+// --- raycdc #476 y #477 (db 0.12.0) ---
+
+fn project_with(base: &std::path::Path, main: &str) -> std::path::PathBuf {
+    let db = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("packages/db");
+    let app = base.join("app");
+    std::fs::create_dir_all(app.join("src")).unwrap();
+    std::fs::write(
+        app.join("ray.toml"),
+        format!("[package]\nname = \"app\"\nversion = \"0.1.0\"\n\n[dependencies]\ndb = \"path:{}\"\n", db.display()),
+    )
+    .unwrap();
+    std::fs::write(app.join("src/main.ray"), main).unwrap();
+    app
+}
+
+/// #476: un `Bson.Raw` que no es un documento ya no aborta el programa desde `mongo.insert` ni
+/// `run_command_seq` (devuelven `Err` y no envían nada); `bson.encode_checked` y `bson.check`
+/// dicen qué campo falla; `mongo.write_error` saca el primer `writeErrors` de una respuesta.
+#[test]
+fn mongo_a_malformed_raw_is_an_error_and_write_errors_are_reachable() {
+    let base = std::env::temp_dir().join(format!("ray_mongo_raw_cli_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base);
+    let port = launch_server();
+    let main = format!(
+        r#"import db/mongo;
+import db/bson;
+
+fn main() -> int {{
+    let good = bson.encode([bson.field("a", bson.Bson.Int(1))]);
+    print(bson.is_encoded_document(good));
+    print(bson.is_encoded_document(b"\x01\x02"));
+    print(bson.check([bson.field("ok", bson.Bson.Raw(good))]));
+    let bad = [bson.field("_id", bson.Bson.Int32(9)), bson.field("sub", bson.Bson.Doc([bson.field("inner", bson.Bson.Raw(b"\x01\x02"))]))];
+    print(bson.check(bad));
+    print(bson.encode_checked(bad).is_err());
+    print(bson.check([bson.field("list", bson.Bson.Arr([bson.Bson.Null, bson.Bson.ObjectId(b"short")]))]));
+    print(bson.encode_checked([bson.field("a", bson.Bson.Raw(good))]).unwrap().len() == bson.encode([bson.field("a", bson.Bson.Raw(good))]).len());
+
+    let c = mongo.connect("127.0.0.1", {port}, "raylang", "secret", "test", "clientnonce123456").unwrap();
+    print(mongo.insert(c, "t", [bad]));
+    let cmd = [bson.field("insert", bson.Bson.Str("t"))];
+    print(mongo.run_command_seq(c, cmd, "documents", [good, b"\x01\x02"]).is_ok());
+    match (mongo.run_command_seq(c, cmd, "documents", [good, b"\x01\x02"])) {{
+        Result.Ok(_) => print("no debería"),
+        Result.Err(e) => print(e),
+    }}
+    // Un elemento puede traer VARIOS documentos ya concatenados (así se aceptaba en db 0.11).
+    // (El servidor de juguete no entiende este insert: lo que se comprueba es que el rechazo, si
+    // lo hay, no es el de la validación local.)
+    let joined = match (mongo.run_command_seq(c, cmd, "documents", [good + good])) {{
+        Result.Ok(_) => "sent",
+        Result.Err(e) => if (e.contains("sequence")) {{ "rejected locally" }} else {{ "sent" }},
+    }};
+    print(joined);
+    print(mongo.run_command_seq(c, cmd, "documents", [good + b"\x01"]));
+    // Un elemento vacío no aporta nada a la secuencia: no es un error local.
+    let with_empty = match (mongo.run_command_seq(c, cmd, "documents", [b"", good])) {{
+        Result.Ok(_) => "sent",
+        Result.Err(e) => if (e.contains("sequence")) {{ "rejected locally" }} else {{ "sent" }},
+    }};
+    print(with_empty);
+    // La conexión no quedó a medias: nada se envió.
+    print(mongo.find(c, "alumnos", []).is_ok());
+    mongo.disconnect(c);
+
+    let clean = [bson.field("n", bson.Bson.Int(1)), bson.field("ok", bson.Bson.Double(1.0))];
+    print(mongo.write_error(clean));
+    let failed = [
+        bson.field("n", bson.Bson.Int(0)),
+        bson.field("writeErrors", bson.Bson.Arr([bson.Bson.Doc([bson.field("index", bson.Bson.Int(0)), bson.field("errmsg", bson.Bson.Str("E11000 duplicate key"))])])),
+        bson.field("ok", bson.Bson.Double(1.0))
+    ];
+    print(mongo.write_error(failed));
+    // La respuesta del comando bulkWrite (MongoDB 8+) y un writeConcernError.
+    let bulk = [
+        bson.field("cursor", bson.Bson.Doc([bson.field("firstBatch", bson.Bson.Arr([
+            bson.Bson.Doc([bson.field("ok", bson.Bson.Double(1.0)), bson.field("idx", bson.Bson.Int(0))]),
+            bson.Bson.Doc([bson.field("ok", bson.Bson.Double(0.0)), bson.field("idx", bson.Bson.Int(1)), bson.field("errmsg", bson.Bson.Str("E11000 in bulk"))])
+        ]))])),
+        bson.field("nErrors", bson.Bson.Int(1)),
+        bson.field("ok", bson.Bson.Double(1.0))
+    ];
+    print(mongo.write_error(bulk));
+    let find_reply = [bson.field("cursor", bson.Bson.Doc([bson.field("firstBatch", bson.Bson.Arr([bson.Bson.Doc([bson.field("_id", bson.Bson.Int(1))])]))])), bson.field("ok", bson.Bson.Double(1.0))];
+    print(mongo.write_error(find_reply));
+    let concern = [bson.field("n", bson.Bson.Int(1)), bson.field("writeConcernError", bson.Bson.Doc([bson.field("errmsg", bson.Bson.Str("waiting for replication timed out"))])), bson.field("ok", bson.Bson.Double(1.0))];
+    print(mongo.write_error(concern));
+    // El fallo de un bulkWrite puede no venir en el primer lote de resultados: `nErrors` lo cuenta.
+    let later = [
+        bson.field("cursor", bson.Bson.Doc([bson.field("firstBatch", bson.Bson.Arr([bson.Bson.Doc([bson.field("ok", bson.Bson.Double(1.0)), bson.field("idx", bson.Bson.Int(0))])]))])),
+        bson.field("nErrors", bson.Bson.Int(2)),
+        bson.field("ok", bson.Bson.Double(1.0))
+    ];
+    print(mongo.write_error(later));
+    0
+}}
+"#
+    );
+    let app = project_with(&base, &main);
+    let expected = "true\nfalse\nResult.Ok(0)\n\
+Result.Err(bson: field 'sub.inner': Raw must hold one encoded document (2 bytes given))\n\
+true\n\
+Result.Err(bson: field 'list.1': an ObjectId has 12 bytes, not 5)\n\
+true\n\
+Result.Err(mongo: bson: field 'documents.0.sub.inner': Raw must hold one encoded document (2 bytes given))\n\
+false\n\
+mongo: element 1 of the 'documents' sequence is not made of whole encoded documents (2 bytes given)\n\
+sent\n\
+Result.Err(mongo: element 0 of the 'documents' sequence is not made of whole encoded documents (17 bytes given))\n\
+sent\n\
+true\n\
+Option.None\n\
+Option.Some(mongo: E11000 duplicate key)\n\
+Option.Some(mongo: E11000 in bulk)\n\
+Option.None\n\
+Option.Some(mongo: waiting for replication timed out)\n\
+Option.Some(mongo: 2 bulkWrite operation(s) failed (not in the first batch of results))\n";
+    assert_eq!(run(&app, &[]), expected, "VM");
+    assert_eq!(run(&app, &["--interp"]), expected, "intérprete");
+}
+
+/// #477: contra un servidor que acepta y calla, `connect_timeout` vuelve con error en su plazo
+/// (cubre el `hello`, no solo el connect de TCP); contra el servidor de juguete, conecta.
+#[test]
+fn mongo_connect_timeout_gives_up_on_a_silent_server() {
+    let silent = TcpListener::bind("127.0.0.1:0").expect("bind");
+    let silent_port = silent.local_addr().unwrap().port();
+    thread::spawn(move || {
+        let mut held = Vec::new();
+        for s in silent.incoming().flatten() {
+            held.push(s);
+        }
+    });
+    let port = launch_server();
+    let base = std::env::temp_dir().join(format!("ray_mongo_timeout_cli_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base);
+    let main = format!(
+        r#"import db/mongo;
+import std/time;
+
+fn main() -> int {{
+    match (mongo.connect_timeout("127.0.0.1", {port}, "raylang", "secret", "test", "clientnonce123456", 5000)) {{
+        Result.Ok(c) => {{ print("connected ${{mongo.socket(c) > 0}}"); mongo.disconnect(c); }},
+        Result.Err(e) => print("no debería: " + e),
+    }}
+    let start = time.now();
+    match (mongo.connect_auth_timeout("127.0.0.1", {silent_port}, "raylang", "secret", "admin", "test", "clientnonce123456", 300)) {{
+        Result.Ok(_) => print("connected"),
+        Result.Err(e) => print("error: ${{e}}"),
+    }}
+    let elapsed = time.now() - start;
+    print("in time: ${{elapsed >= 250 && elapsed < 3000}}");
+    0
+}}
+"#
+    );
+    let app = project_with(&base, &main);
+    assert_eq!(run(&app, &[]), "connected true\nerror: read timeout\nin time: true\n", "VM");
+}
+
+/// raycdc #477: `connect_tls_timeout` conecta por TLS (su camino propio: `tcp_connect_timeout` +
+/// `tls_upgrade`) y el plazo NO se queda en la sesión: la VM y los dos binarios nativos.
+#[test]
+fn mongo_connect_tls_timeout_connects_and_does_not_linger() {
+    let base = std::env::temp_dir().join(format!("ray_mongo_tls_deadline_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base);
+    let main = r#"import db/mongo;
+import db/bson;
+import std/time;
+
+fn main() -> int {
+    let port = parse_int(args()[0]).unwrap_or(0);
+    let c = match (mongo.connect_tls_auth_timeout("localhost", port, "raylang", "secret", "test", "test", "clientnonce123456", 400)) {
+        Result.Ok(conn) => conn,
+        Result.Err(e) => { print("connect: " + e); return 1; },
+    };
+    // Más que el plazo de conexión: si se hubiera quedado puesto, esta lectura vencería.
+    time.sleep(700);
+    let filter: [bson.Field] = [];
+    print(mongo.find(c, "usuarios", filter).unwrap().len());
+    mongo.disconnect(c);
+    0
+}
+"#;
+    let app = project_with(&base, main);
+    let ca = format!("{}/tests/fixtures/tls_ca.pem", env!("CARGO_MANIFEST_DIR"));
+    let port = launch_server_tls();
+    let vm = Command::new(BIN).args(["run", "src/main.ray", &port.to_string()]).current_dir(&app).env("SSL_CERT_FILE", &ca).output().unwrap();
+    assert_eq!(String::from_utf8_lossy(&vm.stdout), "2\n", "VM: {}", String::from_utf8_lossy(&vm.stderr));
+    if Command::new("rustc").arg("--version").output().map(|o| !o.status.success()).unwrap_or(true) {
+        assert!(std::env::var_os("CI").is_none(), "rustc no disponible bajo CI: falso verde");
+        return;
+    }
+    for (label, without) in [("nativo con fibras", None), ("nativo sin fibras", Some("mimalloc,ahash,fibers"))] {
+        let bin = base.join(format!("client_{}{}", without.is_some(), std::env::consts::EXE_SUFFIX));
+        let mut build = Command::new(BIN);
+        build.args(["build", "--native", "src/main.ray", "-o", bin.to_str().unwrap()]).current_dir(&app);
+        if let Some(list) = without {
+            build.args(["--without", list]);
+        }
+        let built = build.output().unwrap();
+        assert!(built.status.success(), "{label}: build --native: {}", String::from_utf8_lossy(&built.stderr));
+        let port = launch_server_tls();
+        let out = Command::new(&bin).arg(port.to_string()).env("SSL_CERT_FILE", &ca).output().unwrap();
+        assert_eq!(String::from_utf8_lossy(&out.stdout), "2\n", "{label}: {}", String::from_utf8_lossy(&out.stderr));
+    }
+    let _ = std::fs::remove_dir_all(base);
+}

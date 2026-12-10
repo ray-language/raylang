@@ -297,6 +297,30 @@ fn command_phase<S: Read + Write>(s: &mut S) {
                     row2.push(0xfb); // NULL
                     s.write_all(&pkt(6, &row2)).unwrap();
                     s.write_all(&pkt(7, &EOF)).unwrap();
+                } else if sql.starts_with("BINCOLS") {
+                    // ray-sublime #583: una columna BINARIA (charset 63, tipo STRING) con una celda
+                    // que resulta ser texto legible, una de texto (charset 33) y un entero (charset
+                    // 63, pero numérico). Solo la primera sale en hexadecimal, en las dos filas.
+                    let binary = |name: &str, ty: u8, charset: u8| {
+                        let mut d = col_def_ty(name, ty);
+                        let at = d.len() - 12; // el bloque fijo: [0x0c][charset:2][longitud:4][tipo]…
+                        d[at] = charset;
+                        d
+                    };
+                    s.write_all(&pkt(1, &[3])).unwrap();
+                    s.write_all(&pkt(2, &binary("id", 0xfe, 63))).unwrap();
+                    s.write_all(&pkt(3, &binary("name", 0xfd, 33))).unwrap();
+                    s.write_all(&pkt(4, &binary("n", 3, 63))).unwrap();
+                    s.write_all(&pkt(5, &EOF)).unwrap();
+                    let mut row1 = vec![4u8, 0xff, 0xfe, 0x01, 0x02];
+                    row1.extend_from_slice(&lenc("ada"));
+                    row1.extend_from_slice(&lenc("7"));
+                    s.write_all(&pkt(6, &row1)).unwrap();
+                    let mut row2 = lenc("abcd");
+                    row2.extend_from_slice(&lenc("grace"));
+                    row2.extend_from_slice(&lenc("8"));
+                    s.write_all(&pkt(7, &row2)).unwrap();
+                    s.write_all(&pkt(8, &EOF)).unwrap();
                 } else if sql.starts_with("RAW") {
                     // #399: una celda vacía, un NULL y un binario que no es UTF-8, por texto.
                     s.write_all(&pkt(1, &[3])).unwrap();
@@ -729,4 +753,85 @@ fn mysql_null_binary_and_unsigned_cells() {
     assert_eq!(out_vm, EXPECTED_CELLS, "VM");
     let (out_interp, _) = run(&app, &["--interp"]);
     assert_eq!(out_interp, EXPECTED_CELLS, "intérprete");
+}
+
+// --- ray-sublime #583 (db 0.12.0): query_rows / pool_query_rows ---
+
+/// `query_rows` por los dos caminos (texto sin parámetros, preparado con ellos), una sentencia sin
+/// result set (que con `query` es un error) y el error del servidor; el pool al final.
+#[test]
+fn mysql_query_rows_gives_the_column_names() {
+    let base = std::env::temp_dir().join(format!("ray_mysql_rows_cli_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base);
+    let db = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("packages/db");
+    let app = base.join("app");
+    std::fs::create_dir_all(app.join("src")).unwrap();
+    std::fs::write(
+        app.join("ray.toml"),
+        format!("[package]\nname = \"app\"\nversion = \"0.1.0\"\n\n[dependencies]\ndb = \"path:{}\"\n", db.display()),
+    )
+    .unwrap();
+    let port = launch_server();
+    let main = format!(
+        r#"import db/mysql;
+from db/rows import Rows;
+
+fn show(label: string, r: Result<Rows, string>) {{
+    match (r) {{
+        Result.Ok(rows) => {{
+            print("${{label}}: [${{rows.columns.join(", ")}}] ${{rows.rows.len()}} row(s)");
+            for row in rows.rows {{
+                var cells: [string] = [];
+                for cell in row {{
+                    cells.push(match (cell) {{ Option.Some(text) => text, Option.None => "NULL" }});
+                }}
+                print("  " + cells.join("|"));
+            }}
+        }},
+        Result.Err(e) => print("${{label}}: error: ${{e}}"),
+    }}
+}}
+
+fn main() -> int {{
+    let c = mysql.connect("127.0.0.1", {port}, "raylang", "secret", "demo").unwrap();
+    show("text", mysql.query_rows(c, "SELECT name, nota FROM alumnos", []));
+    show("prepared", mysql.query_rows(c, "SELECT name, nota, media, creado FROM t WHERE name = ?", ["echo"]));
+    show("no result set", mysql.query_rows(c, "INSERT INTO alumnos VALUES (1)", []));
+    show("no result set, prepared", mysql.query_rows(c, "INSERT INTO t (name) VALUES (?)", ["x"]));
+    show("error", mysql.query_rows(c, "BOOM", []));
+    // Una columna binaria sale SIEMPRE en hexadecimal (se decide por la columna, no por la celda);
+    // `query_opt` sigue dando error ante la celda que no es UTF-8.
+    show("binary", mysql.query_rows(c, "BINCOLS", []));
+    print(mysql.query_opt(c, "BINCOLS", []).is_err());
+    // `query` no cambia: una sentencia sin filas sigue siendo un error ahí.
+    print(mysql.query(c, "INSERT INTO alumnos VALUES (1)", []));
+    mysql.disconnect(c);
+    0
+}}
+"#
+    );
+    std::fs::write(app.join("src/main.ray"), main).unwrap();
+    let expected = "text: [name, nota] 2 row(s)\n  ada|36\n  grace|NULL\nprepared: [name, nota, media, creado] 2 row(s)\n  echo|-5|2.5|2026-07-09 12:34:56\n  fixes|NULL|NULL|0000-00-00 00:00:00\nno result set: [] 0 row(s)\nno result set, prepared: [] 0 row(s)\nerror: error: mysql: la tabla no existe\nbinary: [id, name, n] 2 row(s)\n  0xfffe0102|ada|7\n  0x61626364|grace|8\ntrue\nResult.Err(mysql: the query returns no rows; use exec)\n";
+    let (out_vm, _) = run(&app, &[]);
+    assert_eq!(out_vm, expected, "VM");
+    let (out_interp, _) = run(&app, &["--interp"]);
+    assert_eq!(out_interp, expected, "intérprete");
+
+    let pool_main = format!(
+        r#"import db/mysql;
+
+fn main() -> int {{
+    let p = mysql.pool("127.0.0.1", {port}, "raylang", "secret", "demo", 1);
+    match (mysql.pool_query_rows(p, "SELECT name, nota FROM alumnos", [])) {{
+        Result.Ok(rows) => print("${{rows.columns.join(",")}} ${{rows.rows.len()}} ${{rows.rows[1][1].is_none()}}"),
+        Result.Err(e) => print(e),
+    }}
+    mysql.pool_close(p);
+    0
+}}
+"#
+    );
+    std::fs::write(app.join("src/main.ray"), pool_main).unwrap();
+    let (out_pool, _) = run(&app, &[]);
+    assert_eq!(out_pool, "name,nota 2 true\n", "pool, VM");
 }

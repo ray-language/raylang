@@ -748,7 +748,10 @@ pub fn transpile_entry(prog: &Program, exclude: &[String], fast: bool, fibers: b
     out.push_str("    let __rt_hook = std::panic::take_hook();\n");
     // M97.2: el hook también calla dentro de un `try_call` — el fallo se va a convertir en valor,
     // así que imprimir "thread panicked at …" sería ruido que la VM no emite.
-    out.push_str("    std::panic::set_hook(std::boxed::Box::new(move |i| { if i.payload().downcast_ref::<__RayErr>().is_none() && !__ray_in_try() { __rt_hook(i); } }));\n");
+    // Un pánico que el runtime espera y captura (el nombre de columna no UTF-8 de SQLite) tampoco
+    // se imprime: se convierte en un `Err`, como en la VM.
+    let expected = if t.needs_rt_sqlite { " && !ray_runtime::sqlite::expecting_panic()" } else { "" };
+    writeln!(out, "    std::panic::set_hook(std::boxed::Box::new(move |i| {{ if i.payload().downcast_ref::<__RayErr>().is_none() && !__ray_in_try(){expected} {{ __rt_hook(i); }} }}));").unwrap();
     let mut run_body = String::new();
     run_body.push_str("    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(ray_main)) {\n");
     if lib_mode {

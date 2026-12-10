@@ -97,6 +97,37 @@ impl Conn {
             Err(e) => e.into_fields(),
         }
     }
+
+    /// ray-sublime #581: como [`Conn::query_nulls_tagged`] con los NOMBRES de las columnas delante:
+    /// `["ok", ncols, nombre × ncols, mask, celdas…]`. Los nombres son los que da SQLite (el alias de
+    /// `AS`, o el texto de la expresión); llegan también si la consulta no devuelve filas.
+    pub fn query_columns_tagged(&self, sql: &str, params: &[String]) -> Vec<String> {
+        match self.query_columns(sql, params) {
+            Ok((names, cells)) => {
+                let mask: String = cells.iter().map(|c| if c.is_none() { 'n' } else { 'v' }).collect();
+                let mut fields = Vec::with_capacity(names.len() + cells.len() + 3);
+                fields.push("ok".to_string());
+                fields.push(names.len().to_string());
+                fields.extend(names);
+                fields.push(mask);
+                fields.extend(cells.into_iter().map(|c| c.unwrap_or_default()));
+                fields
+            }
+            Err(e) => e.into_fields(),
+        }
+    }
+}
+
+thread_local! {
+    /// Este hilo está dentro de una llamada que puede entrar en pánico y lo captura.
+    static EXPECTED_PANIC: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// ¿El pánico en curso de este hilo es uno que el runtime espera y captura (un nombre de columna
+/// de SQLite que no es UTF-8)? Los hooks de pánico lo consultan para no tratarlo como un fallo
+/// interno: ni lo imprimen ni terminan el proceso.
+pub fn expecting_panic() -> bool {
+    EXPECTED_PANIC.with(|flag| flag.get())
 }
 
 #[cfg(feature = "sqlite")]
@@ -463,21 +494,32 @@ mod imp {
         /// Ejecuta una consulta con filas; devuelve `(ncols, celdas)` con las celdas aplanadas fila a fila
         /// (el consumidor reconstruye el `[[string]]`). Un `NULL` es `""`.
         pub fn query(&self, sql: &str, params: &[String]) -> Result<(usize, Vec<String>), Fail> {
-            self.rows(sql, params, value_str)
+            self.rows(sql, params, value_str, None)
         }
 
         /// M347 (rayauth R6): como `query`, pero cada celda es `None` si era `NULL` (el `""` de `query`
         /// no distingue un NULL de una cadena vacía).
         pub fn query_nulls(&self, sql: &str, params: &[String]) -> Result<(usize, Vec<Option<String>>), Fail> {
-            self.rows(sql, params, |v| if matches!(v, rusqlite::types::ValueRef::Null) { None } else { Some(value_str(v)) })
+            self.rows(sql, params, |v| if matches!(v, rusqlite::types::ValueRef::Null) { None } else { Some(value_str(v)) }, None)
         }
 
-        /// El cuerpo común de las dos consultas: `cell` convierte cada celda (sin vector intermedio).
+        /// ray-sublime #581: como `query_nulls`, devolviendo los nombres de las columnas en vez de
+        /// su número.
+        pub fn query_columns(&self, sql: &str, params: &[String]) -> Result<(Vec<String>, Vec<Option<String>>), Fail> {
+            let mut names = Vec::new();
+            let cell = |v: rusqlite::types::ValueRef<'_>| if matches!(v, rusqlite::types::ValueRef::Null) { None } else { Some(value_str(v)) };
+            let (_, cells) = self.rows(sql, params, cell, Some(&mut names))?;
+            Ok((names, cells))
+        }
+
+        /// El cuerpo común de las consultas: `cell` convierte cada celda (sin vector intermedio) y
+        /// `names`, si se pide, recibe el nombre de cada columna.
         fn rows<T: From<String>>(
             &self,
             sql: &str,
             params: &[String],
             cell: impl Fn(rusqlite::types::ValueRef<'_>) -> T,
+            mut names: Option<&mut Vec<String>>,
         ) -> Result<(usize, Vec<T>), Fail> {
             let conn = &self.inner;
             // Modo aparcado, `PRAGMA busy_timeout` como consulta: leerlo da el plazo de ESTA conexión
@@ -486,6 +528,9 @@ mod imp {
             let watch_pragma = parked && mentions_busy_timeout(sql);
             // Leer el plazo no ejecuta nada: no pasa por la reserva (lo pregunta quien espera).
             if watch_pragma && busy_pragma(sql) == Some(false) {
+                if let Some(names) = names.as_deref_mut() {
+                    names.push("timeout".to_string()); // el nombre que da SQLite a esa columna
+                }
                 return Ok((1, vec![T::from(self.wait_ms.get().to_string())]));
             }
             let (sql, owner) = if parked { self.admit(sql)? } else { (sql, false) };
@@ -501,6 +546,38 @@ mod imp {
             };
             let mut stmt = conn.prepare(sql).map_err(text)?;
             let ncols = stmt.column_count();
+            if let Some(names) = names {
+                // rusqlite ABORTA (`expect`) ante un nombre de columna que no es UTF-8 válido, y no
+                // da acceso a los octetos crudos. Una base ajena puede traerlo: se captura y se
+                // devuelve como error, en vez de abortar el programa con el registro de handles
+                // tomado. `EXPECTED_PANIC` avisa a los hooks de pánico: el de la VM termina el proceso
+                // ante un pánico en un hilo del runtime, antes de que el `catch` lo vea.
+                super::EXPECTED_PANIC.with(|flag| flag.set(true));
+                let read = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    stmt.column_names().into_iter().map(str::to_string).collect::<Vec<String>>()
+                }));
+                super::EXPECTED_PANIC.with(|flag| flag.set(false));
+                match read {
+                    Ok(read) => names.extend(read),
+                    Err(payload) => {
+                        drop(stmt);
+                        self.release(owner);
+                        // Solo el pánico que se espera lleva su mensaje; otro distinto no se
+                        // disfraza de nombre mal codificado.
+                        let text = payload
+                            .downcast_ref::<String>()
+                            .map(String::as_str)
+                            .or_else(|| payload.downcast_ref::<&str>().copied())
+                            .unwrap_or("");
+                        let message = if text.contains("UTF-8") {
+                            "a column name is not valid UTF-8".to_string()
+                        } else {
+                            format!("could not read the column names: {text}")
+                        };
+                        return Err(Fail::Message(message));
+                    }
+                }
+            }
             let mut rows = stmt.query(rusqlite::params_from_iter(params.iter())).map_err(text)?;
             let mut out = Vec::new();
             loop {
@@ -660,6 +737,9 @@ mod stub {
             match self.0 {}
         }
         pub fn query_nulls(&self, _sql: &str, _params: &[String]) -> Result<(usize, Vec<Option<String>>), super::Fail> {
+            match self.0 {}
+        }
+        pub fn query_columns(&self, _sql: &str, _params: &[String]) -> Result<(Vec<String>, Vec<Option<String>>), super::Fail> {
             match self.0 {}
         }
     }

@@ -58,7 +58,10 @@ pub enum Bson {
     /// A document that is ALREADY encoded (the bytes `encode` returns), for ENCODING only: it is
     /// embedded as it is, as a sub-document (type 0x03), without decoding and encoding it again —
     /// what a writer that encodes each row once and then batches them needs (db 0.10.1, raycdc
-    /// #471). Decoding never yields it: a sub-document comes back as `Doc`.
+    /// #471). Decoding never yields it: a sub-document comes back as `Doc`. The bytes must be ONE
+    /// whole encoded document: with anything else `encode` aborts the program (it returns
+    /// `bytes`, it has no other way out); `encode_checked` and `check` return an `Err` instead,
+    /// and so do the `db/mongo` operations.
     Raw(bytes),
 }
 
@@ -187,13 +190,7 @@ fn enc_value(out: BytesBuilder, v: Bson) {
             bytesbuilder.push(out, b);
         },
         Bson.Raw(b) => {
-            // Un documento codificado lleva su longitud en los 4 primeros octetos y acaba en 0x00.
-            let declared = if (b.len() >= 5) {
-                b[0] | b[1] << 8 | b[2] << 16 | b[3] << 24
-            } else {
-                0 - 1
-            };
-            if (declared != b.len() || b[b.len() - 1] != 0) {
+            if (!is_encoded_document(b)) {
                 panic(
                     "Bson.Raw must hold one encoded document ("
                         + to_string(b.len())
@@ -240,9 +237,106 @@ fn enc_doc(fields: [Field]) -> bytes {
     bytesbuilder.build(out)
 }
 
-/// Encodes a document (a list of fields) as BSON bytes.
+/// Encodes a document (a list of fields) as BSON bytes. A value that cannot be encoded — a `Raw`
+/// that is not one encoded document, an `ObjectId` that is not 12 bytes, a `Decimal128` that is
+/// not 16, a binary subtype outside 0..255 — ABORTS the program: use `encode_checked` when the
+/// values come from outside your code.
 pub fn encode(fields: [Field]) -> bytes {
     enc_doc(fields)
+}
+
+/// Like `encode`, but a value that cannot be encoded is an `Err` naming the field instead of
+/// aborting the program (db 0.12.0, raycdc #476).
+pub fn encode_checked(fields: [Field]) -> Result<bytes, string> {
+    let _ = check(fields)?;
+    Result.Ok(enc_doc(fields))
+}
+
+/// Says whether `encode` can encode the document: `Ok` if so, `Err` with the first value it
+/// would abort on (and the path of its field) otherwise. It does not encode anything.
+pub fn check(fields: [Field]) -> Result<int, string> {
+    return match (bad_field(fields)) {
+        Option.None => Result.Ok(0),
+        Option.Some(bad) => Result.Err("bson: field '${bad.path}': ${bad.why}"),
+    };
+}
+
+/// Says whether `b` has the shape of ONE encoded document (its declared length is its real
+/// length and it ends in the terminator): what `Raw` and a document sequence need.
+pub fn is_encoded_document(b: bytes) -> bool {
+    if (b.len() < 5) {
+        return false;
+    }
+    let declared = b[0] | b[1] << 8 | b[2] << 16 | b[3] << 24;
+    declared == b.len() && b[b.len() - 1] == 0
+}
+
+// Un valor que `encode` no puede codificar: dónde está y por qué. La ruta se arma SOLO al
+// encontrarlo, volviendo de la recursión: comprobar un documento sano no concatena nada.
+struct Bad {
+    path: string,
+    why: string,
+}
+
+fn bad_field(fields: [Field]) -> Option<Bad> {
+    for f in fields {
+        match (bad_value(f.value)) {
+            Option.Some(bad) => {
+                return Option.Some(under(f.name, bad));
+            },
+            Option.None => { },
+        }
+    }
+    Option.None
+}
+
+fn under(name: string, bad: Bad) -> Bad {
+    Bad { path: if (bad.path == "") { name } else { name + "." + bad.path }, why: bad.why }
+}
+
+fn here(why: string) -> Option<Bad> {
+    Option.Some(Bad { path: "", why: why })
+}
+
+// Las mismas condiciones por las que `enc_value` aborta.
+fn bad_value(v: Bson) -> Option<Bad> {
+    return match (v) {
+        Bson.Doc(fields) => bad_field(fields),
+        Bson.Arr(items) => {
+            var i = 0;
+            while (i < items.len()) {
+                match (bad_value(items[i])) {
+                    Option.Some(bad) => {
+                        return Option.Some(under(to_string(i), bad));
+                    },
+                    Option.None => { },
+                }
+                i = i + 1;
+            }
+            Option.None
+        },
+        Bson.Raw(b) => if (is_encoded_document(b)) {
+            Option.None
+        } else {
+            here("Raw must hold one encoded document (${b.len()} bytes given)")
+        },
+        Bson.ObjectId(b) => if (b.len() == 12) {
+            Option.None
+        } else {
+            here("an ObjectId has 12 bytes, not ${b.len()}")
+        },
+        Bson.Decimal128(b) => if (b.len() == 16) {
+            Option.None
+        } else {
+            here("a Decimal128 has 16 bytes, not ${b.len()}")
+        },
+        Bson.BinSub(subtype, _) => if (subtype >= 0 && subtype <= 255) {
+            Option.None
+        } else {
+            here("a binary subtype is one octet (0..255), not ${subtype}")
+        },
+        _ => Option.None,
+    };
 }
 
 // ── Decodificación ───────────────────────────────────────────────────────────

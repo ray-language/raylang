@@ -5143,6 +5143,27 @@ Linux queda fuera: no hay un equivalente de escritorio para una app sin privileg
 autentica para acciones del sistema, no para una app).
 
 
+## Nativo: los plazos de un socket no sobreviven a `tls_upgrade` (dic 2026) — BUG, sin arreglar
+
+Visto en la revisión de db 0.12.0 (DESIGN §533) y reproducido. `net.set_read_timeout(h, ms)`
+seguido de `net.tls_upgrade(h, host)`:
+
+- **VM**: el plazo sigue en el handle y acota el handshake y las lecturas siguientes.
+- **Nativo con fibras** (por defecto): `__ray_tls_take_tcp` borra los plazos del handle
+  (`__ray_rd_to_clear`, `__ray_wr_to_clear`), y la escritura que conduce el handshake espera con
+  el plazo de escritura, que no hay. Un servidor que acepta el TLS y calla cuelga la fibra.
+- **Nativo sin fibras**: `__ray_set_read_timeout` solo conoce TCP, UDP y listeners; sobre un
+  handle TLS no hace nada, así que no se puede quitar ni cambiar el plazo tras subir a TLS.
+
+Lo sufren `connect_tls_timeout` de `db/mysql`, `db/postgres` y `db/mongo`, y cualquier STARTTLS
+con plazo (`net/smtp` con `with_timeout`). Es una divergencia VM/nativo.
+
+Arreglo a estudiar: no borrar los plazos al subir a TLS; que la escritura de una sesión que aún
+negocia use el plazo de lectura cuando no hay uno de escritura, con el mismo texto de error que
+la VM (`read timeout`); y que el `set_read_timeout` sin fibras alcance el socket de un handle
+TLS. Con pruebas en los tres motores contra un servidor que calla tras aceptar. Impacto:
+programas nativos que hoy pierden el plazo en silencio empezarían a recibirlo.
+
 ## Cifrado post-cuántico: TLS híbrido primero (dic 2026) — EN TRABAJO en esta rama (`exp/tls-hybrid-kx`); retirado de main el 10 dic 2026 sin release (DESIGN §532)
 
 Un ordenador cuántico rompe el intercambio de claves y las firmas de hoy (X25519, Ed25519,

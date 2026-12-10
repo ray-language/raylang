@@ -24908,3 +24908,36 @@ la documentación, y `mongo.write_error(reply)` saca el primero.
 
 **Probado.** Servidores de juguete del repo (VM e intérprete; SQLite también en nativo) y
 servidores reales: PostgreSQL 16, MySQL 8.4 y un `mongod` local.
+
+**Revisión previa a la 1.27.132** (una tanda; triage hallazgo a hallazgo, comprobando cada uno
+antes de tocar código, a petición del usuario).
+
+- *`sqlite.query_rows` aborta con un nombre de columna que no es UTF-8*: reproducido con una base
+  parcheada. rusqlite hace `expect` al leer el nombre y no da los octetos crudos, así que el
+  arreglo que proponía la revisión (otra función de rusqlite) abortaba igual. Se captura el
+  pánico y se devuelve `Err`; la conexión y el registro de handles siguen sirviendo. El aviso
+  del pánico sale por stderr.
+- *MySQL y PostgreSQL leían los nombres en toda consulta*: en MySQL eso metía un camino de error
+  nuevo en `query`/`query_opt`/`query_bytes`, a mitad del result set y sin vaciarlo. Ahora los
+  nombres se leen solo para `query_rows` y la lectura no puede fallar: una definición que no se
+  entiende da `""` y un nombre que no es UTF-8 conserva sus ASCII con `?` en el resto.
+- *`pool_query_rows` reintentaba*: `query_rows` corre sentencias arbitrarias y una escritura
+  podía ejecutarse dos veces. Sin reintento, como `pool_exec`.
+- *`run_command_seq` rechazaba un elemento con varios documentos concatenados*, que la 0.11
+  aceptaba: se acepta todo elemento hecho de uno o más documentos enteros (comprobado contra
+  un `mongod` real: `n: 2`).
+- *`bson.encode_checked` costaba más*: medido, 5000 documentos de 30 campos, 284 → 320 ms en la
+  VM (+13 %). La ruta del campo se arma ahora solo al encontrar el error: 284 → 300 ms (+6 %).
+- No se toca: el socket se cierra dos veces en un fallo de autenticación (inofensivo: los ids
+  de handle no se reutilizan).
+
+**Fallo del runtime nativo que la revisión destapó y este lote NO arregla.** En un binario
+nativo con fibras (el de por defecto), `connect_tls_timeout` no acota el handshake TLS:
+reproducido con un servidor que acepta el `sslRequest` y calla — la VM falla a los 508 ms, el
+nativo sin fibras a los 505 ms, el nativo con fibras se queda colgado. Dos causas en el runtime
+emitido: `__ray_tls_take_tcp` borra los plazos del handle al subirlo a TLS (la VM los conserva),
+y la escritura que conduce el handshake (`write_all_wait_timeout`) solo mira el plazo de
+ESCRITURA, que no hay. Es anterior a este lote: por el mismo código afecta a
+`mysql.connect_tls_timeout`, publicado en db 0.10.1 (no reproducido ahí). Además, en el nativo
+sin fibras `set_read_timeout` ignora un handle TLS, así que el plazo de conexión se quedaría
+puesto tras conectar (leído en el código, no reproducido). Queda en IDEAS.

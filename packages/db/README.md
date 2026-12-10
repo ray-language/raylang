@@ -47,7 +47,9 @@ columna, que antes se saltaban) y las filas de `query_opt`, por los dos protocol
 parámetros, binario con ellos). Vale para `SHOW` y `EXPLAIN`. Una sentencia sin result set (un
 `UPDATE`) da las dos listas vacías, en vez del error `the query returns no rows; use exec` de
 `query`: es lo que necesita quien corre una sentencia que no escribió. `pool_query_rows` lo mismo
-por el pool (reintenta una vez como `pool_query`: úsalo para leer).
+por el pool, SIN reintento (como `pool_exec`): una sentencia que escribe no debe ejecutarse dos
+veces. Un nombre que no es UTF-8 (una sesión en latin1) conserva sus caracteres ASCII, con `?` en
+los demás. `query`, `query_opt` y `query_bytes` siguen sin leer los nombres.
 
 0.10.1: **el mismo texto con y sin parámetros** (raycdc #467). Con `?` la consulta va por el
 protocolo binario, y DOUBLE, FLOAT, DATETIME(n) y TIME(n) salían con otro texto que por el de
@@ -143,7 +145,9 @@ fn main() -> int {
 los nombres que el servidor manda en su `RowDescription` (antes se leían y se tiraban) y las filas
 de `query_opt`. Vale para `SHOW`, `EXPLAIN` y `RETURNING`; los nombres llegan aunque no haya filas,
 y una sentencia sin columnas (un `UPDATE`) da las dos listas vacías. `pool_query_rows` lo mismo por
-el pool. **`connect_timeout` / `connect_tls_timeout(host, port, user, password, database, nonce,
+el pool, SIN reintento (como `pool_exec`): `query_rows` corre sentencias que no escribiste, y una
+que escribe no debe ejecutarse dos veces. Un nombre que no es UTF-8 (una base en LATIN1) conserva
+sus caracteres ASCII, con `?` en los demás. **`connect_timeout` / `connect_tls_timeout(host, port, user, password, database, nonce,
 timeout_ms)`**: el plazo acota el connect de TCP, el `sslRequest`, el handshake TLS, el arranque y
 el SCRAM, así que un host que no contesta falla en ese tiempo y no en los ~75 s del sistema; al
 terminar el socket queda sin plazo (`net.set_read_timeout(postgres.socket(c), ms)` para ponerle
@@ -214,7 +218,8 @@ Result<Rows, string>`** devuelve `Rows { columns, rows }`: el nombre de cada col
 `AS`, o el texto de la expresión, como los da SQLite) y las filas de `query_opt`. Los nombres
 llegan aunque no haya filas; vale para un `PRAGMA` (`PRAGMA table_info(t)` da `cid, name, type…`);
 una sentencia sin columnas (un `INSERT`) da las dos listas vacías. Ya no hace falta el rodeo de
-`CREATE TEMP VIEW` + `PRAGMA table_info`.
+`CREATE TEMP VIEW` + `PRAGMA table_info`. Un nombre de columna que no es UTF-8 válido (una base
+ajena, dañada o hecha a propósito) es un `Err`; `query_opt` la lee igual, sin nombres.
 
 Base de datos **embebida**: sin servidor ni socket. A diferencia de mysql/postgres (protocolo wire
 en raylang puro), SQLite es una librería C: los primitivos `__sqlite_*` viven en el host sobre
@@ -341,8 +346,8 @@ perdido).
 `connect_tls_timeout` y `connect_tls_auth_timeout` toman un `timeout_ms` final que acota el connect
 de TCP, el handshake TLS, el `hello` y el SCRAM; `socket(c)` da el handle para
 `net.set_read_timeout`. **Errores como valores** (raycdc #476): un `Bson.Raw` mal formado en un
-documento, o un elemento de la secuencia de `run_command_seq` que no es un documento codificado,
-es un `Err` y no se envía nada (antes abortaba el programa desde `insert`). `run_command` y
+documento, o un elemento de la secuencia de `run_command_seq` que no está hecho de documentos
+codificados enteros (uno, o varios seguidos), es un `Err` y no se envía nada (antes abortaba el programa desde `insert`). `run_command` y
 `run_command_seq` siguen devolviendo `Ok` cuando el servidor contesta `ok: 1` con `writeErrors`
 —convertirlo en `Err` perdería `n` y los índices que fallaron en un lote—; **`write_error(reply)
 -> Option<string>`** saca el primero. `insert`, `update` y `delete` ya lo convertían en su `Err`.

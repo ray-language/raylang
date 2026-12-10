@@ -500,7 +500,7 @@ mod imp {
         let mut cfg = if insecure {
             (*insecure_client_config()).clone()
         } else if ca_pem.trim().is_empty() {
-            // Las raíces de siempre: la config compartida (y su memoria de cada servidor).
+            // Las raíces de siempre: un clon de la config compartida (no reanuda sesiones).
             (*client_config()).clone()
         } else {
             use rustls::pki_types::pem::PemObject;

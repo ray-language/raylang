@@ -2478,7 +2478,15 @@ fn cmd_bundle(args: &[String]) {
         _ => std::path::PathBuf::from("."),
     };
     let entry_dir = entry_dir.canonicalize().unwrap_or(entry_dir);
-    let manifest = Manifest::load(&entry_dir).ok().flatten();
+    // Un `ray.toml` que no se puede leer es un error, no un bundle sin identidad: de él salen el
+    // id, el nombre y `[tls] post_quantum`, y lo que se empaqueta aquí es lo que se publica.
+    let manifest = match Manifest::load(&entry_dir) {
+        Ok(m) => m,
+        Err(e) => {
+            eprintln!("{e}");
+            process::exit(65);
+        }
+    };
     // M458 (pepa #412): `--build N` manda sobre `[app] build`.
     let build_flag: Option<u32> = build_arg.map(|b| match b.parse::<u32>() {
         Ok(n) if n > 0 => n,

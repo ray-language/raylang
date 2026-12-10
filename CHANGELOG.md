@@ -8,18 +8,17 @@ Todas las versiones notables de raylang. El formato sigue el espíritu de
 
 - **TLS — intercambio de claves híbrido post-cuántico por defecto**: en TLS 1.3, cliente y
   servidor negocian `X25519MLKEM768` (X25519 más ML-KEM-768, FIPS 203) cuando el otro lado lo
-  habla, y el X25519 de siempre cuando no, sin ida y vuelta extra. El tráfico grabado hoy deja
+  habla, y el X25519 de siempre cuando no, sin ida y vuelta extra. Como servidor se sigue el
+  orden de preferencia del cliente: uno que prefiera el X25519 lo obtiene, y uno que prefiera el
+  híbrido sin mandar su clave en el primer mensaje paga una ida y vuelta más. El tráfico grabado hoy deja
   de poder descifrarse el día que exista un ordenador cuántico. No cambia ninguna función ni
   ningún programa; vale para la VM y para el binario nativo. Costes: el `ClientHello` pasa de
   unos 240 bytes a unos 1460, el handshake gasta unos 30 µs más por lado y el binario crece
-  entre 50 y 90 KB. `RAY_TLS_PQ=0` lo desactiva si una red intermedia no tolera el
+  entre 50 y 90 KB. La memoria por conexión viva de un servidor no cambia (medido: 125 KB
+  con y sin el híbrido; ML-KEM corre en una pila auxiliar por hilo, no en la de la fibra). `RAY_TLS_PQ=0` lo desactiva si una red intermedia no tolera el
   `ClientHello` más grande, y `[tls] post_quantum = false` en `ray.toml` lo deja apagado
   dentro del binario nativo y del bundle (una app de móvil no recibe variables de entorno);
   la variable manda sobre la clave. Los certificados y sus firmas no cambian.
-- **Binario nativo con TLS — el mínimo de `RAY_FIBER_STACK_KIB` sube de 32 a 128**: un valor
-  menor se eleva a 128. El handshake TLS usa ahora hasta ~50 KB de pila y por debajo el desborde
-  era un cierre sin mensaje. El valor por defecto (1 MiB) no cambia, ni el mínimo de un binario
-  sin TLS.
 - **Binario nativo — `SSL_CERT_FILE` se lee una vez por proceso**, en el primer uso de TLS, como
   ya hacía la VM. Un archivo de CAs cambiado en disco pide reiniciar el proceso; si la variable
   apunta a un archivo que no se puede leer o que no trae certificados, ahora lo avisa por stderr.

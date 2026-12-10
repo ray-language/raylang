@@ -42,6 +42,19 @@ fn every_tls_config_is_built_through_pqkx() {
             }
         }
     }
+    // Toda config de CLIENTE lleva además `Resumption::disabled()` (DESIGN §532: sin reanudación el
+    // certificado se verifica en cada conexión y rustls no recuerda el grupo de un servidor). El
+    // builder no puede fijarlo, así que se exige una asignación por cada `client_builder()`.
+    let tls = std::fs::read_to_string(root.join("crates/ray-runtime/src/tls.rs")).unwrap();
+    let builders = tls.matches("pqkx::client_builder()").count();
+    let disabled = tls.matches(".resumption = client_resumption();").count();
+    assert!(builders > 0 && builders == disabled, "tls.rs: {builders} client_builder() pero {disabled} `.resumption = client_resumption();`");
+    assert!(tls.contains("fn client_resumption() -> rustls::client::Resumption {\n        rustls::client::Resumption::disabled()"));
+    for file in ["src/builtins.rs", "src/cli.rs"] {
+        let text = std::fs::read_to_string(root.join(file)).unwrap();
+        assert!(!text.contains("pqkx::client_builder()"), "{file}: las configs de cliente se arman en ray_runtime::tls");
+    }
+
     assert!(
         offenders.is_empty(),
         "estas configuraciones TLS no pasan por ray_runtime::pqkx (client_builder/server_builder):\n{}",

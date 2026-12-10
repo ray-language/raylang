@@ -406,10 +406,9 @@ pub fn set_default_fiber_stack_kib(kib: usize) {
     DEFAULT_STACK_KIB.store(kib, std::sync::atomic::Ordering::Relaxed);
 }
 
-/// El mínimo de pila de una fibra, en KiB. 32 por seguridad; 128 en un binario con TLS: el handshake
-/// con el intercambio de claves híbrido gasta hasta ~51 KB de pila (DESIGN §532) y por debajo el
-/// desborde es un SIGSEGV mudo. Un binario sin TLS conserva el 32 de siempre.
-const MIN_STACK_KIB: usize = if cfg!(feature = "tls") { 128 } else { 32 };
+/// El mínimo de pila de una fibra, en KiB, por seguridad. (ML-KEM, que gasta hasta ~51 KB en el
+/// handshake TLS, no corre en la pila de la fibra sino en la auxiliar de [`on_scratch_stack`].)
+const MIN_STACK_KIB: usize = 32;
 
 /// Tamaño de RESERVA de la pila de cada fibra. Reserva virtual: con página de guarda, solo cuestan
 /// las páginas tocadas. Precedencia: `RAY_FIBER_STACK_KIB` (usuario) > default programático
@@ -518,6 +517,26 @@ static STACK_CACHE: Mutex<Vec<DefaultStack>> = Mutex::new(Vec::new());
 fn stack_cache_cap() -> usize {
     static CAP: OnceLock<usize> = OnceLock::new();
     *CAP.get_or_init(|| std::env::var("RAYLANG_STACK_CACHE").ok().and_then(|v| v.parse().ok()).unwrap_or(256))
+}
+
+/// Ejecuta `f` sobre una pila AUXILIAR del hilo en vez de sobre la pila de quien llama. Para
+/// cómputo que gasta mucha pila y no cede (ML-KEM en el handshake TLS, DESIGN §532): si corriera en
+/// la pila de la fibra, las páginas que toca quedarían residentes mientras viva la fibra —medido,
+/// +49 KB por conexión TLS viva—; aquí se tocan una vez por hilo worker. `f` NO debe aparcar la
+/// fibra: la pila auxiliar es del hilo y una fibra que cediera podría reanudarse en otro.
+pub fn on_scratch_stack<R>(f: impl FnOnce() -> R) -> R {
+    const SCRATCH_BYTES: usize = 256 * 1024;
+    thread_local! {
+        static SCRATCH: std::cell::RefCell<Option<DefaultStack>> = const { std::cell::RefCell::new(None) };
+    }
+    // `take`: una llamada anidada (no la hay hoy) mapearía su propia pila en vez de pisar esta.
+    let cached = SCRATCH.with(|s| s.borrow_mut().take());
+    let Some(mut stack) = cached.or_else(|| DefaultStack::new(SCRATCH_BYTES).ok()) else {
+        return f(); // sin memoria para la pila auxiliar: en la de quien llama, como antes
+    };
+    let result = corosensei::on_stack(&mut stack, f);
+    SCRATCH.with(|s| *s.borrow_mut() = Some(stack));
+    result
 }
 
 /// Pila para una fibra nueva: de la caché si es del tamaño por defecto y hay alguna; si no, mapeada.

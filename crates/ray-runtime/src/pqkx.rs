@@ -50,6 +50,44 @@ struct X25519MlKem768;
 impl SupportedKxGroup for X25519MlKem768 {
     /// Lado cliente: un par ML-KEM-768 nuevo más un X25519 nuevo.
     fn start(&self) -> Result<Box<dyn ActiveKeyExchange>, Error> {
+        off_the_caller_stack(start_hybrid)
+    }
+
+    /// Lado servidor: encapsula contra la clave del cliente y completa el X25519, de una vez.
+    fn start_and_complete(&self, client_share: &[u8]) -> Result<CompletedKeyExchange, Error> {
+        off_the_caller_stack(|| start_and_complete_hybrid(client_share))
+    }
+
+    fn ffdhe_group(&self) -> Option<rustls::ffdhe_groups::FfdheGroup<'static>> {
+        None
+    }
+
+    fn name(&self) -> NamedGroup {
+        NamedGroup::X25519MLKEM768
+    }
+
+    fn usable_for_version(&self, version: ProtocolVersion) -> bool {
+        version == ProtocolVersion::TLSv1_3
+    }
+}
+
+/// ML-KEM gasta pila (medido: 51 / 30 / 22 KB en generar, encapsular y decapsular, frente a ~1,5 KB
+/// del X25519). En un binario nativo el handshake corre en la pila de una fibra y esas páginas
+/// quedarían residentes mientras viva la conexión; con fibras, las tres operaciones corren sobre una
+/// pila auxiliar del hilo. Ninguna cede la fibra.
+fn off_the_caller_stack<R>(f: impl FnOnce() -> R) -> R {
+    #[cfg(feature = "fibers")]
+    {
+        crate::fibers::on_scratch_stack(f)
+    }
+    #[cfg(not(feature = "fibers"))]
+    {
+        f()
+    }
+}
+
+fn start_hybrid() -> Result<Box<dyn ActiveKeyExchange>, Error> {
+    {
         let seed = random::<64>()?;
         let mut seed_array = Seed::from(*seed);
         let decapsulation = DecapsulationKey768::from_seed(seed_array);
@@ -59,9 +97,10 @@ impl SupportedKxGroup for X25519MlKem768 {
         pub_key.extend_from_slice(classical.pub_key());
         Ok(Box::new(Active { decapsulation, classical, pub_key }))
     }
+}
 
-    /// Lado servidor: encapsula contra la clave del cliente y completa el X25519, de una vez.
-    fn start_and_complete(&self, client_share: &[u8]) -> Result<CompletedKeyExchange, Error> {
+fn start_and_complete_hybrid(client_share: &[u8]) -> Result<CompletedKeyExchange, Error> {
+    {
         if client_share.len() != MLKEM768_ENCAP_LEN + X25519_LEN {
             return Err(INVALID_KEY_SHARE);
         }
@@ -81,19 +120,7 @@ impl SupportedKxGroup for X25519MlKem768 {
         pub_key.extend_from_slice(&cl.pub_key);
         let secret = concat_secrets(pq_secret.as_slice(), cl.secret.secret_bytes());
         zeroize::Zeroize::zeroize(pq_secret.as_mut_slice());
-        Ok(CompletedKeyExchange { group: self.name(), pub_key, secret })
-    }
-
-    fn ffdhe_group(&self) -> Option<rustls::ffdhe_groups::FfdheGroup<'static>> {
-        None
-    }
-
-    fn name(&self) -> NamedGroup {
-        NamedGroup::X25519MLKEM768
-    }
-
-    fn usable_for_version(&self, version: ProtocolVersion) -> bool {
-        version == ProtocolVersion::TLSv1_3
+        Ok(CompletedKeyExchange { group: NamedGroup::X25519MLKEM768, pub_key, secret })
     }
 }
 
@@ -114,21 +141,7 @@ struct Active {
 
 impl ActiveKeyExchange for Active {
     fn complete(self: Box<Self>, peer_pub_key: &[u8]) -> Result<SharedSecret, Error> {
-        if peer_pub_key.len() != MLKEM768_CIPHERTEXT_LEN + X25519_LEN {
-            return Err(INVALID_KEY_SHARE);
-        }
-        let (pq_share, classical_share) = peer_pub_key.split_at(MLKEM768_CIPHERTEXT_LEN);
-        let ciphertext: Ciphertext<MlKem768> = ml_kem::array::Array::try_from(pq_share).map_err(|_| INVALID_KEY_SHARE)?;
-        // Un texto cifrado manipulado no falla: da un secreto distinto (rechazo implícito) y el
-        // handshake muere después, al comprobar el `Finished`.
-        // El X25519 primero, como en el servidor: si su mitad es inválida no llega a existir un
-        // secreto de ML-KEM.
-        let decapsulation = self.decapsulation;
-        let cl = self.classical.complete(classical_share)?;
-        let mut pq_secret = decapsulation.decapsulate(&ciphertext);
-        let secret = concat_secrets(pq_secret.as_slice(), cl.secret_bytes());
-        zeroize::Zeroize::zeroize(pq_secret.as_mut_slice());
-        Ok(secret)
+        off_the_caller_stack(|| self.complete_hybrid(peer_pub_key))
     }
 
     /// Deja que rustls ofrezca también el X25519 suelto con la misma clave, y que el servidor lo elija.
@@ -150,6 +163,26 @@ impl ActiveKeyExchange for Active {
 
     fn group(&self) -> NamedGroup {
         NamedGroup::X25519MLKEM768
+    }
+}
+
+impl Active {
+    fn complete_hybrid(self: Box<Self>, peer_pub_key: &[u8]) -> Result<SharedSecret, Error> {
+        if peer_pub_key.len() != MLKEM768_CIPHERTEXT_LEN + X25519_LEN {
+            return Err(INVALID_KEY_SHARE);
+        }
+        let (pq_share, classical_share) = peer_pub_key.split_at(MLKEM768_CIPHERTEXT_LEN);
+        let ciphertext: Ciphertext<MlKem768> = ml_kem::array::Array::try_from(pq_share).map_err(|_| INVALID_KEY_SHARE)?;
+        // Un texto cifrado manipulado no falla: da un secreto distinto (rechazo implícito) y el
+        // handshake muere después, al comprobar el `Finished`.
+        // El X25519 primero, como en el servidor: si su mitad es inválida no llega a existir un
+        // secreto de ML-KEM.
+        let decapsulation = self.decapsulation;
+        let cl = self.classical.complete(classical_share)?;
+        let mut pq_secret = decapsulation.decapsulate(&ciphertext);
+        let secret = concat_secrets(pq_secret.as_slice(), cl.secret_bytes());
+        zeroize::Zeroize::zeroize(pq_secret.as_mut_slice());
+        Ok(secret)
     }
 }
 

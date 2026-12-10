@@ -25023,3 +25023,27 @@ una vez); `--repl` aplica la clave del proyecto como `ray repl`; y el cliente co
 X25519 antes de decapsular, como el servidor. Sin cambiar: la config de servidor se arma por
 conexión (un servidor raylang no reanuda sesiones; ya era así) y `ClientConnection::new` se
 llama antes de marcar, de modo que un dial fallido gasta un par ML-KEM.
+
+**Segunda tanda previa a la 1.27.132: la memoria por conexión.** La revisión pidió medir lo que
+la pila de ML-KEM cuesta en residencia, no solo en profundidad. Medido con un servidor TLS
+nativo y 2000 conexiones vivas (macOS arm64, páginas de 16 KiB): **174 KB por conexión con el
+híbrido frente a 125 KB sin él** (+49 KB, +40 %): las páginas que el encapsulado toca en la
+pila de la fibra quedan residentes mientras viva la conexión. Corregido: las tres operaciones
+de ML-KEM corren sobre una pila auxiliar del hilo (`fibers::on_scratch_stack`, con
+`corosensei::on_stack`), que se toca una vez por worker. Después: **125,4 KB con el híbrido,
+124,9 KB sin él**. Con eso el mínimo de pila de fibra vuelve a 32 KiB (se retira la subida a
+128 de las tandas segunda y cuarta): un cliente y un servidor nativos con
+`RAY_FIBER_STACK_KIB=32` completan el handshake híbrido. Sin la feature `fibers` no hay pila
+de fibra que proteger y las operaciones corren en la del hilo.
+
+**Probado en móvil antes del tag.** Emulador de Android (aarch64): la app negocia
+`kex=X25519MLKEM768` contra Cloudflare, y `kex=X25519` con `[tls] post_quantum = false` en el
+`ray.toml`. Simulador de iOS: `kex=X25519MLKEM768`. La librería para iPhone real compila
+(`aarch64-apple-ios`); no se ejecutó en un dispositivo físico.
+
+Además: `ray bundle` con un `ray.toml` ilegible es un error (65) en vez de un bundle sin
+identidad; la guarda exige `Resumption::disabled()` en cada config de cliente; el CHANGELOG
+dice que el servidor sigue la preferencia del cliente. Sin cambiar: el coste de no reanudar
+sesiones (un handshake entero por conexión) no se midió; la config de servidor se arma por
+conexión; y `port as u16` trunca un puerto fuera de rango en `tls_connect` (anterior a este
+arco; pendiente).

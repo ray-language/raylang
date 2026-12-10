@@ -221,6 +221,16 @@ fn handle_stream<S: Read + Write>(s: &mut S) {
             s.write_all(&msg(b'T', &row_description(2))).unwrap();
             s.write_all(&msg(b'D', &data_row_opt(&[Some("hello".to_string()), None]))).unwrap();
             s.write_all(&msg(b'C', &command_complete("SELECT 1"))).unwrap();
+        } else if query.starts_with("EMPTY") {
+            // Una consulta sin filas: la RowDescription llega igual (ray-sublime #583).
+            let mut td = vec![0u8, 2];
+            for name in ["id", "name"] {
+                td.extend_from_slice(name.as_bytes());
+                td.push(0);
+                td.extend_from_slice(&[0u8; 18]);
+            }
+            s.write_all(&msg(b'T', &td)).unwrap();
+            s.write_all(&msg(b'C', &command_complete("SELECT 0"))).unwrap();
         } else if query.starts_with("BOOM") {
             // ErrorResponse: campos [tipo][valor NUL]… 'M' = mensaje.
             let mut e = Vec::new();
@@ -424,6 +434,144 @@ fn postgres_pool_opt_variants_tell_null_apart_and_bind_null() {
     let port = launch_server();
     let app = project_pool(&base, port);
     assert_eq!(run(&app, &[]), "pool null: hello|NULL\npool insert: 5\n", "VM");
+}
+
+// --- ray-sublime #583 (db 0.12.0): query_rows / pool_query_rows y connect_timeout ---
+
+/// Un programa que usa `query_rows` (directo y por el pool) tras conectar con `connect_timeout`.
+fn project_rows(base: &std::path::Path, port: u16) -> std::path::PathBuf {
+    let db = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("packages/db");
+    let app = base.join("app_rows");
+    std::fs::create_dir_all(app.join("src")).unwrap();
+    std::fs::write(
+        app.join("ray.toml"),
+        format!("[package]\nname = \"app_rows\"\nversion = \"0.1.0\"\n\n[dependencies]\ndb = \"path:{}\"\n", db.display()),
+    )
+    .unwrap();
+    let main = format!(
+        r#"import db/postgres;
+
+fn show(label: string, r: Result<postgres.Rows, string>) {{
+    match (r) {{
+        Result.Ok(rows) => {{
+            print("${{label}}: [${{rows.columns.join(", ")}}] ${{rows.rows.len()}} row(s)");
+            for row in rows.rows {{
+                var cells: [string] = [];
+                for cell in row {{
+                    cells.push(match (cell) {{ Option.Some(text) => text, Option.None => "NULL" }});
+                }}
+                print("  " + cells.join("|"));
+            }}
+        }},
+        Result.Err(e) => print("${{label}}: error: ${{e}}"),
+    }}
+}}
+
+fn main() -> int {{
+    let c = match (postgres.connect_timeout("127.0.0.1", {port}, "raylang", "secret", "test", "clientnonce123456", 5000)) {{
+        Result.Ok(conn) => conn,
+        Result.Err(e) => {{ print(e); return 1; }},
+    }};
+    show("select", postgres.query_rows(c, "SELECT * FROM t WHERE a = $1 AND b = $2", ["ada", "36"]));
+    show("null", postgres.query_rows(c, "NULLTEST", []));
+    show("empty", postgres.query_rows(c, "EMPTY", []));
+    show("no columns", postgres.query_rows(c, "INSERT INTO t VALUES ($1)", ["z"]));
+    show("error", postgres.query_rows(c, "BOOM", []));
+    // La conexión sigue sirviendo tras el error, y `query_opt` no cambia.
+    print("opt rows: ${{postgres.query_opt(c, "NULLTEST", []).unwrap().len()}}");
+    postgres.disconnect(c);
+    0
+}}
+"#
+    );
+    std::fs::write(app.join("src/main.ray"), main).unwrap();
+    app
+}
+
+const EXPECTED_ROWS: &str = "select: [col0, col1] 2 row(s)\n  ada|36\n  fixes0|fixes1\nnull: [col0, col1] 1 row(s)\n  hello|NULL\nempty: [id, name] 0 row(s)\nno columns: [] 0 row(s)\nerror: error: postgres: relacion nonexistent\nopt rows: 1\n";
+
+#[test]
+fn postgres_query_rows_gives_the_column_names() {
+    let base = std::env::temp_dir().join("ray_pg_rows_cli");
+    let _ = std::fs::remove_dir_all(&base);
+    std::fs::create_dir_all(&base).unwrap();
+    let port = launch_server();
+    let app = project_rows(&base, port);
+    assert_eq!(run(&app, &[]), EXPECTED_ROWS, "VM");
+    assert_eq!(run(&app, &["--interp"]), EXPECTED_ROWS, "intérprete");
+}
+
+#[test]
+fn postgres_pool_query_rows_gives_the_column_names() {
+    let base = std::env::temp_dir().join("ray_pg_pool_rows_cli");
+    let _ = std::fs::remove_dir_all(&base);
+    let db = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("packages/db");
+    let app = base.join("app");
+    std::fs::create_dir_all(app.join("src")).unwrap();
+    std::fs::write(
+        app.join("ray.toml"),
+        format!("[package]\nname = \"app\"\nversion = \"0.1.0\"\n\n[dependencies]\ndb = \"path:{}\"\n", db.display()),
+    )
+    .unwrap();
+    let port = launch_server();
+    let main = format!(
+        r#"import db/postgres;
+
+fn main() -> int {{
+    let p = postgres.pool("127.0.0.1", {port}, "raylang", "secret", "test", 1);
+    match (postgres.pool_query_rows(p, "NULLTEST", [])) {{
+        Result.Ok(rows) => print("${{rows.columns.join(",")}} ${{rows.rows.len()}} ${{rows.rows[0][1].is_none()}}"),
+        Result.Err(e) => print(e),
+    }}
+    postgres.pool_close(p);
+    0
+}}
+"#
+    );
+    std::fs::write(app.join("src/main.ray"), main).unwrap();
+    assert_eq!(run(&app, &[]), "col0,col1 1 true\n", "VM");
+}
+
+/// Un servidor que acepta y calla: `connect_timeout` vuelve con error en su plazo (y `connect` a
+/// secas esperaría sin fin). El plazo cubre el arranque, no solo el `connect` de TCP.
+#[test]
+fn postgres_connect_timeout_gives_up_on_a_silent_server() {
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+    let port = listener.local_addr().unwrap().port();
+    thread::spawn(move || {
+        let mut held = Vec::new();
+        for s in listener.incoming().flatten() {
+            held.push(s); // aceptada, sin contestar nunca
+        }
+    });
+    let base = std::env::temp_dir().join("ray_pg_timeout_cli");
+    let _ = std::fs::remove_dir_all(&base);
+    let db = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("packages/db");
+    let app = base.join("app");
+    std::fs::create_dir_all(app.join("src")).unwrap();
+    std::fs::write(
+        app.join("ray.toml"),
+        format!("[package]\nname = \"app\"\nversion = \"0.1.0\"\n\n[dependencies]\ndb = \"path:{}\"\n", db.display()),
+    )
+    .unwrap();
+    let main = format!(
+        r#"import db/postgres;
+import std/time;
+
+fn main() -> int {{
+    let start = time.now();
+    match (postgres.connect_timeout("127.0.0.1", {port}, "raylang", "secret", "test", "clientnonce123456", 300)) {{
+        Result.Ok(_) => print("connected"),
+        Result.Err(e) => print("error: ${{e}}"),
+    }}
+    let elapsed = time.now() - start;
+    print("in time: ${{elapsed >= 250 && elapsed < 3000}}");
+    0
+}}
+"#
+    );
+    std::fs::write(app.join("src/main.ray"), main).unwrap();
+    assert_eq!(run(&app, &[]), "error: read timeout\nin time: true\n", "VM");
 }
 
 // --- TLS: connect_tls (sslRequest → 'S' → tls_upgrade → misma sesión cifrada) ---

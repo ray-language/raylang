@@ -201,8 +201,7 @@ pub fn connect(
     database: string,
     nonce: string
 ) -> Result<Conn, string> {
-    let handle = net.tcp_connect(host, port)?;
-    startup_and_auth(handle, user, password, database, nonce)
+    connect_within(host, port, user, password, database, nonce, false, 0)
 }
 
 /// Connects over TLS: sends the protocol's sslRequest on the plain socket, expects 'S', upgrades
@@ -216,23 +215,101 @@ pub fn connect_tls(
     database: string,
     nonce: string
 ) -> Result<Conn, string> {
-    let handle = net.tcp_connect(host, port)?;
-    // SSLRequest (sin octeto de tipo): [longitud=8][código 80877103]. El servidor responde UN
-    // octeto en claro: 'S' (adelante con TLS) o 'N' (no soporta).
+    connect_within(host, port, user, password, database, nonce, true, 0)
+}
+
+/// Like `connect`, with a deadline: `timeout_ms` bounds the TCP connect and every read of the
+/// startup and the authentication, so an unreachable or silent server fails in that time instead
+/// of the system's connect timeout (db 0.12.0, ray-sublime #583; same as `mysql.connect_timeout`).
+/// Once connected the socket has no read timeout; set one with
+/// `net.set_read_timeout(postgres.socket(c), ms)` if you need it.
+pub fn connect_timeout(
+    host: string,
+    port: int,
+    user: string,
+    password: string,
+    database: string,
+    nonce: string,
+    timeout_ms: int
+) -> Result<Conn, string> {
+    connect_within(host, port, user, password, database, nonce, false, timeout_ms)
+}
+
+/// Like `connect_tls`, with the deadline of `connect_timeout` (it also bounds the TLS handshake).
+pub fn connect_tls_timeout(
+    host: string,
+    port: int,
+    user: string,
+    password: string,
+    database: string,
+    nonce: string,
+    timeout_ms: int
+) -> Result<Conn, string> {
+    connect_within(host, port, user, password, database, nonce, true, timeout_ms)
+}
+
+/// The socket handle of the session, for `net.set_read_timeout(postgres.socket(c), ms)` around a
+/// query that may take long, or `net.peer_addr`.
+pub fn socket(c: Conn) -> int {
+    c.handle
+}
+
+// La conexión real. `timeout_ms` > 0 acota el connect TCP y cada lectura del sslRequest, del
+// handshake TLS, del arranque y de la autenticación (un origen que descarta los SYN, o que acepta
+// y calla); al terminar, el socket vuelve a quedar sin plazo. Un intento fallido no deja el
+// descriptor abierto: un bucle de reconexión agotaría los del proceso.
+fn connect_within(
+    host: string,
+    port: int,
+    user: string,
+    password: string,
+    database: string,
+    nonce: string,
+    tls: bool,
+    timeout_ms: int
+) -> Result<Conn, string> {
+    let handle = if (timeout_ms > 0) {
+        net.tcp_connect_timeout(host, port, timeout_ms)?
+    } else {
+        net.tcp_connect(host, port)?
+    };
+    if (timeout_ms > 0) {
+        net.set_read_timeout(handle, timeout_ms);
+    }
+    let opened = if (tls) {
+        match (request_tls(handle, host)) {
+            Result.Ok(_) => startup_and_auth(handle, user, password, database, nonce),
+            Result.Err(e) => Result.Err(e),
+        }
+    } else {
+        startup_and_auth(handle, user, password, database, nonce)
+    };
+    match (opened) {
+        Result.Ok(c) => {
+            if (timeout_ms > 0) {
+                net.set_read_timeout(c.handle, 0);
+            }
+            Result.Ok(c)
+        },
+        Result.Err(e) => {
+            close(handle);
+            Result.Err(e)
+        },
+    }
+}
+
+// SSLRequest (sin octeto de tipo): [longitud=8][código 80877103]. El servidor responde UN octeto en
+// claro: 'S' (adelante con TLS) o 'N' (no soporta). Sube el MISMO handle a TLS de cliente.
+fn request_tls(handle: int, host: string) -> Result<int, string> {
     let _ = net.socket_write_bytes(handle, bytes_of(be32_bytes(8) + be32_bytes(80877103)))?;
     let resp = net.socket_read_bytes(handle)?;
     if (resp.len() < 1 || resp[0] != 83) {
-        close(handle);
         return Result.Err("postgres: the server does not accept TLS (sslRequest rejected)");
     }
-    let _ = match (net.tls_upgrade(handle, host)) {
-        Result.Ok(h) => h,
-        Result.Err(e) => {
-            close(handle);
-            return Result.Err("postgres: " + e);
-        },
-    };
-    startup_and_auth(handle, user, password, database, nonce)
+    match (net.tls_upgrade(handle, host)) {
+        Result.Ok(h) => Result.Ok(h),
+        Result.Err(e) => Result.Err("postgres: " + e),
+    }
 }
 
 // El StartupMessage + handshake SCRAM hasta ReadyForQuery, sobre un handle ya conectado
@@ -410,6 +487,49 @@ fn collect_response(c: Conn) -> Result<([[string]], int), string> {
 
 // Las filas con NULL distinguible (raysql #300); `collect_response` las aplana a `""`.
 fn collect_response_opt(c: Conn) -> Result<([[Option<string>]], int), string> {
+    let r = collect_response_full(c)?;
+    Result.Ok((r.rows, r.affected))
+}
+
+// Lo que trae la respuesta a una consulta extendida.
+struct Response {
+    columns: [string],
+    rows: [[Option<string>]],
+    affected: int,
+}
+
+// RowDescription ('T'): `[nº campos:2]` y por campo `[nombre NUL][tabla:4][atributo:2][tipo:4]
+// [longitud:2][modificador:4][formato:2]` (18 octetos tras el NUL). Solo se leen los nombres.
+fn parse_row_description(payload: bytes) -> Result<[string], string> {
+    if (payload.len() < 2) {
+        return Result.Err("postgres: truncated RowDescription (no field count)");
+    }
+    let count = payload[0] << 8 | payload[1];
+    var names: [string] = [];
+    var pos = 2;
+    var i = 0;
+    while (i < count) {
+        var end = pos;
+        while (end < payload.len() && payload[end] != 0) {
+            end = end + 1;
+        }
+        if (end + 19 > payload.len()) {
+            return Result.Err("postgres: truncated RowDescription (field)");
+        }
+        names.push(match (from_utf8(payload.sub_bytes(pos, end))) {
+            Result.Ok(name) => name,
+            Result.Err(_) => "",
+        });
+        pos = end + 19;
+        i = i + 1;
+    }
+    Result.Ok(names)
+}
+
+// Recorre la respuesta hasta ReadyForQuery, recogiendo los nombres de las columnas
+// (ray-sublime #583), las filas y el tag.
+fn collect_response_full(c: Conn) -> Result<Response, string> {
+    var columns: [string] = [];
     var rows: [[Option<string>]] = [];
     var affected = 0;
     while (true) {
@@ -430,9 +550,13 @@ fn collect_response_opt(c: Conn) -> Result<([[Option<string>]], int), string> {
                 } else {
                     if (msg.mtype == 90) {
                         // 'Z' ReadyForQuery → fin de la ronda.
-                        return Result.Ok((rows, affected));
+                        return Result.Ok(Response { columns: columns, rows: rows, affected: affected });
                     }
-                    // '1' ParseComplete, '2' BindComplete, 'T' RowDescription, 'n' NoData: se ignoran.
+                    if (msg.mtype == 84) {
+                        // 'T' RowDescription: llega antes de las filas, también si no hay ninguna.
+                        columns = parse_row_description(msg.payload)?;
+                    }
+                    // '1' ParseComplete, '2' BindComplete, 'n' NoData: se ignoran.
                 }
             }
         }
@@ -467,6 +591,24 @@ pub fn query_opt(c: Conn, sql: string, params: [string]) -> Result<[[Option<stri
     let _ = send_extended(c, sql, params)?;
     let r = collect_response_opt(c)?;
     Result.Ok(r.0)
+}
+
+/// The result of `query_rows`: the column names and the rows under them.
+pub struct Rows {
+    /// One name per column, in order, as the server reports them (RowDescription).
+    columns: [string],
+    /// The rows, as `query_opt` returns them: `None` for SQL `NULL`.
+    rows: [[Option<string>]],
+}
+
+/// Like `query_opt`, with the names of the columns: the way to show the result of a statement
+/// you did not write (`SHOW`, `EXPLAIN` and `RETURNING` included). The names come even when the
+/// statement returns no rows; a statement with no result columns gives none (db 0.12.0,
+/// ray-sublime #583; same shape as `db/sqlite.query_rows`).
+pub fn query_rows(c: Conn, sql: string, params: [string]) -> Result<Rows, string> {
+    let _ = send_extended(c, sql, params)?;
+    let r = collect_response_full(c)?;
+    Result.Ok(Rows { columns: r.columns, rows: r.rows })
 }
 
 /// Runs a statement without rows (INSERT/UPDATE/DELETE/DDL, or BEGIN/COMMIT/ROLLBACK) with
@@ -618,6 +760,18 @@ pub fn pool_query_opt(
         fn() -> Result<Conn, string> { pool_dial(p) },
         fn(c: Conn) { disconnect(c) },
         fn(c: Conn) -> Result<[[Option<string>]], string> { query_opt(c, sql, params) },
+        true
+    )
+}
+
+/// `query_rows` through the pool (the rows with their column names): the same single retry as
+/// `pool_query`.
+pub fn pool_query_rows(p: Pool, sql: string, params: [string]) -> Result<Rows, string> {
+    pool.run(
+        p.slots,
+        fn() -> Result<Conn, string> { pool_dial(p) },
+        fn(c: Conn) { disconnect(c) },
+        fn(c: Conn) -> Result<Rows, string> { query_rows(c, sql, params) },
         true
     )
 }

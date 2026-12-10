@@ -24970,3 +24970,23 @@ puesto tras conectar (leído en el código, no reproducido). Queda en IDEAS.
 **Decisión del usuario sobre el fallo del runtime nativo** (10 dic 2026): el lote se publica así
 y el arreglo de los plazos tras `tls_upgrade` va en un arco aparte (IDEAS). El límite queda
 escrito en la documentación de las tres `connect_tls_timeout` y en el README del paquete.
+
+**Tercera tanda** (triage; ningún fallo de corrección grave).
+
+- *El hexadecimal de una celda binaria costaba cuadrático*: medido por la revisión (80 KB →
+  245 ms). Se usa `std/hex`; un BLOB de 1 MB contra MySQL 8.4 real se muestra en menos de 3 s.
+- *MySQL decidía celda a celda si un valor era binario*: reproducido — en una misma columna
+  `BINARY(4)`, `0xfffe0102` salía en hexadecimal y `abcd` como texto. Ahora se decide por la
+  definición de la columna (charset `binary` y tipo de cadena, BLOB, BIT o geometría: el
+  charset solo no basta, los números también lo llevan). Comprobado contra MySQL real con
+  BINARY, VARBINARY, BLOB, BIT, TEXT, INT, DATE, JSON y DECIMAL, por los dos protocolos.
+- *`mongo.connect` sin plazo dejaba el descriptor abierto si el `hello` fallaba*: anterior al
+  lote; se cierra.
+- *`write_error` podía dar un falso positivo* con un `find` cuyos documentos tuvieran un campo
+  `ok`: ahora exige también `idx`, que es lo que lleva un resultado de `bulkWrite`.
+- Documentado: un `timeout_ms` de 0 o menos es sin plazo; una consulta que vence por el plazo
+  de lectura deja la conexión inservible; `docs/build.md` decía que `panic=abort` era seguro
+  porque nada capturaba pánicos, y ahora `sqlite.query_rows` captura uno.
+- El pánico capturado de SQLite solo se presenta como «nombre no UTF-8» si su mensaje lo dice.
+- No se toca: la degradación «ASCII con `?`» está en postgres y en mysql por separado, y
+  `sqlite.query_rows` repite el bucle de `query_opt`.

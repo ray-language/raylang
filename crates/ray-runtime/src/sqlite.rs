@@ -559,10 +559,22 @@ mod imp {
                 super::EXPECTED_PANIC.with(|flag| flag.set(false));
                 match read {
                     Ok(read) => names.extend(read),
-                    Err(_) => {
+                    Err(payload) => {
                         drop(stmt);
                         self.release(owner);
-                        return Err(Fail::Message("a column name is not valid UTF-8".to_string()));
+                        // Solo el pánico que se espera lleva su mensaje; otro distinto no se
+                        // disfraza de nombre mal codificado.
+                        let text = payload
+                            .downcast_ref::<String>()
+                            .map(String::as_str)
+                            .or_else(|| payload.downcast_ref::<&str>().copied())
+                            .unwrap_or("");
+                        let message = if text.contains("UTF-8") {
+                            "a column name is not valid UTF-8".to_string()
+                        } else {
+                            format!("could not read the column names: {text}")
+                        };
+                        return Err(Fail::Message(message));
                     }
                 }
             }

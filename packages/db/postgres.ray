@@ -223,7 +223,8 @@ pub fn connect_tls(
 /// startup and the authentication, so an unreachable or silent server fails in that time instead
 /// of the system's connect timeout (db 0.12.0, ray-sublime #583; same as `mysql.connect_timeout`).
 /// Once connected the socket has no read timeout; set one with
-/// `net.set_read_timeout(postgres.socket(c), ms)` if you need it.
+/// `net.set_read_timeout(postgres.socket(c), ms)` if you need it (see `socket`). A `timeout_ms`
+/// of 0 or less means NO deadline, like `connect`.
 pub fn connect_timeout(
     host: string,
     port: int,
@@ -254,7 +255,9 @@ pub fn connect_tls_timeout(
 }
 
 /// The socket handle of the session, for `net.set_read_timeout(postgres.socket(c), ms)` around a
-/// query that may take long, or `net.peer_addr`.
+/// query that may take long, or `net.peer_addr`. A query that fails with `read timeout` leaves
+/// the connection UNUSABLE: its late reply is still on the wire and the next query would read it
+/// as its own. `disconnect` it and connect again (a pool does it for you).
 pub fn socket(c: Conn) -> int {
     c.handle
 }

@@ -22,6 +22,7 @@ import std/crypto;
 import net/pool;
 import std/bigint;
 import std/math;
+import std/hex;
 from db/rows import Rows;
 
 /// An open connection: the socket, the current packet sequence and the read buffer (sockets
@@ -432,7 +433,8 @@ pub fn connect_tls(
 /// Like `connect`, with a deadline: `timeout_ms` bounds the TCP connect and every read of the
 /// handshake and the authentication, so an unreachable or silent server fails in that time
 /// instead of the system's connect timeout (db 0.10.1, raycdc #472). Once connected the socket
-/// has no read timeout; set one with `net.set_read_timeout(mysql.socket(c), ms)` if you need it.
+/// has no read timeout; set one with `net.set_read_timeout(mysql.socket(c), ms)` if you need it
+/// (see `socket`). A `timeout_ms` of 0 or less means NO deadline, like `connect`.
 pub fn connect_timeout(
     host: string,
     port: int,
@@ -703,27 +705,25 @@ pub fn query(c: Conn, sql: string, params: [string]) -> Result<[[string]], strin
 /// otherwise — the way to tell a `NULL` from an empty string (same shape as
 /// `db/postgres.query_opt` and `db/sqlite.query_opt`). Needs db 0.8.
 pub fn query_opt(c: Conn, sql: string, params: [string]) -> Result<[[Option<string>]], string> {
-    text_rows(query_bytes(c, sql, params)?, false)
+    text_rows(query_bytes(c, sql, params)?)
 }
 
-// `0x` y los octetos en hexadecimal: la notación de MySQL para un valor binario.
-fn hex_literal(raw: bytes) -> string {
-    let digits = "0123456789abcdef";
-    var out = "0x";
-    var i = 0;
-    while (i < raw.len()) {
-        out = out + digits.substring(
-            raw[i] >> 4,
-            (raw[i] >> 4) + 1
-        ) + digits.substring(raw[i] & 15, (raw[i] & 15) + 1);
-        i = i + 1;
-    }
-    out
+// Las celdas crudas como texto, para `query_opt`: una que no es UTF-8 válido (un BLOB) es un error
+// con su posición.
+fn text_rows(rows: [[Option<bytes>]]) -> Result<[[Option<string>]], string> {
+    let no_binary: [bool] = [];
+    shown_rows(rows, false, no_binary)
 }
 
-// Las celdas crudas como texto. Una que no es UTF-8 válido (un BLOB) es un error con su posición,
-// o con `binary_as_hex` (el modo de `query_rows`) su literal hexadecimal.
-fn text_rows(rows: [[Option<bytes>]], binary_as_hex: bool) -> Result<[[Option<string>]], string> {
+// `as_hex` es el modo de `query_rows`: una columna BINARIA (`binary[k]`, por su definición) sale
+// SIEMPRE como `0x` y sus octetos en hexadecimal —la notación de MySQL—, también cuando sus
+// octetos resultan ser texto válido: la misma columna no se pinta de dos formas. Una celda de una
+// columna de texto que no es UTF-8 válido sale igual, en vez de ser un error.
+fn shown_rows(
+    rows: [[Option<bytes>]],
+    as_hex: bool,
+    binary: [bool]
+) -> Result<[[Option<string>]], string> {
     var out: [[Option<string>]] = [];
     var r = 0;
     while (r < rows.len()) {
@@ -732,18 +732,22 @@ fn text_rows(rows: [[Option<bytes>]], binary_as_hex: bool) -> Result<[[Option<st
         while (k < rows[r].len()) {
             match (rows[r][k]) {
                 Option.None => cells.push(Option.None),
-                Option.Some(raw) => match (from_utf8(raw)) {
-                    Result.Ok(text) => cells.push(Option.Some(text)),
-                    Result.Err(_) => {
-                        if (binary_as_hex) {
-                            cells.push(Option.Some(hex_literal(raw)));
-                            k = k + 1;
-                            continue;
+                Option.Some(raw) => {
+                    if (as_hex && k < binary.len() && binary[k]) {
+                        cells.push(Option.Some("0x" + hex.hex_encode(raw)));
+                    } else {
+                        match (from_utf8(raw)) {
+                            Result.Ok(text) => cells.push(Option.Some(text)),
+                            Result.Err(_) => {
+                                if (!as_hex) {
+                                    return Result.Err(
+                                        "mysql: row ${r + 1}, column ${k + 1} is not valid UTF-8 (a binary value); read it with query_bytes"
+                                    );
+                                }
+                                cells.push(Option.Some("0x" + hex.hex_encode(raw)));
+                            },
                         }
-                        return Result.Err(
-                            "mysql: row ${r + 1}, column ${k + 1} is not valid UTF-8 (a binary value); read it with query_bytes"
-                        );
-                    },
+                    }
                 },
             }
             k = k + 1;
@@ -757,10 +761,12 @@ fn text_rows(rows: [[Option<bytes>]], binary_as_hex: bool) -> Result<[[Option<st
 /// Like `query_opt`, with the names of the columns: the way to show the result of a statement
 /// you did not write (`SHOW` and `EXPLAIN` included). The names come even when the statement
 /// returns no rows; a statement with no result set (an `UPDATE`) gives no columns and no rows
-/// instead of the error `query` returns for it. A value that is not valid UTF-8 (a `BINARY` or
-/// `BLOB` cell) comes as `0x` and its bytes in hexadecimal, MySQL's own notation, instead of the
-/// `Err` of `query_opt`: a table with a binary column can still be shown (read the bytes with
-/// `query_bytes`). db 0.12.0, ray-sublime #583.
+/// instead of the error `query` returns for it. The cells of a BINARY column (`BINARY`,
+/// `VARBINARY`, `BLOB`, `BIT`, a geometry) come as `0x` and their bytes in hexadecimal, MySQL's
+/// own notation — always, also when the bytes happen to be readable text —, and so does a cell
+/// of a text column that is not valid UTF-8, instead of the `Err` of `query_opt`: a table with a
+/// binary column can still be shown (read the bytes with `query_bytes`). db 0.12.0,
+/// ray-sublime #583.
 pub fn query_rows(c: Conn, sql: string, params: [string]) -> Result<Rows, string> {
     let raw = if (params.len() == 0) {
         query_text_full(c, sql, true)?
@@ -771,7 +777,7 @@ pub fn query_rows(c: Conn, sql: string, params: [string]) -> Result<Rows, string
         }
         query_prepared_full(c, sql, bound, true)?
     };
-    Result.Ok(Rows { columns: raw.columns, rows: text_rows(raw.rows, true)? })
+    Result.Ok(Rows { columns: raw.columns, rows: shown_rows(raw.rows, true, raw.binary)? })
 }
 
 /// Like `query_opt`, but every cell is the raw `bytes` of the value: the way to read a
@@ -813,7 +819,42 @@ pub fn exec_opt(c: Conn, sql: string, params: [Option<string>]) -> Result<int, s
 // Lo que trae un result set: los nombres de sus columnas (ray-sublime #583) y las filas crudas.
 struct RawRows {
     columns: [string],
+    // Por columna: ¿es binaria? (solo se rellena en el modo de `query_rows`).
+    binary: [bool],
     rows: [[Option<bytes>]],
+}
+
+// ¿Es BINARIA la columna de esta definición? Lo es si su juego de caracteres es `binary` (63) y su
+// tipo es de cadena o BLOB: VARCHAR (15), BIT (16), los BLOB (249–252), VAR_STRING (253), STRING
+// (254) o GEOMETRY (255). El charset solo no basta: los números y las fechas también lo llevan y
+// llegan como texto. No falla: una definición que no se entiende no es binaria.
+fn col_is_binary(p: [int]) -> bool {
+    var i = 0;
+    var k = 0;
+    while (k < 6) {
+        match (lenc_int(p, i)) {
+            Result.Ok(ln) => {
+                i = i + ln.1 + ln.0;
+            },
+            Result.Err(_) => {
+                return false;
+            },
+        }
+        k = k + 1;
+    }
+    let fixed = match (lenc_int(p, i)) {
+        Result.Ok(found) => found,
+        Result.Err(_) => {
+            return false;
+        },
+    };
+    i = i + fixed.1;
+    if (i + 7 > p.len()) {
+        return false;
+    }
+    let charset = p[i] | p[i + 1] << 8;
+    let kind = p[i + 6];
+    charset == 63 && (kind == 15 || kind == 16 || kind >= 249 && kind <= 255)
 }
 
 // El nombre de una columna en su definición (ColumnDefinition41): seis cadenas con longitud
@@ -878,10 +919,11 @@ fn query_text_full(c: Conn, sql: string, for_rows: bool) -> Result<RawRows, stri
         return Result.Err(err_msg(first));
     }
     var columns: [string] = [];
+    var binary: [bool] = [];
     if (first[0] == 0) {
         if (for_rows) {
             let none: [[Option<bytes>]] = [];
-            return Result.Ok(RawRows { columns: columns, rows: none });
+            return Result.Ok(RawRows { columns: columns, binary: binary, rows: none });
         }
         return Result.Err("mysql: the query returns no rows; use exec");
     }
@@ -893,6 +935,7 @@ fn query_text_full(c: Conn, sql: string, for_rows: bool) -> Result<RawRows, stri
         let cd = read_packet(c)?;
         if (for_rows) {
             columns.push(col_name(cd));
+            binary.push(col_is_binary(cd));
         }
         k = k + 1;
     }
@@ -936,7 +979,7 @@ fn query_text_full(c: Conn, sql: string, for_rows: bool) -> Result<RawRows, stri
             rows.push(row);
         }
     }
-    Result.Ok(RawRows { columns: columns, rows: rows })
+    Result.Ok(RawRows { columns: columns, binary: binary, rows: rows })
 }
 
 // El camino clásico de texto para sentencias sin filas.
@@ -1436,11 +1479,12 @@ fn query_prepared_full(
         return Result.Err(err_msg(first));
     }
     var columns: [string] = [];
+    var binary: [bool] = [];
     if (first[0] == 0) {
         stmt_close(c, pr.0);
         if (for_rows) {
             let none: [[Option<bytes>]] = [];
-            return Result.Ok(RawRows { columns: columns, rows: none });
+            return Result.Ok(RawRows { columns: columns, binary: binary, rows: none });
         }
         return Result.Err("mysql: the query returns no rows; use exec");
     }
@@ -1453,6 +1497,7 @@ fn query_prepared_full(
         let cd = read_packet(c)?;
         if (for_rows) {
             columns.push(col_name(cd));
+            binary.push(col_is_binary(cd));
         }
         let tf = col_type_flags(cd)?;
         types.push(tf.0);
@@ -1494,7 +1539,7 @@ fn query_prepared_full(
         }
     }
     stmt_close(c, pr.0);
-    Result.Ok(RawRows { columns: columns, rows: rows })
+    Result.Ok(RawRows { columns: columns, binary: binary, rows: rows })
 }
 
 // Sentencia sin filas preparada: la respuesta al execute es un OK ordinario.

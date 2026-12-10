@@ -247,7 +247,11 @@ pub fn write_error(reply: [bson.Field]) -> Option<string> {
                 for item in items {
                     match (item) {
                         bson.Bson.Doc(result) => {
-                            if (bson.get(result, "ok").is_some() && !is_ok(result)) {
+                            // Un resultado de bulkWrite lleva `idx` (la operación) y `ok`; un
+                            // documento cualquiera de un `find` con un campo `ok` no cuenta.
+                            if (bson.get(result, "idx").is_some()
+                                && bson.get(result, "ok").is_some()
+                                && !is_ok(result)) {
                                 return Option.Some("mongo: " + error_of(result));
                             }
                         },
@@ -389,7 +393,8 @@ pub fn connect_auth(
 /// `hello` and the authentication, so an unreachable or silent server fails in that time instead
 /// of the system's connect timeout (db 0.12.0, raycdc #477; same as `mysql.connect_timeout`).
 /// Once connected the socket has no read timeout; set one with
-/// `net.set_read_timeout(mongo.socket(c), ms)` if you need it.
+/// `net.set_read_timeout(mongo.socket(c), ms)` if you need it (see `socket`). A `timeout_ms` of 0
+/// or less means NO deadline, like `connect`.
 pub fn connect_timeout(
     host: string,
     port: int,
@@ -449,7 +454,9 @@ pub fn connect_tls_auth_timeout(
 }
 
 /// The socket handle of the session, for `net.set_read_timeout(mongo.socket(c), ms)` around a
-/// command that may take long, or `net.peer_addr`.
+/// command that may take long, or `net.peer_addr`. A command that fails with `read timeout`
+/// leaves the connection UNUSABLE: its late reply is still on the wire and the next command would
+/// read it as its own. `disconnect` it and connect again (a pool does it for you).
 pub fn socket(c: Conn) -> int {
     c.handle
 }
@@ -471,7 +478,15 @@ fn dial(
     // Sin plazo, el camino de siempre (db ≤ 0.11): `tcp_connect`, o `tls_connect` de una vez.
     if (timeout_ms <= 0) {
         let plain = if (tls) { net.tls_connect(host, port)? } else { net.tcp_connect(host, port)? };
-        return session(plain, user, password, auth_db, database, nonce);
+        return match (session(plain, user, password, auth_db, database, nonce)) {
+            Result.Ok(c) => Result.Ok(c),
+            // Un `hello` o un SCRAM fallido no deja el descriptor abierto (antes sí: un bucle de
+            // reconexión contra un puerto que acepta y cierra los iba agotando).
+            Result.Err(e) => {
+                close(plain);
+                Result.Err(e)
+            },
+        };
     }
     let handle = net.tcp_connect_timeout(host, port, timeout_ms)?;
     net.set_read_timeout(handle, timeout_ms);

@@ -61,9 +61,11 @@ parámetros, binario con ellos). Vale para `SHOW` y `EXPLAIN`. Una sentencia sin
 `query`: es lo que necesita quien corre una sentencia que no escribió. `pool_query_rows` lo mismo
 por el pool, SIN reintento (como `pool_exec`): una sentencia que escribe no debe ejecutarse dos
 veces. Un nombre que no es UTF-8 (una sesión en latin1) conserva sus caracteres ASCII, con `?` en
-los demás. Una celda binaria (`BINARY`, `BLOB`) sale como `0x` y sus octetos en hexadecimal, en
-vez del error de `query_opt`: una tabla con una columna binaria se puede mostrar (los octetos, con
-`query_bytes`). `query`, `query_opt` y `query_bytes` siguen sin leer los nombres.
+los demás. Las celdas de una columna BINARIA (`BINARY`, `VARBINARY`, `BLOB`, `BIT`, geometría)
+salen siempre como `0x` y sus octetos en hexadecimal —se decide por la definición de la columna, no
+celda a celda, así que una columna no se pinta de dos formas—, y también una celda de una columna
+de texto que no es UTF-8, en vez del error de `query_opt`: una tabla con una columna binaria se
+puede mostrar (los octetos, con `query_bytes`). `query`, `query_opt` y `query_bytes` siguen sin leer los nombres.
 
 0.10.1: **el mismo texto con y sin parámetros** (raycdc #467). Con `?` la consulta va por el
 protocolo binario, y DOUBLE, FLOAT, DATETIME(n) y TIME(n) salían con otro texto que por el de
@@ -168,7 +170,8 @@ descartan. **`connect_timeout` / `connect_tls_timeout(host, port, user, password
 timeout_ms)`**: el plazo acota el connect de TCP, el `sslRequest`, el handshake TLS, el arranque y
 el SCRAM, así que un host que no contesta falla en ese tiempo y no en los ~75 s del sistema; al
 terminar el socket queda sin plazo (`net.set_read_timeout(postgres.socket(c), ms)` para ponerle
-uno). El pool no lleva plazo de conexión, igual que el de `db/mysql`.
+uno; una consulta que vence deja la conexión inservible —su respuesta tardía sigue en el cable—:
+hay que cerrarla y conectar de nuevo). Un `timeout_ms` de 0 o menos es sin plazo. El pool no lleva plazo de conexión, igual que el de `db/mysql`.
 
 Cliente del protocolo wire v3 de PostgreSQL con **conexión persistente**, autenticación
 **SCRAM-SHA-256** (reusa `net/scram`) y el **protocolo extendido** (Parse/Bind/Describe/Execute/

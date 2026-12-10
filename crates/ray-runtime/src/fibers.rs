@@ -406,13 +406,13 @@ pub fn set_default_fiber_stack_kib(kib: usize) {
     DEFAULT_STACK_KIB.store(kib, std::sync::atomic::Ordering::Relaxed);
 }
 
-/// Tamaño de RESERVA de la pila de cada fibra. Reserva virtual: con página de guarda, solo cuestan
-/// las páginas tocadas. Precedencia: `RAY_FIBER_STACK_KIB` (usuario) > default programático
-/// (`set_default_fiber_stack_kib`, p. ej. FFI) > 1 MiB. Mínimo 128 KiB: el handshake TLS con el
-/// intercambio de claves híbrido gasta hasta ~51 KB de pila (DESIGN §532) y por debajo el desborde
-/// es un SIGSEGV mudo. Era 32 KiB.
+/// El mínimo de pila de una fibra, en KiB: el handshake TLS con el intercambio de claves híbrido
+/// gasta hasta ~51 KB de pila (DESIGN §532) y por debajo el desborde es un SIGSEGV mudo. Era 32.
 const MIN_STACK_KIB: usize = 128;
 
+/// Tamaño de RESERVA de la pila de cada fibra. Reserva virtual: con página de guarda, solo cuestan
+/// las páginas tocadas. Precedencia: `RAY_FIBER_STACK_KIB` (usuario) > default programático
+/// (`set_default_fiber_stack_kib`, p. ej. FFI) > 1 MiB. Nunca por debajo de [`MIN_STACK_KIB`].
 fn fiber_stack_size() -> usize {
     static SIZE: OnceLock<usize> = OnceLock::new();
     *SIZE.get_or_init(|| {

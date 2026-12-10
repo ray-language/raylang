@@ -353,17 +353,15 @@ pub(crate) fn native_test_mode() -> bool {
 /// suelto).
 static NATIVE_APP_INFO: std::sync::Mutex<Option<[String; 4]>> = std::sync::Mutex::new(None);
 
-pub fn set_native_app_info(id: String, version: String, public_key: String, build: u32) {
+pub fn set_native_app_info(id: String, version: String, public_key: String, build: u32, tls_post_quantum: Option<bool>) {
+    *NATIVE_TLS_POST_QUANTUM.lock().unwrap() = tls_post_quantum;
     *NATIVE_APP_INFO.lock().unwrap() = Some([id, version, public_key, build.to_string()]);
 }
 
 /// DESIGN §532: `[tls] post_quantum` del `ray.toml`, horneado en el `main` del binario nativo (la
 /// única salida de una app empaquetada, que no recibe `RAY_TLS_PQ`). `None` = la clave no está.
+/// Se fija junto con la identidad, en [`set_native_app_info`]: un solo sitio que recordar.
 static NATIVE_TLS_POST_QUANTUM: std::sync::Mutex<Option<bool>> = std::sync::Mutex::new(None);
-
-pub fn set_native_tls_post_quantum(on: Option<bool>) {
-    *NATIVE_TLS_POST_QUANTUM.lock().unwrap() = on;
-}
 
 pub fn native_app_info() -> [String; 4] {
     NATIVE_APP_INFO.lock().unwrap().clone().unwrap_or_default()

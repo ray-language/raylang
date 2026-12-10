@@ -24936,3 +24936,18 @@ ejecuta las pruebas. Sin hacer: el error de un handshake cortado por una caja in
 siendo el genérico, sin pista hacia `RAY_TLS_PQ` (un cierre a medio saludo tiene muchas causas
 y la pista sería ruido en casi todas); y los cinco sitios que arman «raíces + `SSL_CERT_FILE` +
 builder» en la VM y en el nativo siguen duplicados.
+
+**Tercera tanda** (sin fallos en el intercambio). Corregido: la llamada a `pqkx::set_default`
+de la CLI no excluía wasm y rompía el build del playground; el paso nuevo de Windows llevaba dos
+órdenes en un bloque de pwsh, que solo falla por la última, y ahora son dos pasos; la
+configuración de cliente por defecto es UNA, cacheada en `ray_runtime::tls::client_config()`
+y compartida por la VM y el nativo, y de ella salen la de `h2` y la de `tls_connect_opts` sin
+CA propia (antes HTTP/2 y gRPC armaban una nueva por conexión y nunca recordaban al servidor;
+de paso desaparecen cuatro de las cinco copias de «raíces + `SSL_CERT_FILE`»); la clave del
+manifiesto viaja en `set_native_app_info`, un solo sitio; bajo `ray run` se fija siempre (sin
+la clave, encendido), no solo cuando está. `zeroize` anotado en SECURITY.md. Límite que queda:
+el valor se decide antes del primer uso de TLS del proceso, así que cambiar la clave durante
+una sesión de `ray dev --device` pide reiniciar la app. La guarda sigue siendo una búsqueda de
+texto; `CryptoProvider::install_default` haría que un `builder()` suelto heredase el híbrido,
+pero el proveedor es global del proceso y un programa nativo con una librería que instale el
+suyo chocaría: se deja como está.

@@ -35,7 +35,7 @@ fn every_tls_config_is_built_through_pqkx() {
         for (index, line) in text.lines().enumerate() {
             // Sin exigir `rustls` en la línea: `use rustls::ClientConfig;` + `ClientConfig::builder()`
             // es la forma habitual y también cuenta.
-            if needles.iter().any(|n| line.contains(n)) {
+            if !line.trim_start().starts_with("//") && needles.iter().any(|n| line.contains(n)) {
                 offenders.push(format!("{}:{}: {}", file.strip_prefix(root).unwrap().display(), index + 1, line.trim()));
             }
         }

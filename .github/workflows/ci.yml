@@ -266,10 +266,11 @@ jobs:
       # DESIGN §532: el intercambio de claves híbrido post-cuántico va por defecto también aquí. Las
       # pruebas del grupo (x86_64: el Keccak portable y el `asm!` de `cmov`) y el handshake contra un
       # servidor que solo acepta el híbrido, en la VM y en el binario nativo.
-      - name: TLS híbrido post-cuántico en Windows (grupo + VM + nativo)
-        run: |
-          cargo test --release -p ray-runtime --features tls --lib pqkx -- --nocapture
-          cargo test --release --test tls_post_quantum_cli -- --nocapture
+      # Dos pasos: en pwsh un bloque de varias órdenes solo falla por la última.
+      - name: TLS híbrido post-cuántico en Windows (el grupo)
+        run: cargo test --release -p ray-runtime --features tls --lib pqkx -- --nocapture
+      - name: TLS híbrido post-cuántico en Windows (VM + nativo)
+        run: cargo test --release --test tls_post_quantum_cli -- --nocapture
       # M172 (W3): `ray dev` en Windows — reinicio con drenado (CTRL_BREAK al grupo del hijo),
       # sin huérfanos (Job Object) y socket-activation (handle heredable). El supervisor bajo test
       # recibe una consola propia oculta (CREATE_NO_WINDOW), así que no depende de la del runner.

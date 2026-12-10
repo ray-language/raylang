@@ -3305,26 +3305,8 @@ fn pipe_write_once(h: i64, bytes: &[u8]) -> Result<usize, String> {
 /// el certificado del servidor como un navegador. Se construye una vez y se comparte.
 #[cfg(all(feature = "net-tls", not(target_arch = "wasm32")))]
 fn tls_client_config() -> std::sync::Arc<rustls::ClientConfig> {
-    static C: std::sync::OnceLock<std::sync::Arc<rustls::ClientConfig>> = std::sync::OnceLock::new();
-    C.get_or_init(|| {
-        let mut roots = rustls::RootCertStore::empty();
-        roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
-        // Igual que curl/OpenSSL: `SSL_CERT_FILE` añade certificados de confianza extra (una CA propia,
-        // un proxy corporativo, o —en las pruebas— una CA autofirmada local). Se ignoran los inválidos.
-        if let Ok(path) = std::env::var("SSL_CERT_FILE") {
-            use rustls::pki_types::pem::PemObject;
-            if let Ok(certs) = rustls::pki_types::CertificateDer::pem_file_iter(&path) {
-                for cert in certs.flatten() {
-                    let _ = roots.add(cert);
-                }
-            }
-        }
-        let cfg = ray_runtime::pqkx::client_builder()
-            .with_root_certificates(roots)
-            .with_no_client_auth();
-        std::sync::Arc::new(cfg)
-    })
-    .clone()
+    // La misma config cacheada que usa el binario nativo (raíces de Mozilla + `SSL_CERT_FILE`).
+    ray_runtime::tls::client_config()
 }
 
 /// Abre una conexión TLS de cliente a `host:port` (handshake en la primera I/O); el `host` valida el
@@ -3515,25 +3497,12 @@ pub fn tls_peer_chain(_h: i64) -> Result<Vec<Vec<u8>>, String> {
 /// registro/rutas de I/O que `tls_connect`). Builtin `__tls_connect_h2`.
 #[cfg(all(feature = "net-tls", not(target_arch = "wasm32")))]
 pub fn tls_connect_h2(host: &str, port: i64) -> Result<i64, String> {
-    // Config propia (la cacheada no lleva ALPN); reusa el mismo almacén de raíces + SSL_CERT_FILE.
-    let mut roots = rustls::RootCertStore::empty();
-    roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
-    if let Ok(path) = std::env::var("SSL_CERT_FILE") {
-        use rustls::pki_types::pem::PemObject;
-        if let Ok(certs) = rustls::pki_types::CertificateDer::pem_file_iter(&path) {
-            for cert in certs.flatten() {
-                let _ = roots.add(cert);
-            }
-        }
-    }
-    let mut cfg = ray_runtime::pqkx::client_builder()
-        .with_root_certificates(roots)
-        .with_no_client_auth();
-    cfg.alpn_protocols = vec![b"h2".to_vec()];
+    // La config por defecto con ALPN `h2`, cacheada (la misma que el nativo).
+    let cfg = ray_runtime::tls::h2_client_config();
 
     let server_name = rustls::pki_types::ServerName::try_from(host.to_string())
         .map_err(|_| format!("invalid server name for TLS: {host}"))?;
-    let mut client = rustls::ClientConnection::new(std::sync::Arc::new(cfg), server_name)
+    let mut client = rustls::ClientConnection::new(cfg, server_name)
         .map_err(|e| e.to_string())?;
     let mut sock = std::net::TcpStream::connect((host, port as u16)).map_err(|e| e.to_string())?;
     // Handshake bloqueante hasta terminar (para poder consultar el ALPN negociado).

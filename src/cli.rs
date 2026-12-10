@@ -6952,6 +6952,9 @@ fn legacy(rest: &[String]) {
         return;
     }
     if rest.len() == 1 && rest[0] == "--repl" {
+        if let Some(m) = manifest_or_warn(&project_dir()) {
+            apply_tls_default(&m);
+        }
         repl::run();
         return;
     }

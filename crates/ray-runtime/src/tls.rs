@@ -334,58 +334,39 @@ mod imp {
         }
     }
 
-    /// El almacén de sesiones del cliente: el de rustls, pero SIN recordar qué grupo de intercambio
-    /// eligió cada servidor. rustls guarda ese grupo por nombre de servidor (sin puerto) y la vez
-    /// siguiente manda solo esa clave: una negociación clásica con un nombre —X25519, o P-256 con
-    /// otro servicio del mismo host— dejaría sin híbrido post-cuántico las conexiones posteriores a
-    /// ese nombre, en silencio. Sin recuerdo, el cliente ofrece SIEMPRE el híbrido y el X25519
-    /// juntos. El coste: un servidor que solo acepta P-256 o P-384 pide `HelloRetryRequest` en cada
-    /// conexión en vez de solo en la primera.
-    #[derive(Debug)]
-    struct SessionStore(rustls::client::ClientSessionMemoryCache);
-
-    impl rustls::client::ClientSessionStore for SessionStore {
-        fn set_kx_hint(&self, _server_name: rustls::pki_types::ServerName<'static>, _group: rustls::NamedGroup) {}
-        fn kx_hint(&self, _server_name: &rustls::pki_types::ServerName<'_>) -> Option<rustls::NamedGroup> {
-            None
-        }
-        fn set_tls12_session(&self, server_name: rustls::pki_types::ServerName<'static>, value: rustls::client::Tls12ClientSessionValue) {
-            self.0.set_tls12_session(server_name, value);
-        }
-        fn tls12_session(&self, server_name: &rustls::pki_types::ServerName<'_>) -> Option<rustls::client::Tls12ClientSessionValue> {
-            self.0.tls12_session(server_name)
-        }
-        fn remove_tls12_session(&self, server_name: &rustls::pki_types::ServerName<'static>) {
-            self.0.remove_tls12_session(server_name);
-        }
-        fn insert_tls13_ticket(&self, server_name: rustls::pki_types::ServerName<'static>, value: rustls::client::Tls13ClientSessionValue) {
-            self.0.insert_tls13_ticket(server_name, value);
-        }
-        fn take_tls13_ticket(&self, server_name: &rustls::pki_types::ServerName<'static>) -> Option<rustls::client::Tls13ClientSessionValue> {
-            self.0.take_tls13_ticket(server_name)
-        }
-    }
-
-    /// El `Resumption` de toda config de cliente: reanudación de sesiones con [`SessionStore`].
-    pub fn client_resumption() -> rustls::client::Resumption {
-        rustls::client::Resumption::store(Arc::new(SessionStore(rustls::client::ClientSessionMemoryCache::new(256))))
+    /// Las configs de cliente NO reanudan sesiones: cada conexión hace el handshake entero. Así el
+    /// certificado se verifica en cada conexión y `tls_peer_cert` / `tls_peer_chain` devuelven el que
+    /// el servidor presenta AHORA (una sesión reanudada devuelve el de la original: un monitor de
+    /// certificados vería el viejo tras una rotación); y rustls no guarda por nombre de servidor el
+    /// grupo de intercambio elegido, que dejaría sin híbrido post-cuántico las conexiones posteriores
+    /// a un nombre que una vez negoció en clásico (DESIGN §532).
+    fn client_resumption() -> rustls::client::Resumption {
+        rustls::client::Resumption::disabled()
     }
 
     /// Config de cliente: raíces de Mozilla + (como curl) los certificados extra de `SSL_CERT_FILE` (una CA
     /// propia o —en pruebas— una autofirmada). Es la de la VM y la del nativo.
     pub fn client_config() -> Arc<rustls::ClientConfig> {
-        // Una sola por proceso: las raíces no se reparsean en cada conexión y las sesiones se
-        // reanudan. `SSL_CERT_FILE` se lee aquí, en el primer uso de TLS del proceso.
+        // Una sola por proceso: las raíces no se reparsean en cada conexión. `SSL_CERT_FILE` se lee
+        // aquí, en el primer uso de TLS del proceso.
         static C: std::sync::OnceLock<Arc<rustls::ClientConfig>> = std::sync::OnceLock::new();
         C.get_or_init(|| {
             let mut roots = rustls::RootCertStore::empty();
             roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
             if let Ok(path) = std::env::var("SSL_CERT_FILE") {
                 use rustls::pki_types::pem::PemObject;
+                let mut added = 0;
                 if let Ok(certs) = rustls::pki_types::CertificateDer::pem_file_iter(&path) {
                     for cert in certs.flatten() {
-                        let _ = roots.add(cert);
+                        if roots.add(cert).is_ok() {
+                            added += 1;
+                        }
                     }
+                }
+                // Se lee una sola vez: un archivo que no está o no trae certificados se queda así
+                // hasta reiniciar, y sin aviso el síntoma sería un `UnknownIssuer` sin explicación.
+                if added == 0 && !path.is_empty() {
+                    eprintln!("warning: SSL_CERT_FILE={path:?} could not be read or holds no certificate; only the built-in roots are trusted");
                 }
             }
             let mut cfg = crate::pqkx::client_builder().with_root_certificates(roots).with_no_client_auth();
@@ -395,8 +376,7 @@ mod imp {
         .clone()
     }
 
-    /// La config por defecto ofreciendo ALPN `h2`. Cacheada, y comparte con [`client_config`] el
-    /// almacén de sesiones (y con él lo que rustls recuerda de cada servidor).
+    /// La config por defecto ofreciendo ALPN `h2`. Cacheada.
     pub fn h2_client_config() -> Arc<rustls::ClientConfig> {
         static C: std::sync::OnceLock<Arc<rustls::ClientConfig>> = std::sync::OnceLock::new();
         C.get_or_init(|| {
@@ -534,9 +514,8 @@ mod imp {
             if added == 0 {
                 return Err("the CA text holds no PEM certificate (pass the PEM text, not a path)".to_string());
             }
-            // Config de UNA conexión: no hay nada que reanudar ni caché que reservar.
             let mut own = crate::pqkx::client_builder().with_root_certificates(roots).with_no_client_auth();
-            own.resumption = rustls::client::Resumption::disabled();
+            own.resumption = client_resumption();
             own
         };
         cfg.alpn_protocols = alpn;
@@ -590,16 +569,55 @@ mod imp {
 
     #[cfg(test)]
     mod tests {
-        use rustls::client::ClientSessionStore;
-
-        #[test]
-        fn the_session_store_never_remembers_a_key_exchange_group() {
-            let store = super::SessionStore(rustls::client::ClientSessionMemoryCache::new(8));
-            let name = rustls::pki_types::ServerName::try_from("example.test").unwrap();
-            for group in [rustls::NamedGroup::X25519, rustls::NamedGroup::secp256r1, rustls::NamedGroup::X25519MLKEM768] {
-                store.set_kx_hint(name.clone(), group);
-                assert_eq!(store.kx_hint(&name), None, "un grupo recordado puede dejar al servidor sin híbrido");
+        /// Un handshake en memoria contra `server`; devuelve si fue completo o reanudado.
+        fn handshake_kind(client: std::sync::Arc<rustls::ClientConfig>, server: std::sync::Arc<rustls::ServerConfig>) -> rustls::HandshakeKind {
+            let name = rustls::pki_types::ServerName::try_from("localhost").unwrap();
+            let mut client = rustls::ClientConnection::new(client, name).unwrap();
+            let mut server = rustls::ServerConnection::new(server).unwrap();
+            // Unas vueltas de más tras el handshake: el servidor manda sus tickets después.
+            for _ in 0..12 {
+                let mut wire = Vec::new();
+                while client.wants_write() {
+                    client.write_tls(&mut wire).unwrap();
+                }
+                if !wire.is_empty() {
+                    server.read_tls(&mut &wire[..]).unwrap();
+                    server.process_new_packets().unwrap();
+                }
+                let mut wire = Vec::new();
+                while server.wants_write() {
+                    server.write_tls(&mut wire).unwrap();
+                }
+                if !wire.is_empty() {
+                    client.read_tls(&mut &wire[..]).unwrap();
+                    client.process_new_packets().unwrap();
+                }
             }
+            assert!(!client.is_handshaking(), "el handshake no terminó");
+            client.handshake_kind().expect("handshake terminado")
+        }
+
+        /// El servidor es UNO para las dos conexiones (reparte tickets y los aceptaría): si la
+        /// segunda no reanuda es porque el cliente no lo intenta.
+        #[test]
+        fn a_reconnection_does_a_full_handshake_and_never_resumes() {
+            let server = super::server_config(
+                include_str!("../../../tests/fixtures/tls_cert.pem"),
+                include_str!("../../../tests/fixtures/tls_key.pem"),
+                Vec::new(),
+            )
+            .unwrap();
+            let client = super::insecure_client_config();
+            for attempt in 0..3 {
+                assert_eq!(handshake_kind(client.clone(), server.clone()), rustls::HandshakeKind::Full, "conexión {attempt}");
+            }
+            // Y la prueba de que el montaje detecta una reanudación: con el almacén por defecto de
+            // rustls la segunda conexión SÍ reanuda.
+            let mut resuming = (*client).clone();
+            resuming.resumption = rustls::client::Resumption::in_memory_sessions(8);
+            let resuming = std::sync::Arc::new(resuming);
+            assert_eq!(handshake_kind(resuming.clone(), server.clone()), rustls::HandshakeKind::Full);
+            assert_eq!(handshake_kind(resuming, server), rustls::HandshakeKind::Resumed);
         }
 
         #[test]
@@ -608,6 +626,7 @@ mod imp {
             assert!(std::sync::Arc::ptr_eq(&base, &super::client_config()));
             assert_eq!(super::h2_client_config().alpn_protocols, vec![b"h2".to_vec()]);
             assert!(base.alpn_protocols.is_empty());
+
         }
     }
 }

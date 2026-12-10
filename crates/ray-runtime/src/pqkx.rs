@@ -121,11 +121,14 @@ impl ActiveKeyExchange for Active {
         let ciphertext: Ciphertext<MlKem768> = ml_kem::array::Array::try_from(pq_share).map_err(|_| INVALID_KEY_SHARE)?;
         // Un texto cifrado manipulado no falla: da un secreto distinto (rechazo implícito) y el
         // handshake muere después, al comprobar el `Finished`.
-        let mut pq_secret = self.decapsulation.decapsulate(&ciphertext);
-        let cl = self.classical.complete(classical_share);
-        let secret = cl.as_ref().map(|cl| concat_secrets(pq_secret.as_slice(), cl.secret_bytes()));
+        // El X25519 primero, como en el servidor: si su mitad es inválida no llega a existir un
+        // secreto de ML-KEM.
+        let decapsulation = self.decapsulation;
+        let cl = self.classical.complete(classical_share)?;
+        let mut pq_secret = decapsulation.decapsulate(&ciphertext);
+        let secret = concat_secrets(pq_secret.as_slice(), cl.secret_bytes());
         zeroize::Zeroize::zeroize(pq_secret.as_mut_slice());
-        secret.map_err(|e| e.clone())
+        Ok(secret)
     }
 
     /// Deja que rustls ofrezca también el X25519 suelto con la misma clave, y que el servidor lo elija.
@@ -156,12 +159,22 @@ static DEFAULT_ON: AtomicBool = AtomicBool::new(true);
 /// Fija el valor por defecto del híbrido (`[tls] post_quantum` del `ray.toml`). Hay que llamarlo
 /// ANTES del primer uso de TLS: el proveedor se decide una sola vez. `RAY_TLS_PQ` siempre gana.
 pub fn set_default(on: bool) {
-    let before = DEFAULT_ON.swap(on, Ordering::Relaxed);
-    // El proveedor ya está decidido (hubo TLS antes) y el valor cambia: no surte efecto, y callarlo
-    // sería dejar creer que sí. Pasa al editar `[tls] post_quantum` durante `ray dev --device`.
-    if before != on && PROVIDER.get().is_some() {
+    DEFAULT_ON.store(on, Ordering::Relaxed);
+    // El proveedor ya está decidido (hubo TLS antes) y lo que usa no es lo que se pide: no surte
+    // efecto, y callarlo sería dejar creer que sí. Pasa al editar `[tls] post_quantum` durante
+    // `ray dev --device`. Con un `RAY_TLS_PQ` reconocido la clave no decide nada: sin aviso.
+    let env_decides = std::env::var("RAY_TLS_PQ").ok().as_deref().and_then(recognized).is_some();
+    if let Some(active) = PROVIDER.get()
+        && !env_decides
+        && is_hybrid(active) != on
+    {
         eprintln!("warning: [tls] post_quantum changed after the first TLS use; restart the app for it to take effect");
     }
+}
+
+/// ¿Lleva este proveedor el grupo híbrido?
+fn is_hybrid(provider: &CryptoProvider) -> bool {
+    provider.kx_groups.iter().any(|g| g.name() == NamedGroup::X25519MLKEM768)
 }
 
 /// El proveedor del proceso, decidido en el primer uso de TLS.

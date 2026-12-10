@@ -21,8 +21,12 @@ Todas las versiones notables de raylang. El formato sigue el espíritu de
   era un cierre sin mensaje. El valor por defecto (1 MiB) no cambia, ni el mínimo de un binario
   sin TLS.
 - **Binario nativo — `SSL_CERT_FILE` se lee una vez por proceso**, en el primer uso de TLS, como
-  ya hacía la VM: la configuración de cliente se construye una vez y las sesiones se reanudan.
-  Un archivo de CAs cambiado en disco pide reiniciar el proceso.
+  ya hacía la VM. Un archivo de CAs cambiado en disco pide reiniciar el proceso; si la variable
+  apunta a un archivo que no se puede leer o que no trae certificados, ahora lo avisa por stderr.
+- **TLS — el cliente no reanuda sesiones**: cada conexión hace el handshake entero, así que el
+  certificado se verifica siempre y `net.tls_peer_cert` / `tls_peer_chain` devuelven el que el
+  servidor presenta en ese momento. Cambia `net.tls_connect` en la VM, que reanudaba; el nativo
+  y las conexiones HTTP/2 ya hacían el handshake entero.
 
 ## 1.27.131 — 2026-12-09
 

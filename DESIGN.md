@@ -25005,3 +25005,21 @@ dentro de un proyecto aplica la clave. Sin cambiar: los programas de la propia t
 (`ray release`, `ray serve`, `ray keygen`) no leen la clave, solo `RAY_TLS_PQ`; el
 `HelloRetryRequest` por conexión contra servidores solo-P-256 es el coste elegido; y lo ya
 anotado sobre el error duro en `[tls]`, la semilla y el recorredor repetido.
+
+**Revisión previa a la 1.27.132** (sin fallos en el intercambio). Un hallazgo que se corrige
+antes del tag: la config de cliente cacheada reanudaba sesiones, así que una reconexión no
+verificaba el certificado y `tls_peer_cert` devolvía la cadena de la sesión original, justo lo
+que un monitor de certificados no puede permitirse; antes de este arco el nativo y HTTP/2
+hacían siempre el handshake entero. **El cliente ya no reanuda sesiones** (`Resumption::disabled`
+en toda config de cliente). Con eso desaparece el almacén de sesiones a medida de las tandas
+cuarta y quinta: sin sesiones guardadas, rustls no tiene dónde recordar el grupo de un
+servidor. Cambia `net.tls_connect` en la VM, que sí reanudaba (CHANGELOG). Una prueba hace tres
+conexiones seguidas al mismo servidor y exige handshake completo en las tres, con un control
+que demuestra que el montaje detecta una reanudación.
+
+Además: el aviso de `pqkx::set_default` compara con lo que el proveedor usa de verdad y calla
+si `RAY_TLS_PQ` decide; `SSL_CERT_FILE` ilegible o sin certificados avisa por stderr (se lee
+una vez); `--repl` aplica la clave del proyecto como `ray repl`; y el cliente completa el
+X25519 antes de decapsular, como el servidor. Sin cambiar: la config de servidor se arma por
+conexión (un servidor raylang no reanuda sesiones; ya era así) y `ClientConnection::new` se
+llama antes de marcar, de modo que un dial fallido gasta un par ML-KEM.

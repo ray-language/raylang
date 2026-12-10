@@ -103,13 +103,11 @@ fn send_sections(
     net.socket_write_bytes(c.handle, bytes_concat([bytes_of(head), body, seq_prefix] + sequence))
 }
 
-// ¿Son los octetos UNO O MÁS documentos codificados, uno tras otro, sin nada de sobra? Un elemento
+// ¿Son los octetos CERO O MÁS documentos codificados, uno tras otro, sin nada de sobra? Un elemento
 // de la secuencia puede traer varios ya concatenados (así se aceptaba en db 0.10.1–0.11); lo que no
 // puede es traer otra cosa, que el servidor leería como un mensaje corrupto.
 fn whole_documents(b: bytes) -> bool {
-    if (b.len() == 0) {
-        return false;
-    }
+    // Un elemento vacío no aporta nada a la secuencia y siempre se aceptó.
     var pos = 0;
     while (pos < b.len()) {
         if (pos + 5 > b.len()) {
@@ -181,7 +179,7 @@ fn raw_command(c: Conn, doc: [bson.Field]) -> Result<[bson.Field], string> {
 /// on another database, e.g. `admin`). A reply with `ok: 0` is an `Err` with the server's
 /// message (`"mongo: …"`), so `Ok` means the server accepted the command. A write command
 /// (`insert`, `update`, `delete`, `bulkWrite`) answers `ok: 1` even when some documents fail:
-/// those failures come inside the reply, in `writeErrors`; `write_error(reply)` gives the first.
+/// those failures come inside the reply; `write_error(reply)` gives the first.
 // raycdc #451: sin `$db` el servidor rechaza el comando, y ese rechazo volvía como `Ok`.
 pub fn run_command(c: Conn, doc: [bson.Field]) -> Result<[bson.Field], string> {
     // Una copia: el documento del llamador no se toca.
@@ -229,13 +227,41 @@ pub fn run_command_seq(
     Result.Ok(r)
 }
 
-/// The first failure in the `writeErrors` of a write command's reply (`run_command`,
-/// `run_command_seq`), as `"mongo: <server message>"`; `None` when every document was written.
-/// `insert`, `update` and `delete` already turn it into their `Err` (db 0.12.0, raycdc #476).
+/// The first failure a write command reports INSIDE an `ok: 1` reply (`run_command`,
+/// `run_command_seq`), as `"mongo: <server message>"`; `None` when there is none. It looks at
+/// `writeErrors` (`insert`, `update`, `delete`), at the per-operation results of the `bulkWrite`
+/// command (`cursor.firstBatch`, an entry with `ok: 0`) and at `writeConcernError`. `insert`,
+/// `update` and `delete` of this module already turn `writeErrors` into their `Err` (db 0.12.0,
+/// raycdc #476).
 pub fn write_error(reply: [bson.Field]) -> Option<string> {
-    return match (write_errors(reply)) {
-        Result.Ok(_) => Option.None,
-        Result.Err(e) => Option.Some(e),
+    match (write_errors(reply)) {
+        Result.Err(e) => {
+            return Option.Some(e);
+        },
+        Result.Ok(_) => { },
+    }
+    // bulkWrite (MongoDB 8+): {cursor: {firstBatch: [{ok: 1, idx: 0, …}, {ok: 0, idx: 1, errmsg: …}]}, nErrors: 1}
+    match (bson.get(reply, "cursor")) {
+        Option.Some(bson.Bson.Doc(cursor)) => match (bson.get(cursor, "firstBatch")) {
+            Option.Some(bson.Bson.Arr(items)) => {
+                for item in items {
+                    match (item) {
+                        bson.Bson.Doc(result) => {
+                            if (bson.get(result, "ok").is_some() && !is_ok(result)) {
+                                return Option.Some("mongo: " + error_of(result));
+                            }
+                        },
+                        _ => { },
+                    }
+                }
+            },
+            _ => { },
+        },
+        _ => { },
+    }
+    return match (bson.get(reply, "writeConcernError")) {
+        Option.Some(bson.Bson.Doc(concern)) => Option.Some("mongo: " + error_of(concern)),
+        _ => Option.None,
     };
 }
 
@@ -437,16 +463,15 @@ fn dial(
     tls: bool,
     timeout_ms: int
 ) -> Result<Conn, string> {
-    let handle = if (timeout_ms > 0) {
-        net.tcp_connect_timeout(host, port, timeout_ms)?
-    } else {
-        net.tcp_connect(host, port)?
-    };
-    if (timeout_ms > 0) {
-        net.set_read_timeout(handle, timeout_ms);
+    // Sin plazo, el camino de siempre (db ≤ 0.11): `tcp_connect`, o `tls_connect` de una vez.
+    if (timeout_ms <= 0) {
+        let plain = if (tls) { net.tls_connect(host, port)? } else { net.tcp_connect(host, port)? };
+        return session(plain, user, password, auth_db, database, nonce);
     }
-    // MongoDB cifra desde el octeto cero: el TLS se sube sobre el socket recién conectado (lo
-    // mismo que `net.tls_connect`, con el plazo ya puesto).
+    let handle = net.tcp_connect_timeout(host, port, timeout_ms)?;
+    net.set_read_timeout(handle, timeout_ms);
+    // MongoDB cifra desde el octeto cero: con plazo, el TLS se sube sobre el socket recién
+    // conectado (lo mismo que `net.tls_connect`, con el plazo ya puesto).
     let opened = if (tls) {
         match (net.tls_upgrade(handle, host)) {
             Result.Ok(_) => session(handle, user, password, auth_db, database, nonce),
@@ -457,9 +482,7 @@ fn dial(
     };
     match (opened) {
         Result.Ok(c) => {
-            if (timeout_ms > 0) {
-                net.set_read_timeout(c.handle, 0);
-            }
+            net.set_read_timeout(c.handle, 0);
             Result.Ok(c)
         },
         Result.Err(e) => {

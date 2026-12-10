@@ -22,6 +22,7 @@ import std/crypto;
 import net/pool;
 import std/bigint;
 import std/math;
+from db/rows import Rows;
 
 /// An open connection: the socket, the current packet sequence and the read buffer (sockets
 /// deliver arbitrary chunks; the framing requires reading exact amounts).
@@ -698,11 +699,27 @@ pub fn query(c: Conn, sql: string, params: [string]) -> Result<[[string]], strin
 /// otherwise — the way to tell a `NULL` from an empty string (same shape as
 /// `db/postgres.query_opt` and `db/sqlite.query_opt`). Needs db 0.8.
 pub fn query_opt(c: Conn, sql: string, params: [string]) -> Result<[[Option<string>]], string> {
-    text_rows(query_bytes(c, sql, params)?)
+    text_rows(query_bytes(c, sql, params)?, false)
 }
 
-// Las celdas crudas como texto; una que no es UTF-8 válido (un BLOB) es un error con su posición.
-fn text_rows(rows: [[Option<bytes>]]) -> Result<[[Option<string>]], string> {
+// `0x` y los octetos en hexadecimal: la notación de MySQL para un valor binario.
+fn hex_literal(raw: bytes) -> string {
+    let digits = "0123456789abcdef";
+    var out = "0x";
+    var i = 0;
+    while (i < raw.len()) {
+        out = out + digits.substring(
+            raw[i] >> 4,
+            (raw[i] >> 4) + 1
+        ) + digits.substring(raw[i] & 15, (raw[i] & 15) + 1);
+        i = i + 1;
+    }
+    out
+}
+
+// Las celdas crudas como texto. Una que no es UTF-8 válido (un BLOB) es un error con su posición,
+// o con `binary_as_hex` (el modo de `query_rows`) su literal hexadecimal.
+fn text_rows(rows: [[Option<bytes>]], binary_as_hex: bool) -> Result<[[Option<string>]], string> {
     var out: [[Option<string>]] = [];
     var r = 0;
     while (r < rows.len()) {
@@ -714,6 +731,11 @@ fn text_rows(rows: [[Option<bytes>]]) -> Result<[[Option<string>]], string> {
                 Option.Some(raw) => match (from_utf8(raw)) {
                     Result.Ok(text) => cells.push(Option.Some(text)),
                     Result.Err(_) => {
+                        if (binary_as_hex) {
+                            cells.push(Option.Some(hex_literal(raw)));
+                            k = k + 1;
+                            continue;
+                        }
                         return Result.Err(
                             "mysql: row ${r + 1}, column ${k + 1} is not valid UTF-8 (a binary value); read it with query_bytes"
                         );
@@ -728,19 +750,13 @@ fn text_rows(rows: [[Option<bytes>]]) -> Result<[[Option<string>]], string> {
     Result.Ok(out)
 }
 
-/// The result of `query_rows`: the column names and the rows under them.
-pub struct Rows {
-    /// One name per column, in order, as the server reports them (the alias, if there is one).
-    columns: [string],
-    /// The rows, as `query_opt` returns them: `None` for SQL `NULL`.
-    rows: [[Option<string>]],
-}
-
 /// Like `query_opt`, with the names of the columns: the way to show the result of a statement
 /// you did not write (`SHOW` and `EXPLAIN` included). The names come even when the statement
 /// returns no rows; a statement with no result set (an `UPDATE`) gives no columns and no rows
-/// instead of the error `query` returns for it. A value that is not valid UTF-8 is an `Err`, as
-/// in `query_opt` (db 0.12.0, ray-sublime #583; same shape as `db/postgres.query_rows`).
+/// instead of the error `query` returns for it. A value that is not valid UTF-8 (a `BINARY` or
+/// `BLOB` cell) comes as `0x` and its bytes in hexadecimal, MySQL's own notation, instead of the
+/// `Err` of `query_opt`: a table with a binary column can still be shown (read the bytes with
+/// `query_bytes`). db 0.12.0, ray-sublime #583.
 pub fn query_rows(c: Conn, sql: string, params: [string]) -> Result<Rows, string> {
     let raw = if (params.len() == 0) {
         query_text_full(c, sql, true)?
@@ -751,7 +767,7 @@ pub fn query_rows(c: Conn, sql: string, params: [string]) -> Result<Rows, string
         }
         query_prepared_full(c, sql, bound, true)?
     };
-    Result.Ok(Rows { columns: raw.columns, rows: text_rows(raw.rows)? })
+    Result.Ok(Rows { columns: raw.columns, rows: text_rows(raw.rows, true)? })
 }
 
 /// Like `query_opt`, but every cell is the raw `bytes` of the value: the way to read a
@@ -826,16 +842,20 @@ fn col_name(p: [int]) -> string {
         return "";
     }
     var name: [int] = [];
-    var ascii: [int] = [];
     var j = 0;
     while (j < ln.0) {
         name.push(p[i + j]);
-        ascii.push(if (p[i + j] < 128) { p[i + j] } else { 63 });
         j = j + 1;
     }
     return match (from_utf8(bytes_of(name))) {
         Result.Ok(text) => text,
-        Result.Err(_) => from_utf8(bytes_of(ascii)).unwrap_or(""),
+        Result.Err(_) => {
+            var ascii: [int] = [];
+            for octet in name {
+                ascii.push(if (octet < 128) { octet } else { 63 });
+            }
+            from_utf8(bytes_of(ascii)).unwrap_or("")
+        },
     };
 }
 

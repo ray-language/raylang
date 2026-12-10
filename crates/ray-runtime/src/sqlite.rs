@@ -118,6 +118,18 @@ impl Conn {
     }
 }
 
+thread_local! {
+    /// Este hilo está dentro de una llamada que puede entrar en pánico y lo captura.
+    static EXPECTED_PANIC: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// ¿El pánico en curso de este hilo es uno que el runtime espera y captura (un nombre de columna
+/// de SQLite que no es UTF-8)? Los hooks de pánico lo consultan para no tratarlo como un fallo
+/// interno: ni lo imprimen ni terminan el proceso.
+pub fn expecting_panic() -> bool {
+    EXPECTED_PANIC.with(|flag| flag.get())
+}
+
 #[cfg(feature = "sqlite")]
 mod imp {
     use super::Fail;
@@ -538,10 +550,13 @@ mod imp {
                 // rusqlite ABORTA (`expect`) ante un nombre de columna que no es UTF-8 válido, y no
                 // da acceso a los octetos crudos. Una base ajena puede traerlo: se captura y se
                 // devuelve como error, en vez de abortar el programa con el registro de handles
-                // tomado. (El aviso del pánico sale por stderr igualmente.)
+                // tomado. `EXPECTED_PANIC` avisa a los hooks de pánico: el de la VM termina el proceso
+                // ante un pánico en un hilo del runtime, antes de que el `catch` lo vea.
+                super::EXPECTED_PANIC.with(|flag| flag.set(true));
                 let read = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                     stmt.column_names().into_iter().map(str::to_string).collect::<Vec<String>>()
                 }));
+                super::EXPECTED_PANIC.with(|flag| flag.set(false));
                 match read {
                     Ok(read) => names.extend(read),
                     Err(_) => {

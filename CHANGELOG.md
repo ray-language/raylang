@@ -11,8 +11,10 @@ Todas las versiones notables de raylang. El formato sigue el espíritu de
   lo use.
 - **Paquete `db` 0.12.0 — las filas con los nombres de sus columnas** (ray-sublime #581, #583):
   `query_rows(c, sql, params)` en `db/sqlite`, `db/postgres` y `db/mysql` devuelve
-  `Rows { columns, rows }`, para mostrar una consulta que no se conoce de antemano; los nombres
-  llegan aunque no haya filas. `pool_query_rows` en postgres y mysql. En SQLite pide raylang
+  `Rows { columns, rows }` (el mismo tipo en los tres: módulo `db/rows`), para mostrar una
+  consulta que no se conoce de antemano; los nombres llegan aunque no haya filas.
+  `pool_query_rows` en postgres y mysql. En `db/postgres`, un `COPY … FROM STDIN` devuelve un
+  error en vez de dejar la conexión colgada (también con `query` y `exec`). En SQLite pide raylang
   1.27.132, que trae el primitivo.
 - **Paquete `db` 0.12.0 — plazo de conexión en `db/postgres` y `db/mongo`** (ray-sublime #583,
   raycdc #477): `connect_timeout` y `connect_tls_timeout` (y las variantes `_auth` de mongo),

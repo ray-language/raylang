@@ -221,6 +221,21 @@ fn handle_stream<S: Read + Write>(s: &mut S) {
             s.write_all(&msg(b'T', &row_description(2))).unwrap();
             s.write_all(&msg(b'D', &data_row_opt(&[Some("hello".to_string()), None]))).unwrap();
             s.write_all(&msg(b'C', &command_complete("SELECT 1"))).unwrap();
+        } else if query.starts_with("COPY") {
+            // CopyInResponse ('G'): formato de texto, cero columnas. Un servidor real ignora el
+            // Sync ya enviado y espera los datos; el cliente tiene que mandar CopyFail ('f') y OTRO
+            // Sync. Si no lo hace, esta lectura no vuelve y la prueba se cuelga.
+            s.write_all(&msg(b'G', &[0, 0, 0])).unwrap();
+            let _ = s.flush();
+            let (kind, _) = read_typed(&mut *s);
+            assert_eq!(kind, b'f', "tras CopyInResponse el cliente manda CopyFail");
+            let (kind, _) = read_typed(&mut *s);
+            assert_eq!(kind, b'S', "y después un Sync");
+            let mut e = Vec::new();
+            e.push(b'M');
+            e.extend_from_slice(b"COPY from stdin failed\0");
+            e.push(0);
+            s.write_all(&msg(b'E', &e)).unwrap();
         } else if query.starts_with("EMPTY") {
             // Una consulta sin filas: la RowDescription llega igual (ray-sublime #583).
             let mut td = vec![0u8, 2];
@@ -450,8 +465,9 @@ fn project_rows(base: &std::path::Path, port: u16) -> std::path::PathBuf {
     .unwrap();
     let main = format!(
         r#"import db/postgres;
+from db/rows import Rows;
 
-fn show(label: string, r: Result<postgres.Rows, string>) {{
+fn show(label: string, r: Result<Rows, string>) {{
     match (r) {{
         Result.Ok(rows) => {{
             print("${{label}}: [${{rows.columns.join(", ")}}] ${{rows.rows.len()}} row(s)");
@@ -477,6 +493,10 @@ fn main() -> int {{
     show("empty", postgres.query_rows(c, "EMPTY", []));
     show("no columns", postgres.query_rows(c, "INSERT INTO t VALUES ($1)", ["z"]));
     show("error", postgres.query_rows(c, "BOOM", []));
+    // `COPY … FROM STDIN`: el cliente no puede mandar los datos; cancela la copia y devuelve un
+    // error en vez de quedarse esperando, y la conexión sigue sirviendo.
+    show("copy in", postgres.query_rows(c, "COPY t FROM STDIN", []));
+    print(postgres.exec(c, "COPY t FROM STDIN", []));
     // La conexión sigue sirviendo tras el error, y `query_opt` no cambia.
     print("opt rows: ${{postgres.query_opt(c, "NULLTEST", []).unwrap().len()}}");
     postgres.disconnect(c);
@@ -488,7 +508,7 @@ fn main() -> int {{
     app
 }
 
-const EXPECTED_ROWS: &str = "select: [col0, col1] 2 row(s)\n  ada|36\n  fixes0|fixes1\nnull: [col0, col1] 1 row(s)\n  hello|NULL\nempty: [id, name] 0 row(s)\nno columns: [] 0 row(s)\nerror: error: postgres: relacion nonexistent\nopt rows: 1\n";
+const EXPECTED_ROWS: &str = "select: [col0, col1] 2 row(s)\n  ada|36\n  fixes0|fixes1\nnull: [col0, col1] 1 row(s)\n  hello|NULL\nempty: [id, name] 0 row(s)\nno columns: [] 0 row(s)\nerror: error: postgres: relacion nonexistent\ncopy in: error: postgres: COPY FROM STDIN is not supported (this client cannot send the data)\nResult.Err(postgres: COPY FROM STDIN is not supported (this client cannot send the data))\nopt rows: 1\n";
 
 #[test]
 fn postgres_query_rows_gives_the_column_names() {

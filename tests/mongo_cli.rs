@@ -652,6 +652,12 @@ fn main() -> int {{
     }};
     print(joined);
     print(mongo.run_command_seq(c, cmd, "documents", [good + b"\x01"]));
+    // Un elemento vacío no aporta nada a la secuencia: no es un error local.
+    let with_empty = match (mongo.run_command_seq(c, cmd, "documents", [b"", good])) {{
+        Result.Ok(_) => "sent",
+        Result.Err(e) => if (e.contains("sequence")) {{ "rejected locally" }} else {{ "sent" }},
+    }};
+    print(with_empty);
     // La conexión no quedó a medias: nada se envió.
     print(mongo.find(c, "alumnos", []).is_ok());
     mongo.disconnect(c);
@@ -664,6 +670,20 @@ fn main() -> int {{
         bson.field("ok", bson.Bson.Double(1.0))
     ];
     print(mongo.write_error(failed));
+    // La respuesta del comando bulkWrite (MongoDB 8+) y un writeConcernError.
+    let bulk = [
+        bson.field("cursor", bson.Bson.Doc([bson.field("firstBatch", bson.Bson.Arr([
+            bson.Bson.Doc([bson.field("ok", bson.Bson.Double(1.0)), bson.field("idx", bson.Bson.Int(0))]),
+            bson.Bson.Doc([bson.field("ok", bson.Bson.Double(0.0)), bson.field("idx", bson.Bson.Int(1)), bson.field("errmsg", bson.Bson.Str("E11000 in bulk"))])
+        ]))])),
+        bson.field("nErrors", bson.Bson.Int(1)),
+        bson.field("ok", bson.Bson.Double(1.0))
+    ];
+    print(mongo.write_error(bulk));
+    let find_reply = [bson.field("cursor", bson.Bson.Doc([bson.field("firstBatch", bson.Bson.Arr([bson.Bson.Doc([bson.field("_id", bson.Bson.Int(1))])]))])), bson.field("ok", bson.Bson.Double(1.0))];
+    print(mongo.write_error(find_reply));
+    let concern = [bson.field("n", bson.Bson.Int(1)), bson.field("writeConcernError", bson.Bson.Doc([bson.field("errmsg", bson.Bson.Str("waiting for replication timed out"))])), bson.field("ok", bson.Bson.Double(1.0))];
+    print(mongo.write_error(concern));
     0
 }}
 "#
@@ -679,9 +699,13 @@ false\n\
 mongo: element 1 of the 'documents' sequence is not made of whole encoded documents (2 bytes given)\n\
 sent\n\
 Result.Err(mongo: element 0 of the 'documents' sequence is not made of whole encoded documents (17 bytes given))\n\
+sent\n\
 true\n\
 Option.None\n\
-Option.Some(mongo: E11000 duplicate key)\n";
+Option.Some(mongo: E11000 duplicate key)\n\
+Option.Some(mongo: E11000 in bulk)\n\
+Option.None\n\
+Option.Some(mongo: waiting for replication timed out)\n";
     assert_eq!(run(&app, &[]), expected, "VM");
     assert_eq!(run(&app, &["--interp"]), expected, "intérprete");
 }

@@ -9,8 +9,9 @@ use std::process::Command;
 const BIN: &str = env!("CARGO_BIN_EXE_raylang");
 
 const MAIN: &str = r#"import db/sqlite;
+from db/rows import Rows;
 
-fn show(label: string, r: Result<sqlite.Rows, string>) {
+fn show(label: string, r: Result<Rows, string>) {
     match (r) {
         Result.Ok(rows) => {
             print("${label}: [${rows.columns.join(", ")}] ${rows.rows.len()} row(s)");
@@ -127,7 +128,9 @@ fn a_column_name_that_is_not_utf8_is_an_error_and_not_an_abort() {
     bytes[at + 1] = 0xff;
     std::fs::write(&db, bytes).unwrap();
 
-    let read = "import db/sqlite;\n\nfn main() -> int {\n    let c = sqlite.connect(args()[0]).unwrap();\n    let none: [string] = [];\n    print(sqlite.query_opt(c, \"SELECT * FROM t\", none).is_ok());\n    print(sqlite.query_rows(c, \"SELECT * FROM t\", none));\n    print(sqlite.query_rows(c, \"SELECT b AS fine FROM t\", none).unwrap().columns);\n    sqlite.disconnect(c);\n    0\n}\n";
+    // Con un `spawn` en el programa la VM corre en modo multinúcleo, donde un pánico en un hilo del
+    // scheduler termina el proceso: el que captura el runtime no debe contar.
+    let read = "import db/sqlite;\n\nfn main() -> int {\n    let t = spawn(fn() -> int { 1 });\n    let _ = t.join();\n    let c = sqlite.connect(args()[0]).unwrap();\n    let none: [string] = [];\n    print(sqlite.query_opt(c, \"SELECT * FROM t\", none).is_ok());\n    print(sqlite.query_rows(c, \"SELECT * FROM t\", none));\n    print(sqlite.query_rows(c, \"SELECT b AS fine FROM t\", none).unwrap().columns);\n    sqlite.disconnect(c);\n    0\n}\n";
     std::fs::write(app.join("src/main.ray"), read).unwrap();
     let out = stdout_of(Command::new(BIN).args(["run", "src/main.ray", db.to_str().unwrap()]).current_dir(&app).output().unwrap());
     assert_eq!(out, "true\nResult.Err(a column name is not valid UTF-8)\n[fine]\n");

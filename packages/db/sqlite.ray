@@ -11,6 +11,7 @@
 // `disconnect`. Las transacciones son SQL corriente: `exec(c, "BEGIN", [])` / `"COMMIT"` /
 // `"ROLLBACK"`. Las celdas llegan como texto (INTEGER/REAL → repr decimal, NULL → "", BLOB → hex).
 import std/time;
+from db/rows import Rows;
 
 /// An open SQLite database. The handle lives in the host's process registry (like file handles);
 /// `disconnect` closes it. `":memory:"` opens an in-memory database.
@@ -336,14 +337,6 @@ pub fn query_opt(c: Conn, sql: string, params: [string]) -> Result<[[Option<stri
         i = i + ncols;
     }
     Result.Ok(rows)
-}
-
-/// The result of `query_rows`: the column names and the rows under them.
-pub struct Rows {
-    /// One name per column, in order: the `AS` alias, or the text SQLite gives the expression.
-    columns: [string],
-    /// The rows, as `query_opt` returns them: `None` for SQL `NULL`.
-    rows: [[Option<string>]],
 }
 
 // ray-sublime #581: una consulta que no se conoce de antemano (la que escribe una persona en un

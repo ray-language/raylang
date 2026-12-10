@@ -750,8 +750,9 @@ fn mysql_query_rows_gives_the_column_names() {
     let port = launch_server();
     let main = format!(
         r#"import db/mysql;
+from db/rows import Rows;
 
-fn show(label: string, r: Result<mysql.Rows, string>) {{
+fn show(label: string, r: Result<Rows, string>) {{
     match (r) {{
         Result.Ok(rows) => {{
             print("${{label}}: [${{rows.columns.join(", ")}}] ${{rows.rows.len()}} row(s)");

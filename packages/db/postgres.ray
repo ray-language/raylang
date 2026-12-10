@@ -18,6 +18,7 @@ from net/scram import scram_first, scram_client_first_message, scram_final, scra
 import std/net;
 import std/crypto;
 import net/pool;
+from db/rows import Rows;
 
 /// An open, authenticated connection with its read buffer (a message can be split across socket
 /// reads, or several can arrive together).
@@ -545,6 +546,7 @@ fn name_text(raw: bytes) -> string {
 // Recorre la respuesta hasta ReadyForQuery, recogiendo las filas y el tag y, si `want_names`
 // (solo `query_rows`, ray-sublime #583), los nombres de las columnas.
 fn collect_response_full(c: Conn, want_names: bool) -> Result<Response, string> {
+    var copy_refused = false;
     var columns: [string] = [];
     var rows: [[Option<string>]] = [];
     var affected = 0;
@@ -562,6 +564,11 @@ fn collect_response_full(c: Conn, want_names: bool) -> Result<Response, string> 
                     // 'E' ErrorResponse: hay que drenar hasta ReadyForQuery igualmente.
                     let e = error_text(msg.payload);
                     let _ = drain_until_ready(c);
+                    if (copy_refused) {
+                        return Result.Err(
+                            "postgres: COPY FROM STDIN is not supported (this client cannot send the data)"
+                        );
+                    }
                     return Result.Err(e);
                 } else {
                     if (msg.mtype == 90) {
@@ -569,6 +576,20 @@ fn collect_response_full(c: Conn, want_names: bool) -> Result<Response, string> 
                         return Result.Ok(
                             Response { columns: columns, rows: rows, affected: affected }
                         );
+                    }
+                    if (msg.mtype == 71) {
+                        // 'G' CopyInResponse: un `COPY … FROM STDIN`. El servidor espera los
+                        // datos e IGNORA el Sync que ya se envió: sin esto el cliente se quedaba
+                        // esperando para siempre. Se cancela la copia ('f' CopyFail) y se manda
+                        // otro Sync; el servidor contesta con un error y ReadyForQuery, y la
+                        // conexión queda usable.
+                        copy_refused = true;
+                        let _ = send(
+                            c,
+                            102,
+                            cstr("COPY FROM STDIN is not supported by this client")
+                        )?;
+                        let _ = send(c, 83, [])?;
                     }
                     if (msg.mtype == 84 && want_names) {
                         // 'T' RowDescription: llega antes de las filas, también si no hay ninguna.
@@ -609,14 +630,6 @@ pub fn query_opt(c: Conn, sql: string, params: [string]) -> Result<[[Option<stri
     let _ = send_extended(c, sql, params)?;
     let r = collect_response_opt(c)?;
     Result.Ok(r.0)
-}
-
-/// The result of `query_rows`: the column names and the rows under them.
-pub struct Rows {
-    /// One name per column, in order, as the server reports them (RowDescription).
-    columns: [string],
-    /// The rows, as `query_opt` returns them: `None` for SQL `NULL`.
-    rows: [[Option<string>]],
 }
 
 /// Like `query_opt`, with the names of the columns: the way to show the result of a statement

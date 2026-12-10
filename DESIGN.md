@@ -24883,8 +24883,8 @@ un cambio de `query`/`query_opt`, que siguen devolviendo lo mismo. PostgreSQL y 
 mandaban los nombres (RowDescription, las definiciones de columna) y el cliente los tiraba; en
 SQLite no llegaban al paquete, así que el lenguaje gana un primitivo, `__sqlite_query_columns`
 (`["ok", ncols, nombre × ncols, mask, celdas…]`), sobre el mismo cuerpo que
-`__sqlite_query_nulls`: por eso `db` 0.12.0 pide raylang 1.27.132. Cada módulo tiene su propio
-`Rows` (los módulos del paquete no comparten tipos). Los tipos de columna quedan fuera: cada
+`__sqlite_query_nulls`: por eso `db` 0.12.0 pide raylang 1.27.132. `Rows` vive en un módulo
+propio, `db/rows`, y es el mismo tipo en los tres (ver la segunda tanda de la revisión). Los tipos de columna quedan fuera: cada
 motor los da distinto y nadie los ha pedido.
 
 Una sentencia sin result set (un `UPDATE`) da columnas y filas vacías en los tres. En MySQL
@@ -24941,3 +24941,28 @@ ESCRITURA, que no hay. Es anterior a este lote: por el mismo código afecta a
 `mysql.connect_tls_timeout`, publicado en db 0.10.1 (no reproducido ahí). Además, en el nativo
 sin fibras `set_read_timeout` ignora un handle TLS, así que el plazo de conexión se quedaría
 puesto tras conectar (leído en el código, no reproducido). Queda en IDEAS.
+
+**Segunda tanda** (triage hallazgo a hallazgo).
+
+- *El arreglo del nombre no UTF-8 de SQLite no servía con `spawn`*: reproducido. En el modo
+  multinúcleo de la VM el hook de pánico termina el proceso ante un pánico en un hilo del
+  scheduler, antes de que el `catch_unwind` lo vea. Ahora el runtime marca el pánico como
+  esperado (`ray_runtime::sqlite::expecting_panic`) y los hooks de la VM y del nativo lo dejan
+  pasar en silencio. La prueba corre con un `spawn`.
+- *`mongo.write_error` no veía los fallos de `bulkWrite`*: reproducido contra `mongod` 9 (la
+  respuesta trae `cursor.firstBatch` con `ok: 0` por operación, no `writeErrors`). Ahora mira
+  también eso y `writeConcernError`.
+- *`COPY … FROM STDIN` colgaba el cliente de PostgreSQL*: reproducido contra PostgreSQL 16; ya
+  pasaba con `query` y `exec`. Ante un `CopyInResponse` el cliente manda `CopyFail` y otro
+  `Sync` (el primero el servidor lo ignora en modo copia), devuelve un error propio y la
+  conexión queda usable.
+- *`mysql.query_rows` fallaba entero con una celda binaria*: reproducido contra MySQL 8.4. En
+  `query_rows` una celda que no es UTF-8 sale como `0x…`; `query_opt` conserva su error.
+- *`Rows` definido tres veces*: un visor multi-motor necesitaba tres adaptadores, y unificarlo
+  tras publicar sería incompatible. Un solo `Rows` en `db/rows`.
+- *`mongo.connect_tls` cambió de camino para todos*: lo había pasado a `tcp_connect` +
+  `tls_upgrade` también sin plazo. Sin plazo vuelve a `tls_connect`, como en la 0.11.
+- *Un elemento vacío en `run_command_seq`*: se acepta, como en la 0.11.
+- No se toca: `sqlite.query_rows("")` da el error críptico de SQLite, igual que `query_opt`
+  desde siempre; las condiciones de `bson.check` duplican las de `encode`; `COPY … TO STDOUT`
+  no falla pero sus datos se descartan.

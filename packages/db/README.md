@@ -31,12 +31,17 @@ módulo.
 
 ```ray
 import db/postgres;
+from db/rows import Rows;
 
-let rows = postgres.query_rows(c, "SELECT id, name AS who FROM people WHERE id > $1", ["10"])?;
-print(rows.columns.join(" | "));            // id | who
-for row in rows.rows {                       // [[Option<string>]], como query_opt
-    print(row.map(fn(cell: Option<string>) -> string { cell.unwrap_or("NULL") }).join(" | "));
+// `Rows` es el MISMO tipo en los tres clientes (módulo `db/rows`): esto vale para cualquiera.
+fn show(result: Rows) {
+    print(result.columns.join(" | "));       // id | who
+    for row in result.rows {                 // [[Option<string>]], como query_opt
+        print(row.map(fn(cell: Option<string>) -> string { cell.unwrap_or("NULL") }).join(" | "));
+    }
 }
+
+show(postgres.query_rows(c, "SELECT id, name AS who FROM people WHERE id > $1", ["10"])?);
 ```
 
 ### `db/mysql` (M53.1)
@@ -49,7 +54,9 @@ parámetros, binario con ellos). Vale para `SHOW` y `EXPLAIN`. Una sentencia sin
 `query`: es lo que necesita quien corre una sentencia que no escribió. `pool_query_rows` lo mismo
 por el pool, SIN reintento (como `pool_exec`): una sentencia que escribe no debe ejecutarse dos
 veces. Un nombre que no es UTF-8 (una sesión en latin1) conserva sus caracteres ASCII, con `?` en
-los demás. `query`, `query_opt` y `query_bytes` siguen sin leer los nombres.
+los demás. Una celda binaria (`BINARY`, `BLOB`) sale como `0x` y sus octetos en hexadecimal, en
+vez del error de `query_opt`: una tabla con una columna binaria se puede mostrar (los octetos, con
+`query_bytes`). `query`, `query_opt` y `query_bytes` siguen sin leer los nombres.
 
 0.10.1: **el mismo texto con y sin parámetros** (raycdc #467). Con `?` la consulta va por el
 protocolo binario, y DOUBLE, FLOAT, DATETIME(n) y TIME(n) salían con otro texto que por el de
@@ -147,7 +154,10 @@ de `query_opt`. Vale para `SHOW`, `EXPLAIN` y `RETURNING`; los nombres llegan au
 y una sentencia sin columnas (un `UPDATE`) da las dos listas vacías. `pool_query_rows` lo mismo por
 el pool, SIN reintento (como `pool_exec`): `query_rows` corre sentencias que no escribiste, y una
 que escribe no debe ejecutarse dos veces. Un nombre que no es UTF-8 (una base en LATIN1) conserva
-sus caracteres ASCII, con `?` en los demás. **`connect_timeout` / `connect_tls_timeout(host, port, user, password, database, nonce,
+sus caracteres ASCII, con `?` en los demás. **`COPY … FROM STDIN`** (con `query_rows`, `query` o
+`exec`) devuelve un error claro y deja la conexión usable: este cliente no puede mandar los datos,
+y antes se quedaba esperando para siempre. `COPY … TO STDOUT` no falla, pero sus datos se
+descartan. **`connect_timeout` / `connect_tls_timeout(host, port, user, password, database, nonce,
 timeout_ms)`**: el plazo acota el connect de TCP, el `sslRequest`, el handshake TLS, el arranque y
 el SCRAM, así que un host que no contesta falla en ese tiempo y no en los ~75 s del sistema; al
 terminar el socket queda sin plazo (`net.set_read_timeout(postgres.socket(c), ms)` para ponerle
@@ -347,10 +357,11 @@ perdido).
 de TCP, el handshake TLS, el `hello` y el SCRAM; `socket(c)` da el handle para
 `net.set_read_timeout`. **Errores como valores** (raycdc #476): un `Bson.Raw` mal formado en un
 documento, o un elemento de la secuencia de `run_command_seq` que no está hecho de documentos
-codificados enteros (uno, o varios seguidos), es un `Err` y no se envía nada (antes abortaba el programa desde `insert`). `run_command` y
+codificados enteros (ninguno, uno, o varios seguidos), es un `Err` y no se envía nada (antes abortaba el programa desde `insert`). `run_command` y
 `run_command_seq` siguen devolviendo `Ok` cuando el servidor contesta `ok: 1` con `writeErrors`
 —convertirlo en `Err` perdería `n` y los índices que fallaron en un lote—; **`write_error(reply)
--> Option<string>`** saca el primero. `insert`, `update` y `delete` ya lo convertían en su `Err`.
+-> Option<string>`** saca el primero: mira `writeErrors`, los resultados por operación del comando
+`bulkWrite` (MongoDB 8+) y `writeConcernError`. `insert`, `update` y `delete` ya lo convertían en su `Err`.
 
 Cliente MongoDB en raylang puro sobre `db/bson`: framing **OP_MSG** (opCode 2013),
 `connect(host, port, user, password, database, nonce)` con `hello` + **SCRAM-SHA-256 vía SASL**

@@ -260,6 +260,12 @@ where
         if is_broken_pipe_panic_message(&detail) {
             return;
         }
+        // Un pánico que el runtime espera y captura (ray_runtime::sqlite) no es un ICE: ni traza
+        // ni salida del proceso, aunque ocurra en un hilo del scheduler.
+        #[cfg(not(target_arch = "wasm32"))]
+        if ray_runtime::sqlite::expecting_panic() {
+            return;
+        }
         previous(info);
         // M211 (ray-sublime #1): un pánico en un hilo del scheduler (un worker M:N, el hilo de
         // un `spawn` bloqueante…) no llega al `join()` del worker principal, que se quedaba

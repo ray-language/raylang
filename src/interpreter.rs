@@ -2945,7 +2945,7 @@ impl<'a> Interpreter<'a> {
                     crate::builtins::sqlite_exec_opt_tagged(*h, sql, &params, nulls).into_iter().map(Value::Str).collect();
                 Value::Array(Rc::new(RefCell::new(arr)))
             }
-            "__sqlite_exec" | "__sqlite_query" | "__sqlite_query_nulls" => {
+            "__sqlite_exec" | "__sqlite_query" | "__sqlite_query_nulls" | "__sqlite_query_columns" => {
                 let (Value::Int(h), Value::Str(sql), Value::Array(ps)) = (&values[0], &values[1], &values[2]) else {
                     unreachable!("the checker guarantees int, string, [string]");
                 };
@@ -2957,6 +2957,7 @@ impl<'a> Interpreter<'a> {
                 let fields = match name {
                     "__sqlite_exec" => crate::builtins::sqlite_exec_tagged(*h, sql, &params),
                     "__sqlite_query_nulls" => crate::builtins::sqlite_query_nulls_tagged(*h, sql, &params),
+                    "__sqlite_query_columns" => crate::builtins::sqlite_query_columns_tagged(*h, sql, &params),
                     _ => crate::builtins::sqlite_query_tagged(*h, sql, &params),
                 };
                 let arr: Vec<Value> = fields.into_iter().map(Value::Str).collect();

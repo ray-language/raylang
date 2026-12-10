@@ -434,6 +434,8 @@ pub enum OpCode {
     SqliteQuery,
     /// M347 (rayauth R6): `__sqlite_query_nulls` — como SqliteQuery con máscara de NULL.
     SqliteQueryNulls,
+    /// ray-sublime #581: `__sqlite_query_columns` — como SqliteQueryNulls con los nombres de columna.
+    SqliteQueryColumns,
     /// rayreq #248: como `SqliteExec` con una máscara `n`/`v` de parámetros NULL (4 operandos).
     SqliteExecOpt,
 

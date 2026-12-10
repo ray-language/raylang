@@ -3515,7 +3515,7 @@ impl<'a> Vm<'a> {
                     let h = self.cur.heap.allocate(Obj::Array(elems));
                     self.push(HeapValue::Obj(h));
                 }
-                OpCode::SqliteExec | OpCode::SqliteQuery | OpCode::SqliteQueryNulls => {
+                OpCode::SqliteExec | OpCode::SqliteQuery | OpCode::SqliteQueryNulls | OpCode::SqliteQueryColumns => {
                     // Orden en la pila: handle, sql, params → se saca params primero.
                     let ps = self.pop();
                     let sql = self.pop();
@@ -3532,6 +3532,7 @@ impl<'a> Vm<'a> {
                     let fields = match instr {
                         OpCode::SqliteExec => crate::builtins::sqlite_exec_tagged(handle, &sql, &params),
                         OpCode::SqliteQueryNulls => crate::builtins::sqlite_query_nulls_tagged(handle, &sql, &params),
+                        OpCode::SqliteQueryColumns => crate::builtins::sqlite_query_columns_tagged(handle, &sql, &params),
                         _ => crate::builtins::sqlite_query_tagged(handle, &sql, &params),
                     };
                     let elems: Vec<HeapValue> = fields.into_iter().map(|f| HeapValue::Str(f.into())).collect();

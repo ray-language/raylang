@@ -24992,3 +24992,16 @@ error duro aunque un cargador de manifiestos de dependencias se trague ese error
 de la app, no de una librería); el borrado de la semilla y de la aleatoriedad cubre las
 variables locales, no las copias que `ml-kem` recibe por valor; y el recorredor de archivos
 de las pruebas de política está repetido en tres archivos.
+
+**Sexta tanda** (sin fallos en el intercambio; ninguno grave). La guarda de la quinta tanda que
+rechazaba `post_quantum` fuera de `[tls]` miraba el nombre de la clave en CUALQUIER sección y
+rompía un proyecto con una dependencia llamada así: se retira. Una sección mal escrita
+(`[tsl]`) vuelve a ignorarse, como toda sección desconocida; lo que sí es error es una clave
+desconocida dentro de `[tls]`. La interfaz legada `ray archivo.ray` no pasa por
+`load_manifest` y se tragaba el error del manifiesto: ahora lo avisa por stderr y sigue sin
+los ajustes del proyecto (`manifest_or_warn`). `pqkx::set_default` avisa si el valor cambia
+cuando el proveedor ya está decidido (editar la clave durante `ray dev --device`). El REPL
+dentro de un proyecto aplica la clave. Sin cambiar: los programas de la propia toolchain
+(`ray release`, `ray serve`, `ray keygen`) no leen la clave, solo `RAY_TLS_PQ`; el
+`HelloRetryRequest` por conexión contra servidores solo-P-256 es el coste elegido; y lo ya
+anotado sobre el error duro en `[tls]`, la semilla y el recorredor repetido.

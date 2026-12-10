@@ -156,8 +156,16 @@ static DEFAULT_ON: AtomicBool = AtomicBool::new(true);
 /// Fija el valor por defecto del híbrido (`[tls] post_quantum` del `ray.toml`). Hay que llamarlo
 /// ANTES del primer uso de TLS: el proveedor se decide una sola vez. `RAY_TLS_PQ` siempre gana.
 pub fn set_default(on: bool) {
-    DEFAULT_ON.store(on, Ordering::Relaxed);
+    let before = DEFAULT_ON.swap(on, Ordering::Relaxed);
+    // El proveedor ya está decidido (hubo TLS antes) y el valor cambia: no surte efecto, y callarlo
+    // sería dejar creer que sí. Pasa al editar `[tls] post_quantum` durante `ray dev --device`.
+    if before != on && PROVIDER.get().is_some() {
+        eprintln!("warning: [tls] post_quantum changed after the first TLS use; restart the app for it to take effect");
+    }
 }
+
+/// El proveedor del proceso, decidido en el primer uso de TLS.
+static PROVIDER: OnceLock<Arc<CryptoProvider>> = OnceLock::new();
 
 /// ¿Va el híbrido en el handshake? `RAY_TLS_PQ` manda si trae un valor reconocido; si no, el valor
 /// por defecto del proyecto ([`set_default`]). La variable es la salida si una red intermedia no
@@ -206,8 +214,7 @@ pub fn provider_with(hybrid: bool) -> CryptoProvider {
 
 /// El proveedor de todo el TLS de raylang: el de `ring`, con el híbrido como grupo preferido.
 pub fn provider() -> Arc<CryptoProvider> {
-    static P: OnceLock<Arc<CryptoProvider>> = OnceLock::new();
-    P.get_or_init(|| Arc::new(provider_with(enabled()))).clone()
+    PROVIDER.get_or_init(|| Arc::new(provider_with(enabled()))).clone()
 }
 
 /// `rustls::ClientConfig::builder()` con [`provider`].

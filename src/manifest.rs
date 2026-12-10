@@ -368,11 +368,6 @@ pub(crate) fn parse(src: &str, root: PathBuf) -> Result<Manifest, String> {
             "false" => Ok(false),
             _ => Err(err(num, "the value must be true or false")),
         };
-        // DESIGN §532: `post_quantum` en otra sección (`[TLS]`, `[tsl]`, `[native]`) se ignoraría en
-        // silencio y la app saldría con el híbrido puesto; es un interruptor y tiene que surtir efecto.
-        if key == "post_quantum" && section != "tls" {
-            return Err(err(num, "post_quantum belongs in the [tls] section"));
-        }
         match section.as_str() {
             "package" => match key {
                 "name" => name = Some(as_string()?),
@@ -1121,9 +1116,8 @@ util = \"git+https://ejemplo/util@v2.1\"
         assert_eq!(m.tls_post_quantum, Some(true));
         assert!(parse(&format!("{base}post_quantum = \"no\"\n"), PathBuf::from("/x")).is_err());
         assert!(parse(&format!("{base}post_quantun = false\n"), PathBuf::from("/x")).is_err());
-        for section in ["TLS", "tsl", "native"] {
-            let text = format!("[package]\nname = \"demo\"\nversion = \"1.0.0\"\n\n[{section}]\npost_quantum = false\n");
-            assert!(parse(&text, PathBuf::from("/x")).is_err(), "[{section}] debe rechazarse");
-        }
+        // El nombre de la clave no es especial fuera de `[tls]`: un paquete puede llamarse así.
+        let text = "[package]\nname = \"demo\"\nversion = \"1.0.0\"\n\n[dependencies]\npost_quantum = \"path:../post_quantum\"\n";
+        assert_eq!(parse(text, PathBuf::from("/x")).unwrap().tls_post_quantum, None);
     }
 }

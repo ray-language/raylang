@@ -4,6 +4,26 @@ Todas las versiones notables de raylang. El formato sigue el espíritu de
 [Keep a Changelog](https://keepachangelog.com/) y el versionado es
 [SemVer](https://semver.org/) (la versión del lenguaje y la de la stdlib van juntas; ver `SPEC.md` §12).
 
+## Sin publicar
+
+- **TLS — intercambio de claves híbrido post-cuántico por defecto**: en TLS 1.3, cliente y
+  servidor negocian `X25519MLKEM768` (X25519 más ML-KEM-768, FIPS 203) cuando el otro lado lo
+  habla, y el X25519 de siempre cuando no, sin ida y vuelta extra. El tráfico grabado hoy deja
+  de poder descifrarse el día que exista un ordenador cuántico. No cambia ninguna función ni
+  ningún programa; vale para la VM y para el binario nativo. Costes: el `ClientHello` pasa de
+  unos 240 bytes a unos 1460, el handshake gasta unos 30 µs más por lado y el binario crece
+  entre 50 y 90 KB. `RAY_TLS_PQ=0` lo desactiva si una red intermedia no tolera el
+  `ClientHello` más grande, y `[tls] post_quantum = false` en `ray.toml` lo deja apagado
+  dentro del binario nativo y del bundle (una app de móvil no recibe variables de entorno);
+  la variable manda sobre la clave. Los certificados y sus firmas no cambian.
+- **Binario nativo con TLS — el mínimo de `RAY_FIBER_STACK_KIB` sube de 32 a 128**: un valor
+  menor se eleva a 128. El handshake TLS usa ahora hasta ~50 KB de pila y por debajo el desborde
+  era un cierre sin mensaje. El valor por defecto (1 MiB) no cambia, ni el mínimo de un binario
+  sin TLS.
+- **Binario nativo — `SSL_CERT_FILE` se lee una vez por proceso**, en el primer uso de TLS, como
+  ya hacía la VM: la configuración de cliente se construye una vez y las sesiones se reanudan.
+  Un archivo de CAs cambiado en disco pide reiniciar el proceso.
+
 ## 1.27.131 — 2026-12-09
 
 - **`std/process` — la app lee su propia versión** (ray-giftcard #579): `process.app_version()`

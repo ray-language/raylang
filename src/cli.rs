@@ -94,7 +94,13 @@ fn run() {
         Some("serve") => cmd_serve(&rest[1..]),
         Some("lsp") => lsp::run(),
         Some("mcp") => mcp::run(),
-        Some("repl") | None => repl::run(),
+        Some("repl") | None => {
+            // El REPL dentro de un proyecto corre código del usuario: su `[tls] post_quantum` vale.
+            if let Some(m) = manifest_or_warn(&project_dir()) {
+                apply_tls_default(&m);
+            }
+            repl::run()
+        }
         Some("upgrade") => cmd_upgrade(&rest[1..]),
         Some("__release-program") => run_release_program_inner(&rest[1..]),
         Some("keygen") => cmd_app_keygen(&rest[1..]),
@@ -2582,6 +2588,7 @@ fn cmd_bundle(args: &[String]) {
         version.clone(),
         manifest.as_ref().and_then(|m| m.app_public_key.clone()).unwrap_or_default(),
         build_number,
+        manifest.as_ref().and_then(|m| m.tls_post_quantum),
     );
     let work = std::env::temp_dir().join(format!("ray_bundle_{}", process::id()));
     let _ = fs::remove_dir_all(&work);
@@ -5087,6 +5094,7 @@ const RT_DEFLATE_RS: &str = include_str!("../crates/ray-runtime/src/deflate.rs")
 const RT_QR_RS: &str = include_str!("../crates/ray-runtime/src/qr.rs"); // M347
 const RT_RSA_KEYGEN_RS: &str = include_str!("../crates/ray-runtime/src/rsa_keygen.rs"); // M348
 const RT_TLS_RS: &str = include_str!("../crates/ray-runtime/src/tls.rs");
+const RT_PQKX_RS: &str = include_str!("../crates/ray-runtime/src/pqkx.rs"); // DESIGN §532: TLS híbrido post-cuántico
 const RT_SQLITE_RS: &str = include_str!("../crates/ray-runtime/src/sqlite.rs");
 const RT_REGEX_RS: &str = include_str!("../crates/ray-runtime/src/regex.rs");
 const RT_FIBERS_RS: &str = include_str!("../crates/ray-runtime/src/fibers.rs");
@@ -5234,6 +5242,7 @@ fn build_native_cargo(rust: &str, rt_features: &[&str], src_path: &str, stem: &s
         ("ray-runtime/src/qr.rs", RT_QR_RS),
         ("ray-runtime/src/rsa_keygen.rs", RT_RSA_KEYGEN_RS),
         ("ray-runtime/src/tls.rs", RT_TLS_RS),
+        ("ray-runtime/src/pqkx.rs", RT_PQKX_RS),
         ("ray-runtime/src/sqlite.rs", RT_SQLITE_RS),
         ("ray-runtime/src/regex.rs", RT_REGEX_RS),
         ("ray-runtime/src/fibers.rs", RT_FIBERS_RS), // sin efecto salvo feature `fibers` (cfg en lib.rs)
@@ -7418,7 +7427,7 @@ pub(crate) fn configure_embed_with(entry: &str, link_web: bool) {
         _ => std::path::PathBuf::from("."),
     };
     let dir = dir.canonicalize().unwrap_or(dir);
-    if let Ok(Some(m)) = Manifest::load(&dir) {
+    if let Some(m) = manifest_or_warn(&dir) {
         // M247: identidad de la app para std/update (`current()`, `app_id()`, clave pública).
         crate::builtins::set_app_info(
             m.app_id.clone().unwrap_or_default(),
@@ -7426,6 +7435,8 @@ pub(crate) fn configure_embed_with(entry: &str, link_web: bool) {
             m.app_public_key.clone().unwrap_or_default(),
             effective_build(None, m.app_build),
         );
+        // DESIGN §532: `[tls] post_quantum`, antes del primer uso de TLS.
+        apply_tls_default(&m);
         let dirs = embed_dirs_of(&m);
         // M263: bajo `ray run` sin `ray dev`, la página sale del build embebido — si no existe
         // todavía, mejor decirlo que servir 404s.
@@ -7454,6 +7465,30 @@ pub(crate) fn configure_embed_with(entry: &str, link_web: bool) {
     }
 }
 
+/// El `ray.toml` de `dir`, o `None` si no hay. Un manifiesto que no se puede leer NO se calla: de él
+/// salen la identidad de la app y `[tls] post_quantum`, y un interruptor mal escrito que se ignora
+/// en silencio deja creer que surtió efecto (la interfaz legada `ray archivo.ray` no pasa por
+/// `load_manifest`, que es quien lo convierte en error).
+fn manifest_or_warn(dir: &Path) -> Option<Manifest> {
+    match Manifest::load(dir) {
+        Ok(m) => m,
+        Err(e) => {
+            eprintln!("warning: {e} (the project settings in ray.toml are ignored)");
+            None
+        }
+    }
+}
+
+/// DESIGN §532: fija el valor por defecto del híbrido post-cuántico del proyecto. Sin la clave se
+/// repone el encendido (bajo `ray dev --device` esto corre en cada recarga). Solo cuenta antes del
+/// primer uso de TLS del proceso; después, `pqkx::set_default` avisa.
+fn apply_tls_default(m: &Manifest) {
+    #[cfg(all(feature = "net-tls", not(target_arch = "wasm32")))]
+    ray_runtime::pqkx::set_default(m.tls_post_quantum.unwrap_or(true));
+    #[cfg(not(all(feature = "net-tls", not(target_arch = "wasm32"))))]
+    let _ = m;
+}
+
 /// M247: hornea `[id, version, public_key, build]` del `ray.toml` de la entrada en el binario nativo
 /// (`__app_info()`), con el número de compilación de `[app] build`; sin manifiesto, un programa
 /// suelto (vacíos). `ray bundle` no pasa por aquí: hornea lo que escribe en sus metadatos.
@@ -7463,12 +7498,13 @@ pub(crate) fn configure_native_app_info(entry: &str) {
         _ => std::path::PathBuf::from("."),
     };
     let dir = dir.canonicalize().unwrap_or(dir);
-    if let Ok(Some(m)) = Manifest::load(&dir) {
+    if let Some(m) = manifest_or_warn(&dir) {
         crate::transpile::set_native_app_info(
             m.app_id.clone().unwrap_or_default(),
             m.version.clone(),
             m.app_public_key.clone().unwrap_or_default(),
             effective_build(None, m.app_build),
+            m.tls_post_quantum,
         );
     }
 }

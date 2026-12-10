@@ -562,6 +562,7 @@ And what is declared in `ray.toml`:
 | `[app] name` | the name under the icon |
 | `[app] id` | the iOS bundle id and, unless another is given, the Android application id |
 | `[app] icon` | a PNG: the app icon on both systems |
+| `[tls] post_quantum` | `false` removes the post-quantum hybrid key exchange from the app's TLS; it is on by default. A mobile app receives no environment variables, so this key is how you turn it off if your users' network does not tolerate the larger `ClientHello` |
 | `[app.plist]` | keys that go as they are into the iOS `Info.plist`, for example the text of a permission |
 | `[app] build` | the build number (`CFBundleVersion` and `versionCode`): the stores require a new one for every upload; `ray bundle --build N` overrides it. The app reads it with `process.app_build()`, and the version with `process.app_version()` |
 | `[app.plist.<lang>]` | the `[app.plist]` keys with their text in that language (`[app.plist.en]`): permission texts and the name show in the phone's language |
@@ -601,5 +602,5 @@ And what is declared in `ray.toml`:
 The same Notes, now also on the **desktop**: macOS, Linux and Windows with native menus, dialogs
 and SQLite, in the [cross-platform app](cross-platform.en.md).
 
-<!-- sync: sha256:0e31c52eebe4 -->
-<!-- sync: sha256:0e31c52eebe4 -->
+<!-- sync: sha256:b7fe924f7025 -->
+<!-- sync: sha256:b7fe924f7025 -->

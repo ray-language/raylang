@@ -698,7 +698,11 @@ pub fn query(c: Conn, sql: string, params: [string]) -> Result<[[string]], strin
 /// otherwise — the way to tell a `NULL` from an empty string (same shape as
 /// `db/postgres.query_opt` and `db/sqlite.query_opt`). Needs db 0.8.
 pub fn query_opt(c: Conn, sql: string, params: [string]) -> Result<[[Option<string>]], string> {
-    let rows = query_bytes(c, sql, params)?;
+    text_rows(query_bytes(c, sql, params)?)
+}
+
+// Las celdas crudas como texto; una que no es UTF-8 válido (un BLOB) es un error con su posición.
+fn text_rows(rows: [[Option<bytes>]]) -> Result<[[Option<string>]], string> {
     var out: [[Option<string>]] = [];
     var r = 0;
     while (r < rows.len()) {
@@ -722,6 +726,32 @@ pub fn query_opt(c: Conn, sql: string, params: [string]) -> Result<[[Option<stri
         r = r + 1;
     }
     Result.Ok(out)
+}
+
+/// The result of `query_rows`: the column names and the rows under them.
+pub struct Rows {
+    /// One name per column, in order, as the server reports them (the alias, if there is one).
+    columns: [string],
+    /// The rows, as `query_opt` returns them: `None` for SQL `NULL`.
+    rows: [[Option<string>]],
+}
+
+/// Like `query_opt`, with the names of the columns: the way to show the result of a statement
+/// you did not write (`SHOW` and `EXPLAIN` included). The names come even when the statement
+/// returns no rows; a statement with no result set (an `UPDATE`) gives no columns and no rows
+/// instead of the error `query` returns for it. A value that is not valid UTF-8 is an `Err`, as
+/// in `query_opt` (db 0.12.0, ray-sublime #583; same shape as `db/postgres.query_rows`).
+pub fn query_rows(c: Conn, sql: string, params: [string]) -> Result<Rows, string> {
+    let raw = if (params.len() == 0) {
+        query_text_full(c, sql, true)?
+    } else {
+        var bound: [Option<string>] = [];
+        for p in params {
+            bound.push(Option.Some(p));
+        }
+        query_prepared_full(c, sql, bound, true)?
+    };
+    Result.Ok(Rows { columns: raw.columns, rows: text_rows(raw.rows)? })
 }
 
 /// Like `query_opt`, but every cell is the raw `bytes` of the value: the way to read a
@@ -760,13 +790,59 @@ pub fn exec_opt(c: Conn, sql: string, params: [Option<string>]) -> Result<int, s
     exec_prepared(c, sql, params)
 }
 
+// Lo que trae un result set: los nombres de sus columnas (ray-sublime #583) y las filas crudas.
+struct RawRows {
+    columns: [string],
+    rows: [[Option<bytes>]],
+}
+
+// El nombre de una columna en su definición (ColumnDefinition41): seis cadenas con longitud
+// —catálogo, esquema, tabla, tabla original, NOMBRE, nombre original—; el quinto es el alias que
+// ve quien consulta.
+fn col_name(p: [int]) -> Result<string, string> {
+    var i = 0;
+    var k = 0;
+    while (k < 4) {
+        let ln = lenc_int(p, i)?;
+        i = i + ln.1 + ln.0;
+        k = k + 1;
+    }
+    let ln = lenc_int(p, i)?;
+    i = i + ln.1;
+    if (ln.0 > 0) {
+        let _ = at(p, i + ln.0 - 1)?;  // valida el rango del nombre
+    }
+    var name: [int] = [];
+    var j = 0;
+    while (j < ln.0) {
+        name.push(p[i + j]);
+        j = j + 1;
+    }
+    return match (from_utf8(bytes_of(name))) {
+        Result.Ok(text) => Result.Ok(text),
+        Result.Err(_) => Result.Err("mysql: a column name is not valid UTF-8"),
+    };
+}
+
 // El camino clásico de texto (COM_QUERY), para consultas sin parámetros.
 fn query_text(c: Conn, sql: string) -> Result<[[Option<bytes>]], string> {
+    let r = query_text_full(c, sql, false)?;
+    Result.Ok(r.rows)
+}
+
+// `no_rows_ok`: una sentencia sin result set (un UPDATE) da un resultado vacío en vez de error;
+// es lo que necesita `query_rows`, que corre sentencias que no conoce.
+fn query_text_full(c: Conn, sql: string, no_rows_ok: bool) -> Result<RawRows, string> {
     let first = send_query(c, sql)?;
     if (first[0] == 255) {
         return Result.Err(err_msg(first));
     }
+    var columns: [string] = [];
     if (first[0] == 0) {
+        if (no_rows_ok) {
+            let none: [[Option<bytes>]] = [];
+            return Result.Ok(RawRows { columns: columns, rows: none });
+        }
         return Result.Err("mysql: the query returns no rows; use exec");
     }
     let nc = lenc_int(first, 0)?;
@@ -774,7 +850,8 @@ fn query_text(c: Conn, sql: string) -> Result<[[Option<bytes>]], string> {
     // Definiciones de columna + EOF.
     var k = 0;
     while (k < ncols) {
-        let _ = read_packet(c)?;
+        let cd = read_packet(c)?;
+        columns.push(col_name(cd)?);
         k = k + 1;
     }
     let eof1 = read_packet(c)?;
@@ -817,7 +894,7 @@ fn query_text(c: Conn, sql: string) -> Result<[[Option<bytes>]], string> {
             rows.push(row);
         }
     }
-    Result.Ok(rows)
+    Result.Ok(RawRows { columns: columns, rows: rows })
 }
 
 // El camino clásico de texto para sentencias sin filas.
@@ -1300,14 +1377,29 @@ fn query_prepared(
     sql: string,
     params: [Option<string>]
 ) -> Result<[[Option<bytes>]], string> {
+    let r = query_prepared_full(c, sql, params, false)?;
+    Result.Ok(r.rows)
+}
+
+fn query_prepared_full(
+    c: Conn,
+    sql: string,
+    params: [Option<string>],
+    no_rows_ok: bool
+) -> Result<RawRows, string> {
     let pr = stmt_prepare(c, sql)?;
     let first = stmt_execute(c, pr.0, params)?;
     if (first[0] == 255) {
         stmt_close(c, pr.0);
         return Result.Err(err_msg(first));
     }
+    var columns: [string] = [];
     if (first[0] == 0) {
         stmt_close(c, pr.0);
+        if (no_rows_ok) {
+            let none: [[Option<bytes>]] = [];
+            return Result.Ok(RawRows { columns: columns, rows: none });
+        }
         return Result.Err("mysql: the query returns no rows; use exec");
     }
     let nc = lenc_int(first, 0)?;
@@ -1317,6 +1409,7 @@ fn query_prepared(
     var k = 0;
     while (k < ncols) {
         let cd = read_packet(c)?;
+        columns.push(col_name(cd)?);
         let tf = col_type_flags(cd)?;
         types.push(tf.0);
         cflags.push(tf.1);
@@ -1357,7 +1450,7 @@ fn query_prepared(
         }
     }
     stmt_close(c, pr.0);
-    Result.Ok(rows)
+    Result.Ok(RawRows { columns: columns, rows: rows })
 }
 
 // Sentencia sin filas preparada: la respuesta al execute es un OK ordinario.
@@ -1546,6 +1639,18 @@ pub fn pool_query_bytes(
         fn() -> Result<Conn, string> { pool_dial(p) },
         fn(c: Conn) { disconnect(c) },
         fn(c: Conn) -> Result<[[Option<bytes>]], string> { query_bytes(c, sql, params) },
+        true
+    )
+}
+
+/// `query_rows` through the pool (the rows with their column names): the same single retry as
+/// `pool_query`. Use it for statements that read: one that writes could run twice.
+pub fn pool_query_rows(p: Pool, sql: string, params: [string]) -> Result<Rows, string> {
+    pool.run(
+        p.slots,
+        fn() -> Result<Conn, string> { pool_dial(p) },
+        fn(c: Conn) { disconnect(c) },
+        fn(c: Conn) -> Result<Rows, string> { query_rows(c, sql, params) },
         true
     )
 }

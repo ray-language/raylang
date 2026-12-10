@@ -730,3 +730,79 @@ fn mysql_null_binary_and_unsigned_cells() {
     let (out_interp, _) = run(&app, &["--interp"]);
     assert_eq!(out_interp, EXPECTED_CELLS, "intérprete");
 }
+
+// --- ray-sublime #583 (db 0.12.0): query_rows / pool_query_rows ---
+
+/// `query_rows` por los dos caminos (texto sin parámetros, preparado con ellos), una sentencia sin
+/// result set (que con `query` es un error) y el error del servidor; el pool al final.
+#[test]
+fn mysql_query_rows_gives_the_column_names() {
+    let base = std::env::temp_dir().join("ray_mysql_rows_cli");
+    let _ = std::fs::remove_dir_all(&base);
+    let db = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("packages/db");
+    let app = base.join("app");
+    std::fs::create_dir_all(app.join("src")).unwrap();
+    std::fs::write(
+        app.join("ray.toml"),
+        format!("[package]\nname = \"app\"\nversion = \"0.1.0\"\n\n[dependencies]\ndb = \"path:{}\"\n", db.display()),
+    )
+    .unwrap();
+    let port = launch_server();
+    let main = format!(
+        r#"import db/mysql;
+
+fn show(label: string, r: Result<mysql.Rows, string>) {{
+    match (r) {{
+        Result.Ok(rows) => {{
+            print("${{label}}: [${{rows.columns.join(", ")}}] ${{rows.rows.len()}} row(s)");
+            for row in rows.rows {{
+                var cells: [string] = [];
+                for cell in row {{
+                    cells.push(match (cell) {{ Option.Some(text) => text, Option.None => "NULL" }});
+                }}
+                print("  " + cells.join("|"));
+            }}
+        }},
+        Result.Err(e) => print("${{label}}: error: ${{e}}"),
+    }}
+}}
+
+fn main() -> int {{
+    let c = mysql.connect("127.0.0.1", {port}, "raylang", "secret", "demo").unwrap();
+    show("text", mysql.query_rows(c, "SELECT name, nota FROM alumnos", []));
+    show("prepared", mysql.query_rows(c, "SELECT name, nota, media, creado FROM t WHERE name = ?", ["echo"]));
+    show("no result set", mysql.query_rows(c, "INSERT INTO alumnos VALUES (1)", []));
+    show("no result set, prepared", mysql.query_rows(c, "INSERT INTO t (name) VALUES (?)", ["x"]));
+    show("error", mysql.query_rows(c, "BOOM", []));
+    // `query` no cambia: una sentencia sin filas sigue siendo un error ahí.
+    print(mysql.query(c, "INSERT INTO alumnos VALUES (1)", []));
+    mysql.disconnect(c);
+    0
+}}
+"#
+    );
+    std::fs::write(app.join("src/main.ray"), main).unwrap();
+    let expected = "text: [name, nota] 2 row(s)\n  ada|36\n  grace|NULL\nprepared: [name, nota, media, creado] 2 row(s)\n  echo|-5|2.5|2026-07-09 12:34:56\n  fixes|NULL|NULL|0000-00-00 00:00:00\nno result set: [] 0 row(s)\nno result set, prepared: [] 0 row(s)\nerror: error: mysql: la tabla no existe\nResult.Err(mysql: the query returns no rows; use exec)\n";
+    let (out_vm, _) = run(&app, &[]);
+    assert_eq!(out_vm, expected, "VM");
+    let (out_interp, _) = run(&app, &["--interp"]);
+    assert_eq!(out_interp, expected, "intérprete");
+
+    let pool_main = format!(
+        r#"import db/mysql;
+
+fn main() -> int {{
+    let p = mysql.pool("127.0.0.1", {port}, "raylang", "secret", "demo", 1);
+    match (mysql.pool_query_rows(p, "SELECT name, nota FROM alumnos", [])) {{
+        Result.Ok(rows) => print("${{rows.columns.join(",")}} ${{rows.rows.len()}} ${{rows.rows[1][1].is_none()}}"),
+        Result.Err(e) => print(e),
+    }}
+    mysql.pool_close(p);
+    0
+}}
+"#
+    );
+    std::fs::write(app.join("src/main.ray"), pool_main).unwrap();
+    let (out_pool, _) = run(&app, &[]);
+    assert_eq!(out_pool, "name,nota 2 true\n", "pool, VM");
+}

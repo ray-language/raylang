@@ -550,7 +550,9 @@ fn collect_response_full(c: Conn) -> Result<Response, string> {
                 } else {
                     if (msg.mtype == 90) {
                         // 'Z' ReadyForQuery → fin de la ronda.
-                        return Result.Ok(Response { columns: columns, rows: rows, affected: affected });
+                        return Result.Ok(
+                            Response { columns: columns, rows: rows, affected: affected }
+                        );
                     }
                     if (msg.mtype == 84) {
                         // 'T' RowDescription: llega antes de las filas, también si no hay ninguna.

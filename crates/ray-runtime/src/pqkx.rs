@@ -220,4 +220,31 @@ mod tests {
         assert!(p.kx_groups[1..].iter().any(|g| g.name() == NamedGroup::X25519));
         assert_eq!(p.kx_groups.len(), rustls::crypto::ring::default_provider().kx_groups.len() + 1);
     }
+
+    /// Medición a mano: `cargo test -p ray-runtime --release --features tls pqkx -- --ignored --nocapture`.
+    #[test]
+    #[ignore]
+    fn measure_the_exchange() {
+        const ROUNDS: u32 = 2000;
+        for (label, group) in [("hybrid", &X25519MlKem768 as &dyn SupportedKxGroup), ("x25519", classical())] {
+            let start = std::time::Instant::now();
+            let mut shares = Vec::new();
+            for _ in 0..ROUNDS {
+                shares.push(group.start().unwrap());
+            }
+            let generated = start.elapsed();
+            let start = std::time::Instant::now();
+            let mut replies = Vec::new();
+            for share in &shares {
+                replies.push(group.start_and_complete(share.pub_key()).unwrap());
+            }
+            let server = start.elapsed();
+            let start = std::time::Instant::now();
+            for (share, reply) in shares.into_iter().zip(&replies) {
+                share.complete(&reply.pub_key).unwrap();
+            }
+            let completed = start.elapsed();
+            println!("{label}: client {:?} server {:?}", (generated + completed) / ROUNDS, server / ROUNDS);
+        }
+    }
 }

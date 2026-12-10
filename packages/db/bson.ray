@@ -58,7 +58,10 @@ pub enum Bson {
     /// A document that is ALREADY encoded (the bytes `encode` returns), for ENCODING only: it is
     /// embedded as it is, as a sub-document (type 0x03), without decoding and encoding it again —
     /// what a writer that encodes each row once and then batches them needs (db 0.10.1, raycdc
-    /// #471). Decoding never yields it: a sub-document comes back as `Doc`.
+    /// #471). Decoding never yields it: a sub-document comes back as `Doc`. The bytes must be ONE
+    /// whole encoded document: with anything else `encode` aborts the program (it returns
+    /// `bytes`, it has no other way out); `encode_checked` and `check` return an `Err` instead,
+    /// and so do the `db/mongo` operations.
     Raw(bytes),
 }
 
@@ -240,9 +243,82 @@ fn enc_doc(fields: [Field]) -> bytes {
     bytesbuilder.build(out)
 }
 
-/// Encodes a document (a list of fields) as BSON bytes.
+/// Encodes a document (a list of fields) as BSON bytes. A value that cannot be encoded — a `Raw`
+/// that is not one encoded document, an `ObjectId` that is not 12 bytes, a `Decimal128` that is
+/// not 16, a binary subtype outside 0..255 — ABORTS the program: use `encode_checked` when the
+/// values come from outside your code.
 pub fn encode(fields: [Field]) -> bytes {
     enc_doc(fields)
+}
+
+/// Like `encode`, but a value that cannot be encoded is an `Err` naming the field instead of
+/// aborting the program (db 0.12.0, raycdc #476).
+pub fn encode_checked(fields: [Field]) -> Result<bytes, string> {
+    let _ = check(fields)?;
+    Result.Ok(enc_doc(fields))
+}
+
+/// Says whether `encode` can encode the document: `Ok` if so, `Err` with the first value it
+/// would abort on (and the path of its field) otherwise. It does not encode anything.
+pub fn check(fields: [Field]) -> Result<int, string> {
+    check_fields(fields, "")
+}
+
+/// Says whether `b` has the shape of ONE encoded document (its declared length is its real
+/// length and it ends in the terminator): what `Raw` and a document sequence need.
+pub fn is_encoded_document(b: bytes) -> bool {
+    if (b.len() < 5) {
+        return false;
+    }
+    let declared = b[0] | b[1] << 8 | b[2] << 16 | b[3] << 24;
+    declared == b.len() && b[b.len() - 1] == 0
+}
+
+fn check_fields(fields: [Field], path: string) -> Result<int, string> {
+    for f in fields {
+        let _ = check_value(f.value, if (path == "") { f.name } else { path + "." + f.name })?;
+    }
+    Result.Ok(0)
+}
+
+// Las mismas condiciones por las que `enc_value` aborta, como `Err` con la ruta del campo.
+fn check_value(v: Bson, path: string) -> Result<int, string> {
+    return match (v) {
+        Bson.Doc(fields) => check_fields(fields, path),
+        Bson.Arr(items) => {
+            var i = 0;
+            while (i < items.len()) {
+                let _ = check_value(items[i], path + "." + to_string(i))?;
+                i = i + 1;
+            }
+            Result.Ok(0)
+        },
+        Bson.Raw(b) => if (is_encoded_document(b)) {
+            Result.Ok(0)
+        } else {
+            Result.Err(
+                "bson: field '${path}': Raw must hold one encoded document (${b.len()} bytes given)"
+            )
+        },
+        Bson.ObjectId(b) => if (b.len() == 12) {
+            Result.Ok(0)
+        } else {
+            Result.Err("bson: field '${path}': an ObjectId has 12 bytes, not ${b.len()}")
+        },
+        Bson.Decimal128(b) => if (b.len() == 16) {
+            Result.Ok(0)
+        } else {
+            Result.Err("bson: field '${path}': a Decimal128 has 16 bytes, not ${b.len()}")
+        },
+        Bson.BinSub(subtype, _) => if (subtype >= 0 && subtype <= 255) {
+            Result.Ok(0)
+        } else {
+            Result.Err(
+                "bson: field '${path}': a binary subtype is one octet (0..255), not ${subtype}"
+            )
+        },
+        _ => Result.Ok(0),
+    };
 }
 
 // ── Decodificación ───────────────────────────────────────────────────────────

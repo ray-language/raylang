@@ -596,3 +596,120 @@ fn mongo_tls_connection_and_encrypted_find() {
     assert_eq!(run_tls(&app, &[]), EXPECTED_TLS, "VM");
     assert_eq!(run_tls(&app, &["--interp"]), EXPECTED_TLS, "intérprete");
 }
+
+// --- raycdc #476 y #477 (db 0.12.0) ---
+
+fn project_with(base: &std::path::Path, main: &str) -> std::path::PathBuf {
+    let db = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("packages/db");
+    let app = base.join("app");
+    std::fs::create_dir_all(app.join("src")).unwrap();
+    std::fs::write(
+        app.join("ray.toml"),
+        format!("[package]\nname = \"app\"\nversion = \"0.1.0\"\n\n[dependencies]\ndb = \"path:{}\"\n", db.display()),
+    )
+    .unwrap();
+    std::fs::write(app.join("src/main.ray"), main).unwrap();
+    app
+}
+
+/// #476: un `Bson.Raw` que no es un documento ya no aborta el programa desde `mongo.insert` ni
+/// `run_command_seq` (devuelven `Err` y no envían nada); `bson.encode_checked` y `bson.check`
+/// dicen qué campo falla; `mongo.write_error` saca el primer `writeErrors` de una respuesta.
+#[test]
+fn mongo_a_malformed_raw_is_an_error_and_write_errors_are_reachable() {
+    let base = std::env::temp_dir().join("ray_mongo_raw_cli");
+    let _ = std::fs::remove_dir_all(&base);
+    let port = launch_server();
+    let main = format!(
+        r#"import db/mongo;
+import db/bson;
+
+fn main() -> int {{
+    let good = bson.encode([bson.field("a", bson.Bson.Int(1))]);
+    print(bson.is_encoded_document(good));
+    print(bson.is_encoded_document(b"\x01\x02"));
+    print(bson.check([bson.field("ok", bson.Bson.Raw(good))]));
+    let bad = [bson.field("_id", bson.Bson.Int32(9)), bson.field("sub", bson.Bson.Doc([bson.field("inner", bson.Bson.Raw(b"\x01\x02"))]))];
+    print(bson.check(bad));
+    print(bson.encode_checked(bad).is_err());
+    print(bson.check([bson.field("list", bson.Bson.Arr([bson.Bson.Null, bson.Bson.ObjectId(b"short")]))]));
+    print(bson.encode_checked([bson.field("a", bson.Bson.Raw(good))]).unwrap().len() == bson.encode([bson.field("a", bson.Bson.Raw(good))]).len());
+
+    let c = mongo.connect("127.0.0.1", {port}, "raylang", "secret", "test", "clientnonce123456").unwrap();
+    print(mongo.insert(c, "t", [bad]));
+    let cmd = [bson.field("insert", bson.Bson.Str("t"))];
+    print(mongo.run_command_seq(c, cmd, "documents", [good, b"\x01\x02"]).is_ok());
+    match (mongo.run_command_seq(c, cmd, "documents", [good, b"\x01\x02"])) {{
+        Result.Ok(_) => print("no debería"),
+        Result.Err(e) => print(e),
+    }}
+    // La conexión no quedó a medias: nada se envió.
+    print(mongo.find(c, "alumnos", []).is_ok());
+    mongo.disconnect(c);
+
+    let clean = [bson.field("n", bson.Bson.Int(1)), bson.field("ok", bson.Bson.Double(1.0))];
+    print(mongo.write_error(clean));
+    let failed = [
+        bson.field("n", bson.Bson.Int(0)),
+        bson.field("writeErrors", bson.Bson.Arr([bson.Bson.Doc([bson.field("index", bson.Bson.Int(0)), bson.field("errmsg", bson.Bson.Str("E11000 duplicate key"))])])),
+        bson.field("ok", bson.Bson.Double(1.0))
+    ];
+    print(mongo.write_error(failed));
+    0
+}}
+"#
+    );
+    let app = project_with(&base, &main);
+    let expected = "true\nfalse\nResult.Ok(0)\n\
+Result.Err(bson: field 'sub.inner': Raw must hold one encoded document (2 bytes given))\n\
+true\n\
+Result.Err(bson: field 'list.1': an ObjectId has 12 bytes, not 5)\n\
+true\n\
+Result.Err(mongo: bson: field 'documents.0.sub.inner': Raw must hold one encoded document (2 bytes given))\n\
+false\n\
+mongo: document 1 of the 'documents' sequence is not an encoded document (2 bytes given)\n\
+true\n\
+Option.None\n\
+Option.Some(mongo: E11000 duplicate key)\n";
+    assert_eq!(run(&app, &[]), expected, "VM");
+    assert_eq!(run(&app, &["--interp"]), expected, "intérprete");
+}
+
+/// #477: contra un servidor que acepta y calla, `connect_timeout` vuelve con error en su plazo
+/// (cubre el `hello`, no solo el connect de TCP); contra el servidor de juguete, conecta.
+#[test]
+fn mongo_connect_timeout_gives_up_on_a_silent_server() {
+    let silent = TcpListener::bind("127.0.0.1:0").expect("bind");
+    let silent_port = silent.local_addr().unwrap().port();
+    thread::spawn(move || {
+        let mut held = Vec::new();
+        for s in silent.incoming().flatten() {
+            held.push(s);
+        }
+    });
+    let port = launch_server();
+    let base = std::env::temp_dir().join("ray_mongo_timeout_cli");
+    let _ = std::fs::remove_dir_all(&base);
+    let main = format!(
+        r#"import db/mongo;
+import std/time;
+
+fn main() -> int {{
+    match (mongo.connect_timeout("127.0.0.1", {port}, "raylang", "secret", "test", "clientnonce123456", 5000)) {{
+        Result.Ok(c) => {{ print("connected ${{mongo.socket(c) > 0}}"); mongo.disconnect(c); }},
+        Result.Err(e) => print("no debería: " + e),
+    }}
+    let start = time.now();
+    match (mongo.connect_auth_timeout("127.0.0.1", {silent_port}, "raylang", "secret", "admin", "test", "clientnonce123456", 300)) {{
+        Result.Ok(_) => print("connected"),
+        Result.Err(e) => print("error: ${{e}}"),
+    }}
+    let elapsed = time.now() - start;
+    print("in time: ${{elapsed >= 250 && elapsed < 3000}}");
+    0
+}}
+"#
+    );
+    let app = project_with(&base, &main);
+    assert_eq!(run(&app, &[]), "connected true\nerror: read timeout\nin time: true\n", "VM");
+}

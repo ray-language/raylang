@@ -252,6 +252,33 @@ mod imp {
             }
         }
 
+        /// Conduce el handshake pendiente esperando readiness en WouldBlock. `timeout_ms > 0` lo
+        /// acota; vencido → `ErrorKind::TimedOut`. Es la espera a que el peer conteste, así que
+        /// quien llama le pasa el plazo de LECTURA del handle: el runtime emitido lo hace antes de
+        /// la primera escritura, que es la que conduce el handshake tras `tls_upgrade`. Separado
+        /// de la escritura para que cada plazo acote lo suyo (el de lectura, el saludo; el de
+        /// escritura, cifrar y vaciar los datos).
+        pub fn handshake_wait(&mut self, timeout_ms: i64) -> std::io::Result<()> {
+            let deadline = if timeout_ms > 0 {
+                Some(std::time::Instant::now() + std::time::Duration::from_millis(timeout_ms as u64))
+            } else {
+                None
+            };
+            while self.is_handshaking() {
+                match self.complete_io_once() {
+                    Ok(()) => {}
+                    Err(e)
+                        if e.kind() == std::io::ErrorKind::WouldBlock
+                            || e.kind() == std::io::ErrorKind::Interrupted =>
+                    {
+                        self.wait_ready(deadline)?;
+                    }
+                    Err(e) => return Err(e),
+                }
+            }
+            Ok(())
+        }
+
         /// Como [`TlsStream::write_all`], esperando readiness en WouldBlock, sin plazo.
         pub fn write_all_wait(&mut self, data: &[u8]) -> std::io::Result<()> {
             self.write_all_wait_timeout(data, 0)

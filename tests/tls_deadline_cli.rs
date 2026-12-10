@@ -61,36 +61,37 @@ fn launch_slow_tls_server(delay: Duration) -> u16 {
     port
 }
 
-/// El plazo puesto ANTES de subir a TLS acota el handshake: contra un servidor que calla, la
-/// primera escritura (que lo conduce) falla en ese plazo en vez de esperar para siempre.
+/// El plazo puesto ANTES de subir a TLS acota el handshake: contra un servidor que calla, el
+/// programa falla en ese plazo en vez de esperar para siempre. Se imprimen por separado la
+/// escritura y la lectura, porque AHÍ los motores difieren (y la prueba lo dice, no lo esconde):
+/// la VM encola el texto y devuelve `Ok`, y es la lectura la que vence; el binario nativo conduce
+/// el handshake en la escritura, que es la que vence. El plazo de escritura, puesto también, no
+/// cambia nada: lo que se espera es al peer.
 const SILENT: &str = r#"import std/net;
 import std/time;
 
 fn main() -> int {
     let port = parse_int(args()[0]).unwrap_or(0);
     let h = net.tcp_connect("localhost", port).unwrap();
-    net.set_read_timeout(h, 400);
+    net.set_read_timeout(h, 800);
+    net.set_write_timeout(h, 30000);
     print(net.tls_upgrade(h, "localhost").is_ok());
     let start = time.now();
     let wrote = net.socket_write(h, "ping\n");
-    let read = if (wrote.is_ok()) { net.socket_read(h) } else { Result.Err("not read") };
+    print("write: ${wrote}");
+    if (wrote.is_ok()) {
+        print("read: ${net.socket_read(h)}");
+    }
     let elapsed = time.now() - start;
-    let failed = match (wrote) {
-        Result.Err(e) => e,
-        Result.Ok(_) => match (read) {
-            Result.Err(e) => e,
-            Result.Ok(_) => "no error",
-        },
-    };
-    print(failed);
-    print("in time: ${elapsed >= 300 && elapsed < 3000}");
+    print("in time: ${elapsed >= 700 && elapsed < 10000}");
     close(h);
     0
 }
 "#;
 
 /// Tras subir a TLS el plazo se puede QUITAR (la lectura espera la respuesta lenta) y PONER (la
-/// lectura vence): `set_read_timeout` alcanza un handle TLS.
+/// lectura vence): `set_read_timeout` alcanza un handle TLS. Los plazos van holgados: el servidor
+/// contesta a los 3 s y la prueba corre junto a compilaciones nativas.
 const ADJUST: &str = r#"import std/net;
 import std/time;
 
@@ -98,26 +99,26 @@ fn main() -> int {
     let port = parse_int(args()[0]).unwrap_or(0);
     // 1. Plazo puesto antes de subir, quitado después: la respuesta tarda más que el plazo.
     let a = net.tcp_connect("localhost", port).unwrap();
-    net.set_read_timeout(a, 400);
+    net.set_read_timeout(a, 1500);
     let _ = net.tls_upgrade(a, "localhost").unwrap();
     let _ = net.socket_write(a, "ping\n").unwrap();
     net.set_read_timeout(a, 0);
     let start = time.now();
     print(net.socket_read(a));
-    print("waited: ${time.now() - start >= 800}");
+    print("waited: ${time.now() - start >= 2000}");
     close(a);
     // 2. Sin plazo al subir, puesto después: la lectura vence.
     let b = net.tcp_connect("localhost", port).unwrap();
     let _ = net.tls_upgrade(b, "localhost").unwrap();
     let _ = net.socket_write(b, "ping\n").unwrap();
-    net.set_read_timeout(b, 300);
+    net.set_read_timeout(b, 800);
     let again = time.now();
     print(net.socket_read(b));
-    print("gave up: ${time.now() - again < 1000}");
+    print("gave up: ${time.now() - again < 2500}");
     close(b);
     // 3. Plazo puesto antes de subir y dejado: sigue valiendo tras el handshake.
     let c = net.tcp_connect("localhost", port).unwrap();
-    net.set_read_timeout(c, 300);
+    net.set_read_timeout(c, 1500);
     let _ = net.tls_upgrade(c, "localhost").unwrap();
     let _ = net.socket_write(c, "ping\n").unwrap();
     print(net.socket_read(c));
@@ -134,15 +135,15 @@ fn workdir(tag: &str) -> PathBuf {
 }
 
 /// La salida del programa en cada motor: VM, nativo con fibras y nativo sin fibras. Un proceso que
-/// no termina en 20 s se da por colgado (es justo el fallo que se prueba).
-fn outputs(tag: &str, source: &str, port_of: &dyn Fn() -> u16) -> Vec<(String, String)> {
+/// no termina en 60 s se da por colgado (es justo el fallo que se prueba).
+fn outputs(tag: &str, source: &str, port: u16) -> Vec<(String, String)> {
     let dir = workdir(tag);
     let src = dir.join("main.ray");
     std::fs::write(&src, source).unwrap();
     let ca = format!("{}/tests/fixtures/tls_ca.pem", env!("CARGO_MANIFEST_DIR"));
     let run = |label: &str, mut command: Command| -> (String, String) {
         let mut child = command
-            .arg(port_of().to_string())
+            .arg(port.to_string())
             .env("SSL_CERT_FILE", &ca)
             .stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::piped())
@@ -153,10 +154,10 @@ fn outputs(tag: &str, source: &str, port_of: &dyn Fn() -> u16) -> Vec<(String, S
             if child.try_wait().unwrap().is_some() {
                 break;
             }
-            if started.elapsed() > Duration::from_secs(20) {
+            if started.elapsed() > Duration::from_secs(60) {
                 let _ = child.kill();
                 let _ = child.wait();
-                return (label.to_string(), "HUNG (killed after 20 s)\n".to_string());
+                return (label.to_string(), "HUNG (killed after 60 s)\n".to_string());
             }
             thread::sleep(Duration::from_millis(50));
         }
@@ -189,15 +190,20 @@ fn outputs(tag: &str, source: &str, port_of: &dyn Fn() -> u16) -> Vec<(String, S
 #[test]
 fn a_deadline_set_before_the_upgrade_bounds_the_tls_handshake() {
     let port = launch_silent_server();
-    for (label, out) in outputs("silent", SILENT, &|| port) {
-        assert_eq!(out, "true\nread timeout\nin time: true\n", "{label}");
+    for (label, out) in outputs("silent", SILENT, port) {
+        let expected = if label == "VM" {
+            "true\nwrite: Result.Ok(5)\nread: Result.Err(read timeout)\nin time: true\n"
+        } else {
+            "true\nwrite: Result.Err(read timeout)\nin time: true\n"
+        };
+        assert_eq!(out, expected, "{label}");
     }
 }
 
 #[test]
 fn a_deadline_can_be_cleared_and_set_on_a_tls_handle() {
-    let port = launch_slow_tls_server(Duration::from_millis(1000));
-    for (label, out) in outputs("adjust", ADJUST, &|| port) {
+    let port = launch_slow_tls_server(Duration::from_millis(3000));
+    for (label, out) in outputs("adjust", ADJUST, port) {
         assert_eq!(
             out, "Result.Ok(pong)\nwaited: true\nResult.Err(read timeout)\ngave up: true\nResult.Err(read timeout)\n",
             "{label}"

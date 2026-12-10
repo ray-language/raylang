@@ -5143,6 +5143,17 @@ Linux queda fuera: no hay un equivalente de escritorio para una app sin privileg
 autentica para acciones del sistema, no para una app).
 
 
+## Nativo: una escritura TLS espera el handshake; la VM encola y devuelve `Ok` (dic 2026) — DIFERENCIA, sin cerrar
+
+Tras `tls_connect`/`tls_upgrade`, la primera `socket_write` en la VM encola el texto en rustls
+(hasta 64 KiB) y devuelve `Ok` sin esperar al peer; en el binario nativo conduce el handshake
+entero antes de volver. Con todo bien no se nota. Con un fallo del handshake (servidor que
+calla y vence el plazo, certificado inválido), el error lo devuelve la LECTURA en la VM y la
+ESCRITURA en el nativo. Mismo texto, otra llamada (DESIGN §534; `tests/tls_deadline_cli.rs` lo
+deja escrito). Cerrarlo: que el nativo encole como la VM mientras negocia, con el mismo tope.
+También: `tls_peer_cert`, `tls_alpn` y `tls_peer_chain` conducen el handshake con un tope fijo
+de 10 s en vez del plazo de lectura del handle. Impacto: cambia qué llamada falla en nativo.
+
 ## Nativo: los plazos de un socket no sobreviven a `tls_upgrade` (dic 2026) — ARREGLADO (DESIGN §534)
 
 Visto en la revisión de db 0.12.0 (DESIGN §533) y reproducido. `net.set_read_timeout(h, ms)`

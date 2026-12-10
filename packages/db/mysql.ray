@@ -591,11 +591,11 @@ fn handshake(
         // SSLRequest en claro (sigue la secuencia: handshake=0, SSLRequest=1, respuesta=2);
         // después el MISMO socket sube a TLS y el resto de la sesión va cifrado.
         let _ = write_packet(c, pre)?;
-        // El plazo se QUITA antes de `tls_upgrade` y se vuelve a poner después: en un binario nativo sin
-        // fibras `set_read_timeout` no alcanza un handle TLS, así que un plazo puesto antes de subir
-        // ya no se podría quitar y se quedaría en la sesión (una consulta lenta fallaría a los
-        // `timeout_ms`). El precio: en un nativo el handshake TLS y lo que sigue quedan sin acotar
-        // (IDEAS: los plazos de un socket no sobreviven a `tls_upgrade`). La VM lo acota todo.
+        // El plazo se QUITA antes de `tls_upgrade` y se vuelve a poner después: es el orden que
+        // funciona también con raylang 1.27.132, que este paquete admite. Ahí, en un binario nativo
+        // sin fibras, `set_read_timeout` no alcanzaba un handle TLS: un plazo puesto antes de subir
+        // ya no se podía quitar y se quedaba en la sesión. Desde la release siguiente el runtime
+        // conserva los plazos al subir a TLS (DESIGN §534) y los dos órdenes valen.
         if (timeout_ms > 0) {
             net.set_read_timeout(sock, 0);
         }

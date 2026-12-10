@@ -346,6 +346,10 @@ fn the_docs_say_what_spawn_fs_and_net_do() {
     assert!(doc("fs.is_dir").contains("Follows symlinks"));
     assert!(doc("net.socket_write_bytes").contains("`set_write_timeout` deadline passes"));
     assert!(doc("net.set_write_timeout").contains("fails with the stable error \"write timeout\""));
-    assert!(doc("net.set_read_timeout").contains("Reads only"));
+    // DESIGN §534: ya no es «solo lecturas» — acota también el handshake TLS, que puede ocurrir en
+    // la primera escritura.
+    let read_timeout = doc("net.set_read_timeout");
+    assert!(read_timeout.contains("It bounds reads, and the TLS handshake"));
+    assert!(read_timeout.contains("survives `tls_upgrade`"));
     assert!(doc("math.checked_mul").contains("or `None` if it overflows"));
 }

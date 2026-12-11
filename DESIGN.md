@@ -25326,3 +25326,26 @@ Medido en macOS con el repro del hallazgo (ms desde el arranque):
 A la entrada, igual: `fullscreen_starting true` a los 23 ms y `fullscreen true` 596 ms
 después. Con la pantalla bloqueada macOS abandona la entrada: `fullscreen_starting true` y, a
 los 41 ms, `fullscreen_starting false`, sin `fullscreen`.
+
+## 540. Paquete `db` 0.13.0: `Rows.types` (ray-sublime #585)
+
+`query_rows` daba los nombres de las columnas y no sus tipos, que los dos protocolos mandan en
+el mismo mensaje. Un visor los quiere en la cabecera y para alinear y ordenar. Se añade
+`types: [string]` a `db/rows.Rows`, como proponía el hallazgo, en vez de un `query_described`
+aparte: un solo camino, y leer `columns`/`rows` no cambia (solo rompe a quien construya un
+`Rows` a mano; de ahí el salto a 0.13.0).
+
+- **PostgreSQL**: el OID de tipo de la RowDescription, traducido con una tabla de los tipos
+  INTEGRADOS (sus OID son fijos entre versiones) y sus arreglos (`int4[]`). Un tipo del
+  usuario tiene un OID propio de cada base: `""`. Resolverlo pediría una consulta a `pg_type`
+  por cada resultado; no se hace.
+- **MySQL**: el código de tipo, el juego de caracteres (63 separa `blob` de `text` y
+  `varbinary` de `varchar`) y las banderas (UNSIGNED, ENUM, SET) de la definición de columna,
+  por los dos caminos (texto y preparado).
+- **SQLite**: `""`. SQLite tipa valores, no columnas; el tipo DECLARADO de una columna de
+  tabla existe (`sqlite3_column_decltype`) pero pide un primitivo nuevo del lenguaje. Queda
+  para cuando alguien lo pida.
+
+Comprobado contra PostgreSQL 16 y MySQL 8.4 reales (escalares, fechas, arreglos, un enum del
+usuario, las 19 columnas de una tabla de MySQL por los dos caminos) y en las pruebas con
+servidores guionizados.

@@ -8,6 +8,13 @@
 pub struct Rows {
     /// One name per column, in order: the alias, or the text the engine gives the expression.
     columns: [string],
+    /// One type per column, in the same order (db 0.13.0): the name the ENGINE gives it, in lower
+    /// case — `int4`, `numeric`, `timestamptz` from PostgreSQL; `int`, `decimal`, `varchar`,
+    /// `datetime`, `int unsigned` from MySQL — and `""` where it is not known: every column of
+    /// `db/sqlite` (SQLite types values, not columns), and a PostgreSQL type outside the built-in
+    /// ones (an enum, a domain, an extension's type). Enough to align and sort a table: do not
+    /// parse a value by it without checking.
+    types: [string],
     /// The rows: one `Option<string>` per cell, `None` for SQL `NULL` (what `query_opt` returns).
     /// The TEXT of a cell is the engine's: a binary value comes in each engine's own notation
     /// (`0x…` from MySQL, `\x…` from PostgreSQL, bare hexadecimal from SQLite), and numbers,

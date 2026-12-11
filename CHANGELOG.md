@@ -6,13 +6,20 @@ Todas las versiones notables de raylang. El formato sigue el espíritu de
 
 ## Sin publicar
 
+## 1.27.134 — 2026-12-11
+
+- **Paquete `db` 0.13.0 — `query_rows` da el tipo de cada columna** (ray-sublime #585): `Rows`
+  gana `types: [string]`, en el orden de `columns`: el nombre del tipo como lo da el motor
+  (`int4`, `numeric`, `timestamptz` en PostgreSQL; `int`, `bigint unsigned`, `decimal`,
+  `varchar`, `datetime` en MySQL), para la cabecera de una tabla y para alinear y ordenar.
+  `""` en `db/sqlite` y en un tipo de PostgreSQL que no es integrado. Quien construía un
+  `Rows` a mano tiene que añadir el campo; leer `columns` y `rows` no cambia.
 - **`std/ui`, macOS — evento `"fullscreen_starting"`** (ray-sublime #576): avisa cuando la
   ventana EMPIEZA a entrar o a salir de pantalla completa (`tag` `"true"`/`"false"`, el estado
   al que va), unos 650 ms antes del `"fullscreen"` del final. Los semáforos de una ventana
   `full_content` vuelven desde el primer fotograma de la salida, así que la página que les
   deja sitio se recoloca aquí. Si el sistema abandona la transición llega otro con el `tag`
   contrario. El evento `"fullscreen"` no cambia.
-
 - **`std/ui` — `system_appearance()`** (ray-sublime #577): `"light"` o `"dark"`, la apariencia
   del sistema en macOS, Windows y Linux. Se puede preguntar ANTES de abrir una ventana, para
   que el primer frame y la barra de título salgan con el esquema que toca (la página solo lo

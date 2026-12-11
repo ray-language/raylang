@@ -796,6 +796,9 @@ fn main() -> int {{
     let c = mysql.connect("127.0.0.1", {port}, "raylang", "secret", "demo").unwrap();
     show("text", mysql.query_rows(c, "SELECT name, nota FROM alumnos", []));
     show("prepared", mysql.query_rows(c, "SELECT name, nota, media, creado FROM t WHERE name = ?", ["echo"]));
+    // ray-sublime #585: el tipo de cada columna, del código de tipo de su definición.
+    print("types: ${{mysql.query_rows(c, "SELECT name, nota, media, creado FROM t WHERE name = ?", ["echo"]).unwrap().types.join(",")}}");
+    print("text types: ${{mysql.query_rows(c, "SELECT name, nota FROM alumnos", []).unwrap().types.join(",")}}");
     show("no result set", mysql.query_rows(c, "INSERT INTO alumnos VALUES (1)", []));
     show("no result set, prepared", mysql.query_rows(c, "INSERT INTO t (name) VALUES (?)", ["x"]));
     show("error", mysql.query_rows(c, "BOOM", []));
@@ -811,7 +814,7 @@ fn main() -> int {{
 "#
     );
     std::fs::write(app.join("src/main.ray"), main).unwrap();
-    let expected = "text: [name, nota] 2 row(s)\n  ada|36\n  grace|NULL\nprepared: [name, nota, media, creado] 2 row(s)\n  echo|-5|2.5|2026-07-09 12:34:56\n  fixes|NULL|NULL|0000-00-00 00:00:00\nno result set: [] 0 row(s)\nno result set, prepared: [] 0 row(s)\nerror: error: mysql: la tabla no existe\nbinary: [id, name, n] 2 row(s)\n  0xfffe0102|ada|7\n  0x61626364|grace|8\ntrue\nResult.Err(mysql: the query returns no rows; use exec)\n";
+    let expected = "text: [name, nota] 2 row(s)\n  ada|36\n  grace|NULL\nprepared: [name, nota, media, creado] 2 row(s)\n  echo|-5|2.5|2026-07-09 12:34:56\n  fixes|NULL|NULL|0000-00-00 00:00:00\ntypes: varchar,bigint,double,datetime\ntext types: varchar,varchar\nno result set: [] 0 row(s)\nno result set, prepared: [] 0 row(s)\nerror: error: mysql: la tabla no existe\nbinary: [id, name, n] 2 row(s)\n  0xfffe0102|ada|7\n  0x61626364|grace|8\ntrue\nResult.Err(mysql: the query returns no rows; use exec)\n";
     let (out_vm, _) = run(&app, &[]);
     assert_eq!(out_vm, expected, "VM");
     let (out_interp, _) = run(&app, &["--interp"]);

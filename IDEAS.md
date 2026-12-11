@@ -8,6 +8,19 @@
 > Las features ya comprometidas (tipos suma, genéricos, `Result`/`?`, UFCS,
 > pipelines, stdlib) viven en [DESIGN.md](DESIGN.md) §2 y §10, no aquí.
 
+## Dos propuestas que dejan los hallazgos #580 y #582 (dic 2026) — sin decidir
+
+- **Trabajo bloqueante fuera del hilo del scheduler** (ray-sublime #582). Una consulta larga
+  de `db/sqlite` retiene su hilo: en nativo, las fibras que caen en su cola esperan con ella.
+  Opciones: que las llamadas de sqlite vayan al pool de bloqueantes (como `process.run` y los
+  `extern … blocking`), o un `spawn_blocking(f)` general. Lo primero cambia el coste de cada
+  consulta corta (un salto de hilo); lo segundo es superficie nueva. Impacto: aditivo.
+- **Que el proyecto del archivo mande sobre el del directorio actual** (ray-sublime #580).
+  Hoy manda el `ray.toml` de encima del cwd (M366, deliberado: un archivo suelto dentro de
+  un proyecto es un módulo de ese proyecto). Un editor que lanza `ray run <archivo>` desde
+  otra carpeta espera lo contrario. Cambiarlo rompe el uso actual; alternativa aditiva: un
+  flag `--project <dir>`. Rodeo documentado: `ray run <dir>` o correr desde dentro.
+
 ## Resumen de impacto
 
 > ⚠️ **Esta tabla es un registro histórico de clasificación**, no el estado del proyecto. Se escribió

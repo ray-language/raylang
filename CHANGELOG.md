@@ -6,6 +6,18 @@ Todas las versiones notables de raylang. El formato sigue el espíritu de
 
 ## Sin publicar
 
+- **`std/ui`, Linux — la marca de un item de menú es del programa, como en macOS y Windows**
+  (ray-sublime #575): un clic en un item con marca la invertía en pantalla (lo hace GTK) sin
+  que el programa lo hubiera pedido, y la siguiente llamada a `set_menu_item` sobre otro item
+  la «devolvía». Ahora un clic solo emite el evento `"menu"`, en las tres plataformas; la
+  marca cambia cuando el programa llama a `set_menu_item`. Quien ya la fijaba en respuesta al
+  evento no nota nada.
+- **Documentado** (ray-sublime #578, #580, #582): `set_menu_item` alcanza los items de dentro
+  de un submenú, a cualquier profundidad; qué proyecto usa `ray run <archivo>` cuando el
+  archivo es de un proyecto anidado (MANUAL y `llms.txt`; la regla ya estaba en REFERENCE); y
+  que una consulta larga de `db/sqlite` retiene su hilo del scheduler en vez de aparcar la
+  fibra (paquete `db` 0.12.2, solo documentación).
+
 ## 1.27.133 — 2026-12-11
 
 - **TLS en la VM — una escritura ya no se queda en cola esperando una lectura**: tras

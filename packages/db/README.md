@@ -288,6 +288,16 @@ fn main() -> int {
   como un script de migración, y descarta las filas de un `PRAGMA` o `SELECT`; con parámetros
   exige una sola y lo comprueba antes de ejecutar nada. Antes corría solo la primera y devolvía
   `Ok`. Si una falla, las anteriores quedan aplicadas: envuelve el script en `BEGIN; …; COMMIT;`.
+- **Una consulta larga retiene su hilo** (ray-sublime #582): `query`, `exec` y las demás corren
+  dentro de SQLite hasta que vuelve; la fibra NO se aparca mientras tanto (solo se aparca la
+  espera de un candado, abajo). Las fibras de los otros hilos del scheduler siguen; las que
+  estén en la cola del MISMO hilo esperan a la consulta, y con un solo hilo
+  (`RAYLANG_THREADS=1`, `--deterministic`) esperan todas. Medido con una consulta de 0,8 s y
+  seis triviales lanzadas a la vez: en la VM las seis acaban al momento; en un binario nativo,
+  según el reparto, entre cero y cuatro acaban con la lenta. No hay API para sacar una llamada
+  del hilo: un servicio que corre SQL ajeno y debe seguir atento mantiene su bucle en una
+  fibra que no hace SQL y acota lo que una consulta puede hacer (un `LIMIT`, o un proceso hijo
+  para las pesadas).
 - **Esperar un candado** (0.11.0, rayhotel #491): cuando otra conexión tiene el candado de
   escritura, la llamada REINTENTA hasta el plazo de la conexión — 5 s por defecto;
   `sqlite.busy_timeout(c, ms)` o el habitual `exec(c, "PRAGMA busy_timeout = 2000", [])` lo

@@ -25239,3 +25239,29 @@ dentro de la lanzada, parámetro de tipo función). La queja de fondo es CUÁNDO
 
 Queda para otro paso: el mismo aviso en el editor (LSP), que pide llevar la posición del
 motivo como dato y no como texto.
+
+## 537. `std/ui` en Linux: la marca de un item es del programa (ray-sublime #575), y tres notas de documentación
+
+**#575.** Un `GtkCheckMenuItem` invierte su marca al activarse; macOS y Windows no tocan la
+marca con un clic. raylang guarda la marca que puso el programa (el spec) y reconstruye las
+barras desde ella, así que en Linux lo dibujado y lo guardado se separaban: el usuario veía
+quitarse una marca que volvía en la siguiente reconstrucción. Dos salidas: que lo guardado
+siga al clic (Linux se comportaría distinto a las otras dos) o que el clic no cambie lo
+dibujado. Se elige la segunda: `restore_check`, llamada desde el `activate` del clic —el
+manejador de clase de GTK ya invirtió la marca—, repone la del spec bajo `SETTING_CHECK`. El
+contrato queda igual en las tres plataformas y escrito en la doc de `set_menu_item`: la marca
+es del programa; un clic solo emite `"menu"`.
+
+Comprobado a la vista en la VM de Linux (GTK bajo Xwayland, xdotool + captura por GDK) con el
+repro del hallazgo y una variante en la que el programa no toca nada tras el clic: antes, el
+item salía desmarcado al reabrir el menú; ahora sigue marcado. No hay prueba automática: el
+CI no tiene dónde dibujar un menú de GTK.
+
+**#578, #580, #582 (documentación).** `set_menu_item` busca el tag en todo el árbol (lo hace
+`MenuItemSpec::each_mut`, recursivo, en las tres plataformas). La regla de qué proyecto usa un
+comando ya estaba en REFERENCE y en `llms.txt`; se añade al MANUAL y se dice cómo correr un
+archivo de un proyecto anidado. Y `db/sqlite`: una consulta corre dentro de SQLite en el hilo
+del scheduler que la llamó, sin aparcar la fibra; medido en la VM, con un solo hilo y en
+nativo (README del paquete). Lo que el hallazgo propone además —mandar las consultas al pool
+de bloqueantes, o un `spawn_blocking` general; y que el proyecto del archivo mande sobre el
+del directorio actual— queda en IDEAS.

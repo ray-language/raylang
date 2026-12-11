@@ -6,6 +6,14 @@ Todas las versiones notables de raylang. El formato sigue el espíritu de
 
 ## Sin publicar
 
+- **TLS en la VM — lo que escribe un programa que no lee ya llega**: tras `net.tls_connect` o
+  `net.tls_upgrade`, `socket_write` devolvía `Ok` con el texto en cola y el handshake solo
+  avanzaba en una lectura; un programa que escribía y cerraba sin leer (un emisor de registros o
+  de métricas, un webhook del que no se lee la respuesta) no entregaba nada bajo `ray run`.
+  Ahora la escritura completa el handshake antes de escribir, como el binario nativo. Contra un
+  servidor que calla, el `"read timeout"` lo devuelve esa escritura (antes, la lectura
+  siguiente): los motores hacen ya lo mismo.
+
 - **Binario nativo — los plazos de un socket sobreviven a `net.tls_upgrade`**: un
   `net.set_read_timeout` puesto antes de subir a TLS se perdía en silencio (con fibras) o ya no
   se podía quitar ni cambiar (sin fibras), y un servidor que aceptaba el TLS y callaba dejaba el

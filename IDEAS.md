@@ -5143,7 +5143,25 @@ Linux queda fuera: no hay un equivalente de escritorio para una app sin privileg
 autentica para acciones del sistema, no para una app).
 
 
-## VM: un cliente TLS que escribe y cierra sin leer PIERDE los datos (dic 2026) — BUG, sin arreglar
+## TLS: `close` corta la sesión sin despedirse y puede tirar lo recién escrito (dic 2026) — sin decidir
+
+Visto al arreglar la escritura TLS de la VM (DESIGN §535), en TODOS los motores. `close(h)` de
+una sesión TLS suelta el socket sin más: no manda `close_notify`, no hace `shutdown` de
+escritura y no lee lo que queda por llegar. Un cliente que escribe y cierra EN EL ACTO pierde
+los datos una parte de las veces (medido contra un servidor de Python en local, ocho intentos:
+el binario nativo entregó en cuatro). La causa es TCP: en TLS 1.3 el servidor manda sus
+tickets de sesión tras el handshake; si llegan cuando el cliente ya cerró, el sistema del
+cliente contesta con un RST, y el RST puede tirar en el servidor lo que aún no había leído.
+Esperar antes de cerrar lo evita (es lo que hace la prueba), y leer la respuesta también.
+
+Opciones: (a) que `net.shutdown_write(h)` valga para TLS (hoy «solo TCP»): `close_notify` más
+el FIN, y el programa lee hasta el fin de conexión antes de cerrar — explícito, sin esperas
+ocultas; (b) un cierre con gracia automático: `close` manda `close_notify`, cierra la
+escritura y deja el socket a un recolector que lo vacía hasta el fin de conexión o un tope,
+y el proceso espera a ese recolector al salir. (a) es pequeño; (b) cambia cuánto tarda un
+`close` y una salida. Impacto: aditivo en (a); de comportamiento en (b).
+
+## VM: un cliente TLS que escribe y cierra sin leer PIERDE los datos (dic 2026) — ARREGLADO (DESIGN §535)
 
 Visto al revisar los plazos tras `tls_upgrade` (DESIGN §534) y reproducido con la 1.27.132:
 
@@ -5166,10 +5184,8 @@ se lee la respuesta) ejecutado con `ray run`. Con un `socket_read` después func
 Efecto asociado: contra un servidor que calla, el `read timeout` lo devuelve la lectura en la
 VM y la escritura en el nativo (MANUAL lo dice).
 
-Arreglo a estudiar: que la escritura de la VM aparque la fibra hasta completar el handshake,
-como el nativo (acotada por el plazo de lectura del handle, o el de escritura); o, como mínimo,
-que `close` de una sesión con texto encolado conduzca el handshake y lo vacíe, con tope.
-También: `tls_peer_cert`, `tls_alpn` y `tls_peer_chain` usan un tope fijo de 10 s en vez del
+Hecho lo primero: la escritura de la VM aparca la fibra hasta completar el handshake, como el
+nativo, con la misma regla de plazos. Queda de esta entrada: `tls_peer_cert`, `tls_alpn` y `tls_peer_chain` usan un tope fijo de 10 s en vez del
 plazo del handle, y WebSocket, HTTP/2 y gRPC escriben primero tras `tls_connect` sin plazo de
 lectura. Impacto: cambia cuándo vuelve la primera escritura TLS en la VM.
 

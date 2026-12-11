@@ -25175,7 +25175,14 @@ FIBRA que escribe, con instantes absolutos fijados al aparcar por primera vez. E
 intérprete, como en el nativo sin fibras, los plazos son los del socket —por operación— y el
 de escritura se presta al `recv` del handshake.
 
-**Revisión (una tanda, diez hallazgos, comprobados uno a uno).** La primera versión guardaba
+**Revisión (dos tandas, diez hallazgos cada una, comprobados uno a uno).** De la segunda:
+`std/update` armaba su plazo después de escribir y en la VM habría esperado sin límite a un
+servidor que calla en el handshake (ahora lo arma antes); el plazo de escritura no cortaba el
+envío de los datos si el peer dejaba de leer (el giro de `tls_flush_writes` ya lo consulta);
+un fallo del handshake no enviaba la alerta fatal; `socket_write` y `socket_write_bytes`
+seguían diciendo que el plazo de lectura no les afecta. Lo que no nace de este arco queda en
+IDEAS («flecos»): el 408 del webserver que espera otro plazo, las lecturas que renuevan el
+plazo, `is_nonblocking` en los handles h2 y el registro tomado durante los giros. De la primera: La primera versión guardaba
 la espera por HANDLE: recalculaba el plazo en cada re-aparcado y reutilizaba la marca de
 lectura vencida. Reproducido con un servidor que gotea un octeto cada 300 ms: la escritura de
 la VM no volvía nunca (el nativo con fibras cortaba a los 800 ms). Y una fibra lectora del

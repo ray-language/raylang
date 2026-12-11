@@ -70,7 +70,7 @@ pub(super) struct Fiber {
     /// sus instantes son absolutos y sobreviven a los re-aparcados. `Some` solo mientras la fibra
     /// está aparcada por eso; al vencer, el scheduler NO marca el handle (la marca es de las
     /// lecturas): la escritura re-ejecutada ve su propio plazo vencido.
-    pub(super) tls_wait: Option<crate::builtins::HandshakeWait>,
+    pub(super) tls_wait: Option<Box<crate::builtins::HandshakeWait>>,
 }
 
 /// Un `try_call` en vuelo (M97.2): a dónde volver si su cuerpo falla.
@@ -550,14 +550,20 @@ impl<'a> Vm<'a> {
     /// y aparca con [`Self::park_tls_handshake`]. La espera (plazos absolutos) vive en la fibra.
     /// En un contexto que no puede aparcar (un callback de la FFI) el handshake se conduce en el
     /// sitio (antes de §535 el texto se dejaba en cola): no es un error fatal.
-    pub(super) fn tls_aware_write(&mut self, handle: i64, bytes: &[u8]) -> Option<Result<usize, String>> {
-        let step = crate::builtins::socket_write_vm(handle, bytes, self.cur.tls_wait.as_ref());
+    /// `known_tls`: quien llama ya comprobó que el handle es TLS (ahorra ese paso por el registro).
+    pub(super) fn tls_aware_write(&mut self, handle: i64, bytes: &[u8], known_tls: bool) -> Option<Result<usize, String>> {
+        let wait = self.cur.tls_wait.as_deref();
+        let step = if known_tls {
+            crate::builtins::tls_write_step(handle, bytes, wait)
+        } else {
+            crate::builtins::socket_write_vm(handle, bytes, wait)
+        };
         let outcome = match step {
             Ok(Some(n)) => Ok(n),
             Err(e) => Err(e),
             Ok(None) if Self::ensure_parkable(&self.cur).is_err() => crate::builtins::tls_write_nb(handle, bytes),
             Ok(None) => {
-                let wait = self.cur.tls_wait.get_or_insert_with(|| crate::builtins::HandshakeWait::start(handle));
+                let wait = self.cur.tls_wait.get_or_insert_with(|| Box::new(crate::builtins::HandshakeWait::start(handle)));
                 match wait.expired() {
                     Some(e) => Err(e),
                     None => return None,
@@ -571,7 +577,7 @@ impl<'a> Vm<'a> {
     /// Aparca la fibra actual hasta que el socket de `handle` sea legible, para repetir el opcode
     /// de escritura (`operand` es su segundo operando, que se repone en la pila).
     pub(super) fn park_tls_handshake(&mut self, handle: i64, operand: HeapValue, line: usize, col: usize) -> Result<(), RuntimeError> {
-        let deadline = self.cur.tls_wait.and_then(|w| w.until);
+        let deadline = self.cur.tls_wait.as_ref().and_then(|w| w.until);
         self.push(HeapValue::Int(handle));
         self.push(operand);
         self.cur.frames.last_mut().unwrap().ip -= 1;

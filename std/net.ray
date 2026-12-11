@@ -24,8 +24,9 @@ pub fn socket_read_bytes(h: int) -> Result<bytes, string> {
 
 /// Writes raw bytes to the socket; `Ok(byte count)` or `Err(message)`. If the peer stops reading
 /// and its window fills, the write waits (the fiber parks) until the peer reads, the connection
-/// closes, or the `set_write_timeout` deadline passes ("write timeout"); `set_read_timeout` does
-/// not cover writes.
+/// closes, or the `set_write_timeout` deadline passes ("write timeout"). `set_read_timeout` does
+/// not cover writes, with one exception: the first write after `tls_connect`/`tls_upgrade`
+/// completes the TLS handshake first, and that wait for the peer can fail with "read timeout".
 pub fn socket_write_bytes(h: int, data: bytes) -> Result<int, string> {
     let r = __socket_write_bytes(h, data);
     if (r[0] == "ok") { Result.Ok(data.len()) } else { Result.Err(r[1]) }
@@ -325,8 +326,9 @@ pub fn socket_read(h: int) -> Result<string, string> {
 }
 
 // Escribe en el socket; Ok(nº de bytes) u Err(mensaje).
-/// Writes the string to the socket; `Ok(byte count)` or `Err(message)`. Bounded only by
-/// `set_write_timeout` (see `socket_write_bytes`).
+/// Writes the string to the socket; `Ok(byte count)` or `Err(message)`. Bounded by
+/// `set_write_timeout`, and by `set_read_timeout` while it completes a TLS handshake (see
+/// `socket_write_bytes`).
 pub fn socket_write(h: int, s: string) -> Result<int, string> {
     let r = __socket_write(h, s);
     if (r[0] == "ok") { Result.Ok(s.len()) } else { Result.Err(r[1]) }

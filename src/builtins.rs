@@ -3728,21 +3728,28 @@ pub fn tls_set_nonblocking(_h: i64) -> Result<(), String> { Err(NET_TLS_UNAVAILA
 /// M44a: solo no-wasm (toma `&mut TlsConn`, que no existe en wasm).
 #[cfg(all(feature = "net-tls", not(target_arch = "wasm32")))]
 fn tls_flush_writes(tc: &mut TlsConn) -> Result<(), String> {
-    tls_flush_writes_timed(tc, false)
+    tls_flush_writes_timed(tc, false, None)
 }
 
 /// Como `tls_flush_writes`; con `blocking_timed` (socket BLOQUEANTE con SO_SNDTIMEO: el intérprete
 /// tras `set_write_timeout`, raysec #234) el vencimiento —WouldBlock o TimedOut según el SO— es
 /// "write timeout". En la VM el socket es no bloqueante y WouldBlock significa «lleno»: se cede.
 #[cfg(all(feature = "net-tls", not(target_arch = "wasm32")))]
-fn tls_flush_writes_timed(tc: &mut TlsConn, blocking_timed: bool) -> Result<(), String> {
+/// `until`: el plazo de escritura de la llamada con el socket NO bloqueante de la VM; si el peer
+/// deja de leer y el búfer de envío se llena, el giro corta ahí con "write timeout".
+fn tls_flush_writes_timed(tc: &mut TlsConn, blocking_timed: bool, until: Option<std::time::Instant>) -> Result<(), String> {
     while tc.conn.wants_write() {
         match tc.conn.write_tls(&mut tc.sock) {
             Ok(_) => {}
             Err(e) if blocking_timed && (e.kind() == std::io::ErrorKind::WouldBlock || e.kind() == std::io::ErrorKind::TimedOut) => {
                 return Err(WRITE_TIMEOUT_MSG.to_string());
             }
-            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => std::thread::yield_now(),
+            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                if until.is_some_and(|d| std::time::Instant::now() >= d) {
+                    return Err(WRITE_TIMEOUT_MSG.to_string());
+                }
+                std::thread::yield_now()
+            }
             Err(e) => return Err(tls_io_err(&e, tc.conn.is_handshaking())),
         }
     }
@@ -3855,7 +3862,12 @@ fn tls_handshake_advance(tc: &mut TlsConn) -> Result<bool, String> {
         match tc.conn.read_tls(&mut tc.sock) {
             Ok(0) => return Err(TLS_HANDSHAKE_EOF.to_string()),
             Ok(_) => {
-                tc.conn.process_new_packets().map_err(|e| e.to_string())?;
+                if let Err(e) = tc.conn.process_new_packets() {
+                    // La alerta fatal que rustls deja en cola (certificado, protocolo) se envía
+                    // antes de devolver el error, como hace `complete_io` en los otros motores.
+                    let _ = tc.conn.write_tls(&mut tc.sock);
+                    return Err(e.to_string());
+                }
             }
             Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => return Ok(false),
             Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
@@ -3968,7 +3980,7 @@ pub fn tls_write_step(h: i64, bytes: &[u8], wait: Option<&HandshakeWait>) -> Res
     while off < bytes.len() {
         let n = tc.conn.writer().write(&bytes[off..]).map_err(|e| e.to_string())?;
         off += n;
-        tls_flush_writes_timed(tc, blocking_timed)?;
+        tls_flush_writes_timed(tc, blocking_timed, deadline)?;
         if n == 0 && off < bytes.len() {
             if deadline.is_some_and(|d| std::time::Instant::now() >= d) {
                 return Err(WRITE_TIMEOUT_MSG.to_string());

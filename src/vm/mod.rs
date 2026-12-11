@@ -2871,7 +2871,7 @@ impl<'a> Vm<'a> {
                     if crate::builtins::is_tls_handle(handle) {
                         // M19.4b: las escrituras TLS cifran por su propia bomba (busy-spin en el raro
                         // bloqueo). §535: si la sesión aún negocia, antes se completa el handshake.
-                        let Some(written) = self.tls_aware_write(handle, &data) else {
+                        let Some(written) = self.tls_aware_write(handle, &data, true) else {
                             let (line, col) = pos!();
                             self.park_tls_handshake(handle, HeapValue::Bytes(data), line, col)?;
                             return Ok(None);
@@ -5097,7 +5097,7 @@ impl<'a> Vm<'a> {
                     // evita reconstruir un string roto a mitad de carácter multibyte).
                     // §535: sobre una sesión TLS que aún negocia, antes se completa el handshake.
                     let bytes = s.as_bytes().to_vec();
-                    let Some(written) = self.tls_aware_write(handle, &bytes) else {
+                    let Some(written) = self.tls_aware_write(handle, &bytes, false) else {
                         let (line, col) = pos!();
                         self.park_tls_handshake(handle, HeapValue::Str(s), line, col)?;
                         return Ok(None);

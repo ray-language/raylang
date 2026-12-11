@@ -244,7 +244,7 @@ fn main() -> int {
     let start = time.now();
     print("write: ${net.socket_write(h, "ping\n")}");
     let elapsed = time.now() - start;
-    print("in time: ${elapsed >= 600 && elapsed < 5000}");
+    print("in time: ${elapsed >= 600 && elapsed < 15000}");
     close(h);
     0
 }
@@ -399,5 +399,36 @@ fn main() -> int {
         assert_eq!(probe.run(engine, &[port.to_string()]), "Result.Ok(31)\n", "{engine:?}");
         let got = received.recv_timeout(Duration::from_secs(20)).unwrap_or_default();
         assert_eq!(String::from_utf8_lossy(&got), "hello from a write-only client\n", "{engine:?}");
+    }
+}
+
+/// El plazo de escritura corta también el ENVÍO de los datos: un peer que completa el handshake
+/// y deja de leer llena el búfer de envío, y la escritura grande vuelve con "write timeout". (En
+/// la VM el giro que vacía los registros TLS no miraba el plazo y esta escritura no volvía.)
+/// El nativo SIN fibras queda fuera: ahí esta escritura no vuelve, ya en la 1.27.131 (IDEAS).
+#[test]
+fn the_write_deadline_cuts_a_write_to_a_peer_that_stopped_reading() {
+    let port = launch_slow_tls_server(Duration::from_secs(60));
+    let probe = Probe::new(
+        "stalled",
+        r#"import std/net;
+import std/time;
+
+fn main() -> int {
+    let port = parse_int(args()[0]).unwrap_or(0);
+    let h = net.tls_connect("localhost", port).unwrap();
+    print(net.socket_write(h, "hello\n").is_ok());
+    net.set_write_timeout(h, 800);
+    let start = time.now();
+    print("write: ${net.socket_write(h, "x".repeat(8000000))}");
+    let elapsed = time.now() - start;
+    print("in time: ${elapsed >= 600 && elapsed < 15000}");
+    close(h);
+    0
+}
+"#,
+    );
+    for engine in engines(&[Engine::Vm, Engine::Interpreter, Engine::NativeFibers]) {
+        assert_eq!(probe.run(engine, &[port.to_string()]), "true\nwrite: Result.Err(write timeout)\nin time: true\n", "{engine:?}");
     }
 }

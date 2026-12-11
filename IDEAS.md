@@ -5143,6 +5143,34 @@ Linux queda fuera: no hay un equivalente de escritorio para una app sin privileg
 autentica para acciones del sistema, no para una app).
 
 
+## TLS en la VM: flecos vistos al revisar la escritura que conduce el handshake (dic 2026) — sin hacer
+
+De las dos tandas de revisión de DESIGN §535; comprobados, ninguno nace de ese arco salvo el
+primero, que es la VM igualándose al nativo:
+
+- **El 408 de `net/webserver` tras un handshake que nunca empezó tarda otro plazo.** Un cliente
+  que abre el TCP y calla: la lectura vence a los 10 s y el servidor contesta 408; esa
+  escritura ahora espera el handshake otros 10 s (el nativo ya lo hacía). La fibra y su hueco
+  de `max_conns` duran 20 s. Salida candidata: no contestar 408 a una conexión de la que no
+  llegó ni un octeto (tampoco sirve de nada en HTTP plano).
+- **Las LECTURAS que conducen el handshake renuevan el plazo en cada re-aparcado.** Lo que §535
+  arregló para las escrituras (espera en la fibra, instante absoluto) sigue pendiente en
+  `SocketRead`, `SocketReadBytes` y `TlsAlpn`: un peer que gotea un registro TLS octeto a
+  octeto no dispara nunca el `read timeout`. En general, una lectura TLS mide inactividad del
+  socket, no la espera de la llamada.
+- **`is_nonblocking(h)` no vale para los handles de `tls_connect_h2`/`tls_connect_opts`**
+  (`tls_set_nonblocking` no los apunta): con plazo de escritura, el primer `WouldBlock` de
+  una subida grande sale como `write timeout` inmediato.
+- **El giro de la escritura TLS ocurre con el registro de handles tomado** (`yield_now` en
+  `tls_flush_writes`, y `tls_finish_handshake` hasta 10 s en ALPN, en el certificado del peer
+  y en una escritura dentro de un callback de la FFI): mientras dura, ninguna otra fibra toca
+  un handle. Pide sacar la sesión del registro mientras se espera.
+- **Nativo SIN fibras: el plazo de escritura no corta una escritura TLS grande a un peer que
+  dejó de leer.** Reproducido con la 1.27.131 publicada (8 MB con `set_write_timeout(h, 800)`
+  tras el handshake: no vuelve). La VM, el intérprete y el nativo con fibras cortan a los
+  800 ms (`tests/tls_deadline_cli.rs` lo prueba en esos tres). BUG, sin arreglar.
+- **Cuatro bucles de handshake** en `builtins.rs` con bordes distintos: uno compartido.
+
 ## TLS: `close` corta la sesión sin despedirse y puede tirar lo recién escrito (dic 2026) — sin decidir
 
 Visto al arreglar la escritura TLS de la VM (DESIGN §535), en TODOS los motores. `close(h)` de

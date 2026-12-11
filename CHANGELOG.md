@@ -6,6 +6,12 @@ Todas las versiones notables de raylang. El formato sigue el espíritu de
 
 ## Sin publicar
 
+- **`std/ui` — `system_appearance()`** (ray-sublime #577): `"light"` o `"dark"`, la apariencia
+  del sistema en macOS, Windows y Linux. Se puede preguntar ANTES de abrir una ventana, para
+  que el primer frame y la barra de título salgan con el esquema que toca (la página solo lo
+  sabe cuando ya cargó). Cuando el usuario la cambia con la app abierta llega el evento
+  `"appearance"` (`tag` `"light"`/`"dark"`). En iOS y Android, siempre `"light"`.
+
 - **`std/ui`, Linux — la marca de un item de menú es del programa, como en macOS y Windows**
   (ray-sublime #575): un clic en un item con marca la invertía en pantalla (lo hace GTK) sin
   que el programa lo hubiera pedido, y la siguiente llamada a `set_menu_item` sobre otro item

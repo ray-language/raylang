@@ -765,6 +765,9 @@ iOS shows WebKit's prompt on every capture and Android denies the capture. Stop 
 camera only in a shell >= 1.27.128 (before that `getUserMedia` always fails with NotAllowedError; without
 `[android] camera = true` it still does, with a hint in `adb logcat -s ray`). To read a QR: ray-elements
 `ray-qr-scanner`;
+`ui.system_appearance() -> string` (`"light"` or `"dark"`: the system's appearance on macOS, Windows
+and Linux, readable BEFORE opening a window — pick the color scheme for the first frame; `"light"` on
+iOS/Android; a change arrives as the event `"appearance"` with tag `"light"`/`"dark"`),
 `ui.reduce_transparency() -> bool` (the system's "reduce transparency" preference on macOS, iOS and Windows, `false`
 elsewhere; WebKit has no `prefers-reduced-transparency`, so tell the page yourself; a change arrives as the event
 `"reduce_transparency"` with tag `"true"`/`"false"`), `ui.haptic(kind)`

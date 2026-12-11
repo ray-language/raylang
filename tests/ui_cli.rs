@@ -2124,6 +2124,25 @@ fn reduce_transparency_reads_the_injected_preference() {
     }
 }
 
+/// ray-sublime #577: `ui.system_appearance()` da "light" o "dark" sin abrir ninguna ventana; en
+/// headless la conduce `RAY_UI_SYSTEM_APPEARANCE` (sin ella, o con otro valor, "light").
+#[test]
+fn system_appearance_reads_the_injected_preference() {
+    let base = tmp("system_appearance");
+    std::fs::write(base.join("prog.ray"), "import std/ui;\nfn main() {\n    print(ui.system_appearance());\n}\n").unwrap();
+    for engine in [&["run", "prog.ray"][..], &["run", "--interp", "prog.ray"][..]] {
+        for (value, want) in [(None, "light\n"), (Some("dark"), "dark\n"), (Some("light"), "light\n"), (Some("sepia"), "light\n")] {
+            let mut cmd = Command::new(env!("CARGO_BIN_EXE_ray"));
+            cmd.args(engine).current_dir(&base).env_remove("RAY_UI_SYSTEM_APPEARANCE");
+            if let Some(v) = value {
+                cmd.env("RAY_UI_SYSTEM_APPEARANCE", v);
+            }
+            let (out, code) = run_headless(&mut cmd);
+            assert_eq!((out.as_str(), code), (want, 0), "{engine:?} {value:?}");
+        }
+    }
+}
+
 /// ray-webos #553: `ui.backend()` dice con qué se abren las ventanas. En VM e intérprete.
 #[test]
 fn the_backend_can_be_asked() {

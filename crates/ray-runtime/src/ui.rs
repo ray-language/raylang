@@ -10874,6 +10874,33 @@ mod gtk {
     /// ello no es un click.
     static SETTING_CHECK: AtomicBool = AtomicBool::new(false);
 
+    /// ray-sublime #575: un clic en un `GtkCheckMenuItem` invierte la marca que GTK dibuja, pero la
+    /// marca es del PROGRAMA (`set_menu_item`), como en macOS y Windows, donde un clic no la toca.
+    /// Sin reponerla, lo dibujado y lo guardado se separaban, y la siguiente reconstrucción de
+    /// las barras «devolvía» una marca que el usuario había visto quitarse. Se llama desde el
+    /// `activate` del clic, cuando GTK ya la invirtió (el manejador de clase corre antes).
+    fn restore_check(w: Widget, tag: &str) {
+        let mut wanted = None;
+        for (_, items) in menu_specs().lock().unwrap().iter_mut() {
+            super::MenuItemSpec::each_mut(items, &mut |it| {
+                if it.tag == tag && !it.submenu {
+                    wanted = Some(it.checked);
+                }
+            });
+        }
+        let Some(checked) = wanted else { return };
+        let ia = item_api();
+        let (Some(check_type), Some(is_a), Some(set_active)) = (ia.check_type, ia.instance_is_a, ia.check_set_active) else { return };
+        // SAFETY: `w` es el item vivo que emite `activate`, en el hilo del loop.
+        unsafe {
+            if is_a(w, check_type()) != 0 {
+                SETTING_CHECK.store(true, Ordering::SeqCst);
+                set_active(w, checked as i32);
+                SETTING_CHECK.store(false, Ordering::SeqCst);
+            }
+        }
+    }
+
     /// El contexto del handler `activate` de un item: su tag (liberado por el GClosureNotify).
     struct MenuCtx {
         tag: String,
@@ -10881,12 +10908,13 @@ mod gtk {
         window: i64,
     }
 
-    extern "C" fn on_menu_activate(_w: Widget, data: *mut c_void) {
+    extern "C" fn on_menu_activate(w: Widget, data: *mut c_void) {
         if SETTING_CHECK.load(Ordering::SeqCst) {
             return;
         }
         // SAFETY: `data` es el MenuCtx de build_menubar; vive hasta el GClosureNotify.
         let ctx = unsafe { &*(data as *const MenuCtx) };
+        restore_check(w, &ctx.tag);
         // M255: un rol estándar actúa sobre la ventana dueña de esta barra (los menús son por
         // ventana en GTK) en vez de emitir el evento: comando de edición de WebKit al webview,
         // o cerrar la ventana. Estamos en el hilo del loop: se toca el widget directamente.

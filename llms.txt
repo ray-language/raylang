@@ -251,8 +251,12 @@ ray_ds;` unless it has a `mod.ray`. Inside a package, its modules import each ot
 `[package] name` (`import ray_ds/version;` from `bridge.ray`), the same form a consumer uses,
 valid in any checkout. A LIBRARY package (no `entry` in `[package]` and no `src/main.ray`) is checked with
 `ray check` and tested with `ray test` module by module; `ray run`/`ray build` need an entry.
-Which project a command uses: the closest `ray.toml` above the CURRENT DIRECTORY, else the closest
+Which project a command uses (the project root for `ray run <file>`, `build`, `check`, `test`,
+`doc`): the closest `ray.toml` walking up from the CURRENT DIRECTORY (the cwd), else the closest
 above the file; a stray file compiled from inside another project gets that project's dependencies.
+So a file that belongs to a NESTED project must be run from inside it, or by its directory:
+`(cd server && ray run sqlite.ray)` or `ray run server/` — not `ray run server/sqlite.ray` from
+the outer project, which would look for its imports in the outer project's dependencies.
 `ray test` runs the project's `@test`s only — a dependency's tests belong to the package (1.27.49).
 
 ## Concurrency (CSP; VM and native binaries — the interpreter has no fibers)
@@ -666,7 +670,7 @@ Linux/Windows; aliases `command super meta primary`), `ctrl`/`control`, `alt`/`o
 `shift`, and key a character, `f1`–`f12`, `enter`/`return`, `escape`/`esc`, `tab`, `space`,
 `backspace`, `delete`/`del`, `up down left right home end pageup pagedown`, case-insensitive;
 anything else makes `ui.menu`/`replace_menu` return `Err`), `ui.menu_at(pos,
-…)`, `ui.set_menu_item(tag, enabled, checked)` (never emits a "menu" event), a display-only shortcut text for
+…)`, `ui.set_menu_item(tag, enabled, checked)` (never emits a "menu" event; finds the tag anywhere in the menu tree, inside submenus too; the check mark is the program's — a click never toggles it, it only emits "menu"), a display-only shortcut text for
 what the app binds itself (`var it = ui.item("upper", "Upper Case", ""); it.shortcut_label = "Ctrl+K, Ctrl+U";`), `ui.set_menu_title(tag, title)` (the TEXT of one item by its tag, state and shortcut kept: "Undo" → "Undo Move clip"), `ui.accept_drops(h, true)` (desktop: files dropped on the window arrive as a "drop" event — `ui.drop_paths(e)` are their paths, `ui.drop_point(e)` the (x, y) in page coordinates; the page alone never sees the path), `ui.rename_menu(old, new)` (1.27.81: a menu's title,
 for switching language at run time), `ui.replace_menu(title, items)` (swaps a menu's
 contents after creation: new titles/shortcuts, old tags vanish), `ui.submenu(title, items)` (an item that opens a submenu, nestable, no tag needed: `ui.submenu("Open Recent", recent_items)`; build `MenuItem`s with `ui.item`/`ui.separator`/`ui.submenu`, never as a struct literal), recent documents: `ui.note_recent(path)` on every open/save (Dock menu + Recent Items on macOS, Jump List on Windows, file choosers on Linux), `ui.recent_documents() -> Result<[string], string>` most recent first, `ui.clear_recent()`, `ui.app_menu`, `MenuItem.icon`;

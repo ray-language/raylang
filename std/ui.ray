@@ -673,7 +673,8 @@ pub fn separator() -> MenuItem {
 /// An item that opens a SUBMENU with `items` ("Open Recent ▸", "Export ▸"): it emits no event
 /// and needs no tag — its items do, like any other. Submenus nest. An empty `items` shows the
 /// submenu with nothing inside (disable it with `enabled = false` on a `var`). Give it a `tag`
-/// only to enable or disable the whole submenu later with `set_menu_item`. Works in `menu`,
+/// only to enable or disable the whole submenu later with `set_menu_item` (which also reaches
+/// the items inside it by their own tags). Works in `menu`,
 /// `menu_at`, `replace_menu`, `app_menu` and `popup_menu`, on macOS, Linux and Windows.
 // ray-daw #453: «Open Recent» había que ponerlo plano en el menú File.
 pub fn submenu(title: string, items: [MenuItem]) -> MenuItem {
@@ -1107,8 +1108,13 @@ pub fn set_accent(h: int, color: string) -> Result<int, string> {
 /// Changes the state of an already declared item, by tag (M236): `enabled` (greyed out or
 /// not) and `checked` (the check mark). Works for custom and application-menu items, and for
 /// the windows opened afterwards on Linux and Windows (their bar is per window). Any item can
-/// gain the check mark, also one declared without it (not the header of a submenu). Setting the
-/// state never emits a `"menu"` event. `Err` for an unknown tag.
+/// gain the check mark, also one declared without it (not the header of a submenu). The tag is
+/// looked up in the whole menu tree: items inside a `submenu`, at any depth, are reached like the
+/// top-level ones, on macOS, Linux and Windows. Setting the state never emits a `"menu"` event.
+/// `Err` for an unknown tag.
+///
+/// The check mark is the PROGRAM's: a click never changes it, on any platform. A click only
+/// emits the `"menu"` event; call `set_menu_item` in response if the item is a toggle.
 pub fn set_menu_item(tag: string, enabled: bool, checked: bool) -> Result<int, string> {
     let r = __ui_set_menu_item(tag, enabled, checked);
     if (r[0] == "ok") { Result.Ok(0) } else { Result.Err(r[1]) }

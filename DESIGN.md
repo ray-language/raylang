@@ -25412,3 +25412,30 @@ que `close` suelta el socket sin `close_notify`, sin cerrar la escritura y sin l
 llega; los tickets de sesión del servidor llegan a un socket cerrado, el sistema contesta con
 un RST y el RST puede tirar en el servidor lo que no había leído. Es un asunto del cierre de
 una sesión TLS, con dos salidas posibles y una decisión pendiente del usuario: IDEAS.
+
+## 536. Nativo: el aviso de los stubs llega al comprobar (ray-sublime #584)
+
+**El hallazgo.** Una clausura local capturada por la clausura de un `spawn` no puede cruzar de
+hilo en el nativo; la función que lo hace se emite como stub y el servicio se cae al pasar por
+ahí con `'f' is not supported in the native binary`, sin más. En la VM funciona y `ray check`
+lo da por bueno. Es un límite conocido (IDEAS §61, H21-N5c, #59, #77), y la regla de los stubs
+ya existía: aviso en un build de desarrollo, error con `--release`/`--no-stubs`, error siempre
+si la función es `main`.
+
+**Lo que se decidió con el usuario.** No convertirlo en un error de compilación (sería una
+excepción a la regla de los stubs, y un programa que no pasa por esa función dejaría de
+compilar) ni implementar ahora el caso (trabajo en el transpilador para un patrón que tiene
+tres rodeos de una línea, comprobados en VM y nativo: función con nombre, clausura definida
+dentro de la lanzada, parámetro de tipo función). La queja de fondo es CUÁNDO te enteras:
+
+- **`ray check --native`**: transpila sin compilar (`transpile_entry`, milisegundos, sin
+  `rustc`) y lista los stubs con el mismo texto que el build (`report_stubs`, compartido).
+  Aviso por defecto; error con `--no-stubs`/`--release`, la política de siempre. En un
+  proyecto cuyo `ray.toml` declara `[native]` (`Manifest::has_native`), `ray check` lo hace
+  solo: quien construye en nativo no tiene que acordarse del flag. `ray build` a secas no cambia.
+- **El mensaje del stub lleva el motivo** (`emit_stub(.., reason)`): el error en ejecución
+  repite lo que decía el aviso del build, con la posición.
+- **El motivo de la clausura capturada propone el rodeo.**
+
+Queda para otro paso: el mismo aviso en el editor (LSP), que pide llevar la posición del
+motivo como dato y no como texto.

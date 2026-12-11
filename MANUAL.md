@@ -3475,6 +3475,7 @@ ray test [archivo]       # corre las funciones @test (filtro opcional por nombre
 ray doc archivo.ray      # documentación Markdown desde ///; `ray doc std/ui`, `ray doc ui.MenuItem`, `ray doc crypto.PASSWORD_ITERATIONS`;
                          # `ray doc bytes.index_of_from` / `Result.map` (Tipo.metodo) y, dentro de un proyecto, sus módulos y dependencias
 ray check [archivo|dir]  # alias de `ray build`: chequea sin ejecutar (un directorio = el proyecto que vive ahí; también run/test/fmt)
+ray check --native       # además avisa de lo que el binario nativo no soporta, sin compilar (automático si el ray.toml declara [native])
 ray serve [dir]          # sirve un directorio estático por HTTP para previsualizar (127.0.0.1:8000; --host/--port)
 ray build --templates-only vistas/        # compila templates .ray.html a funciones raylang tipadas (ver abajo)
 ray repl                 # REPL interactivo

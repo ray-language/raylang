@@ -157,7 +157,10 @@ impl Transpiler {
     /// COMPILA; si nunca se alcanza, corre idéntico a la VM; si se alcanza, panica con un mensaje claro
     /// (mejor que un error críptico de rustc). El tipo de retorno `!` de `panic!` encaja con cualquier
     /// firma. Devuelve Err solo si ni la FIRMA es representable (raro) → el llamador vuelve a omitirla.
-    pub(super) fn emit_stub(&mut self, out: &mut String, rust_name: &str, f: &Function) -> Result<(), String> {
+    /// `reason` (ray-sublime #584): el motivo por el que el cuerpo no transpila, con su posición; va
+    /// en el mensaje de ejecución, que antes solo nombraba la función y obligaba a recompilar para
+    /// leer el aviso del build.
+    pub(super) fn emit_stub(&mut self, out: &mut String, rust_name: &str, f: &Function, reason: &str) -> Result<(), String> {
         self.tparams = f.type_params.iter().cloned().collect();
         let (generics, ptys) = self.fn_generics(f)?;
         self.send_fn_params.clear(); // el stub no emite cuerpo: no hay capturas que mirar
@@ -167,12 +170,8 @@ impl Transpiler {
             params.push(format!("mut {}: {}", mangle(&p.name), pty));
         }
         let ret = rust_ty(&f.return_type, &self.enums, &self.tparams)?;
-        write!(
-            out,
-            "fn {}{}({}) -> {} {{ __ray_rt_err(\"'{}' is not supported in the native binary (Rust transpilation)\") }}\n",
-            rust_name, generics, params.join(", "), ret, f.name
-        )
-        .unwrap();
+        let message = format!("'{}' is not supported in the native binary (Rust transpilation): {}", f.name, reason);
+        writeln!(out, "fn {}{}({}) -> {} {{ __ray_rt_err({:?}) }}", rust_name, generics, params.join(", "), ret, message).unwrap();
         self.tparams.clear();
         Ok(())
     }

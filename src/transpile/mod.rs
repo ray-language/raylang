@@ -668,7 +668,7 @@ pub fn transpile_entry(prog: &Program, exclude: &[String], fast: bool, fibers: b
                 // es representable, se OMITE (última salida; una llamada colgante haría fallar rustc).
                 // `RAYLANG_TRANSPILE_DEBUG` reporta qué se convirtió en stub (u omitió) y por qué.
                 let mut sbuf = String::new();
-                match t.emit_stub(&mut sbuf, &rust_name, f) {
+                match t.emit_stub(&mut sbuf, &rust_name, f, &e) {
                     Ok(()) => {
                         out.push_str(&sbuf);
                         out.push('\n');

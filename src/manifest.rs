@@ -82,6 +82,9 @@ pub struct Manifest {
     /// DESIGN §532: `[tls] post_quantum` — `false` quita del handshake TLS el intercambio de claves
     /// híbrido post-cuántico; sin la clave, va encendido.
     pub tls_post_quantum: Option<bool>,
+    /// El `ray.toml` declara la sección `[native]`: el proyecto se construye como binario nativo,
+    /// así que `ray check` avisa también de lo que el nativo no soporta (ray-sublime #584).
+    pub has_native: bool,
     /// M369: `[web] package = "web"` — el directorio (relativo a la raíz) con un paquete npm
     /// (`package.json` con `name` y `exports`) que el PAQUETE ofrece a las apps que dependen de
     /// él: entra al espacio embed como `node_modules/<nombre npm>/…`, `std/ui` lo sirve en
@@ -301,6 +304,7 @@ pub(crate) fn parse(src: &str, root: PathBuf) -> Result<Manifest, String> {
     let mut native_embed = Vec::new();
     let mut native_link_dirs = Vec::new();
     let mut tls_post_quantum = None;
+    let mut has_native = false;
     let mut app_macos_frameworks = Vec::new();
     let mut web_package = None;
     let mut dev_listen = None;
@@ -352,6 +356,7 @@ pub(crate) fn parse(src: &str, root: PathBuf) -> Result<Manifest, String> {
                 .strip_suffix(']')
                 .ok_or_else(|| err(num, "section header without ']'"))?;
             section = name.trim().to_string();
+            has_native |= section == "native";
             continue;
         }
         // Par `clave = valor`.
@@ -624,6 +629,7 @@ pub(crate) fn parse(src: &str, root: PathBuf) -> Result<Manifest, String> {
         native_embed,
         native_link_dirs,
         tls_post_quantum,
+        has_native,
         app_macos_frameworks,
         web_package,
         dev_listen,

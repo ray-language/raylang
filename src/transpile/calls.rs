@@ -75,7 +75,8 @@ impl Transpiler {
                 Type::Fn(..) if self.send_fn_params.contains(&name) => clones.push(name),
                 Type::Fn(..) => {
                     return Err(format!(
-                        "'{}': a function value captured by 'spawn' cannot cross threads in the native backend yet",
+                        "'{}': a function value captured by 'spawn' cannot cross threads in the native backend yet \
+                         (define it inside the spawned function, or take it as a function-typed parameter)",
                         name
                     ))
                 }

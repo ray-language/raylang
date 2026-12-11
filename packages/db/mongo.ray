@@ -432,7 +432,7 @@ pub fn connect_auth_timeout(
 /// `connect_tls` with the deadline of `connect_timeout` (it also bounds the TLS handshake).
 /// With raylang 1.27.132 or older, in a native binary (`ray build --native`) the deadline did not
 /// bound the TLS handshake nor the authentication after it (a bug of the native runtime, fixed in
-/// the release after 1.27.132); under `ray run` it always did.
+/// raylang 1.27.133); under `ray run` it always did.
 pub fn connect_tls_timeout(
     host: string,
     port: int,

@@ -15,7 +15,14 @@ Todas las versiones notables de raylang. El formato sigue el espíritu de
   plazo es de la llamada entera: un servidor que gotea octetos no lo renueva.
   Ojo: cerrar la sesión EN EL ACTO tras escribir puede seguir perdiendo los datos, en todos
   los motores (`close` no se despide del peer); lee la respuesta o espera antes de cerrar.
-
+- **Nativo — lo que el binario no soporta se sabe al comprobar** (ray-sublime #584): una
+  función fuera del subconjunto nativo (p. ej. una clausura local capturada por la de un
+  `spawn`) compila como un *stub* que aborta si se llama, y solo lo avisaba `ray build
+  --native`. Ahora **`ray check --native`** da ese aviso sin compilar, y `ray check` lo hace
+  solo en un proyecto cuyo `ray.toml` declara `[native]`; con `--no-stubs` o `--release` es un
+  error. El error del binario, que decía solo `'f' is not supported in the native binary`,
+  lleva ahora el motivo y la posición, y el de la clausura capturada propone el rodeo
+  (definirla dentro de la función lanzada, o recibirla como parámetro de tipo función).
 - **Binario nativo — los plazos de un socket sobreviven a `net.tls_upgrade`**: un
   `net.set_read_timeout` puesto antes de subir a TLS se perdía en silencio (con fibras) o ya no
   se podía quitar ni cambiar (sin fibras), y un servidor que aceptaba el TLS y callaba dejaba el

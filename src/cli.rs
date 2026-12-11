@@ -148,7 +148,7 @@ Project:
   dev [file]        like run, but RESTARTS on changes to .ray/.ray.html/ray.toml (development mode; webview devtools on; with [frontend] in ray.toml it also runs the frontend dev server — Vite & co. — and app:// URLs point at it; --device sends the program to linked devices instead of running it (the link — port + token — is kept in `.ray-dev` at the project root, git-ignored by `ray new`; delete the file to rotate it) here)
   dev-client <url> <dir>  desktop client of `ray dev --device`: connects to the printed `<shell>.dev://ip:port/token` link and runs each pushed program in its own VM
   dev-lib --target T -o F  build the mobile development library (what `bundle --dev` links; targets: aarch64-apple-ios, aarch64-apple-ios-sim, aarch64-linux-android, x86_64-linux-android)
-  check [file | dir] alias of build: type-check without running (0 ok / 65 error)
+  check [file | dir] alias of build: type-check without running (0 ok / 65 error) [--native: also warn about functions the native backend does not support, without compiling; automatic in a project with a [native] section; --no-stubs / --release make it an error]
   build [file | dir] check and compile without running (0 ok / 65 error) [--native [-o out] [--release] [--fast] [--cpu name (target-cpu; `native` = this machine, default portable)] [--no-stubs | --allow-stubs] [--target triple] [--without crypto,tls,sqlite,regex,bigint,qr,deflate,keychain,unicode,charset,watch,audio,ui,process,mimalloc,ahash,fibers] [--embed dirs] [--lib] [--devtools]] [--templates-only [path...]]
   bundle [file]     package an app (name/icon/id from [app] of ray.toml, flags override; unknown flags are errors; --help): --release native build + .app (macOS) / dir + .desktop (Linux) / dir + .exe with icon, version info and a .lnk shortcut (Windows; no console window); --ios generates an Xcode project instead (WKWebView shell + device/simulator static libs; excludes process; [ios] background_audio = true keeps std/audio playing in the background; --ios-target device|sim|both picks which libs to build — both by default, the other side's lib is preserved and checked against the new shell); --android generates a Gradle project (Java shell + WebView, the program as libray_app.so; --android-abi arm64|x86_64|all, arm64 by default); --dev (with --ios/--android) builds the DEVELOPMENT shell `<app>-dev` for `ray dev --device`; --entitlements plist / [app] entitlements for macOS signing [--name N] [--icon icon.png] [--id com.x.y] [-o dir] [--without list]. NOTE: a bundled app launches with cwd=/ — embed its assets ([native] embed). Signing: --sign IDENTITY / [app] sign / RAY_SIGN_IDENTITY → macOS codesign with hardened runtime + timestamp (Windows: signtool), --notary PROFILE / [app] notary → notarytool submit --wait + stapler; without them the .app is ad-hoc signed and macOS 15+ asks for approval
   test [file | dir] run the project's @test functions (entry modules + tests/*.ray) [filter] [--watch] [--native [--release] [--no-stubs | --allow-stubs]]
@@ -4012,7 +4012,9 @@ fn cmd_build(args: &[String]) {
         .unwrap_or_default();
     // Une la política del ray.toml ([native] without): la exclusión versionada con el repo + la ad-hoc de
     // CLI. `load_manifest` sale con error si el ray.toml está mal formado; `None` = sin proyecto (solo CLI).
-    if native {
+    // `ray check` en un proyecto que declara `[native]` comprueba también el subconjunto nativo.
+    let native_project = check_only && load_manifest().is_some_and(|m| m.has_native);
+    if native || native_project {
         if let Some(m) = load_manifest() {
             for dep in m.native_without {
                 if !exclude.iter().any(|(d, _)| d == &dep) {
@@ -4095,7 +4097,10 @@ fn cmd_build(args: &[String]) {
         println!("ok: '{path}' compiles (module without main)");
         return;
     }
-    if native {
+    if check_only && (native || native_project) {
+        // Solo avisa (o sale con 65 si la política prohíbe stubs); la comprobación sigue abajo.
+        check_native_subset(&program, &exclude, fibers, stubs, release);
+    } else if native {
         run_frontend_build(&path); // M263
         let embed = collect_embed(&path, embed_arg.as_deref());
         configure_native_app_info(&path); // M247
@@ -4245,6 +4250,45 @@ fn build_native(path: &str, output: Option<&str>, release: bool, exclude: &[Stri
     build_native_checked(&program, path, output, release, exclude, target, fast, stubs, fibers, embed, lib_mode)
 }
 
+/// Lista las funciones fuera del subconjunto nativo (nombre + motivo + posición) y, si la política
+/// las prohíbe, sale con 65. Lo comparten el build nativo y `ray check` (`label` = quién habla).
+fn report_stubs(label: &str, stubbed: &[(String, String)], stubs: StubPolicy, release: bool) {
+    if stubbed.is_empty() {
+        return;
+    }
+    eprintln!(
+        "{label}: warning: {} function(s) not supported in the native subset — emitted as stubs \
+         that panic if called at runtime:",
+        stubbed.len()
+    );
+    for (name, reason) in stubbed {
+        eprintln!("  · {name}: {reason}");
+    }
+    if stubs.forbids(release) {
+        let why = if stubs == StubPolicy::Forbid {
+            "--no-stubs".to_string()
+        } else {
+            "a release build does not ship stubs (pass --allow-stubs to accept the runtime panic)".to_string()
+        };
+        eprintln!("{label}: {why}: refusing to emit stubs (fix or avoid the functions above)");
+        process::exit(65);
+    }
+}
+
+/// ray-sublime #584: `ray check --native`, y `ray check` a secas en un proyecto que declara
+/// `[native]`. Transpila sin compilar (milisegundos, sin rustc) y avisa de las funciones que un
+/// build nativo dejaría como stub: el aviso llega al comprobar, no al ejecutar el binario. Con
+/// `--release` o `--no-stubs` es un error, como en el build.
+fn check_native_subset(program: &crate::ast::Program, exclude: &[String], fibers: bool, stubs: StubPolicy, release: bool) {
+    match crate::transpile::transpile_entry(program, exclude, false, fibers, &[], false) {
+        Ok(t) => report_stubs("native check", &t.stubbed, stubs, release),
+        Err(e) => {
+            eprintln!("native check: {e}");
+            process::exit(65);
+        }
+    }
+}
+
 /// M312 (findings #66): la mitad de `build_native` que parte de un programa YA cargado y chequeado —
 /// compartida con `ray test --native`, que sintetiza el `main` de cada suite como AST (no hay
 /// archivo que cargar). Devuelve la ruta del binario; sale del proceso si el build falla.
@@ -4260,25 +4304,7 @@ pub(crate) fn build_native_checked(program: &crate::ast::Program, path: &str, ou
     // AVISO de stubs (H7): funciones cuyo cuerpo cayó fuera del subconjunto se emitieron como stub que
     // panica. El binario compila, pero llamarlas aborta → sin este aviso el "ok" ocultaría una divergencia
     // en runtime. Se listan (nombre + motivo) para que el usuario sepa qué NO se soporta.
-    if !transpiled.stubbed.is_empty() {
-        eprintln!(
-            "native build: warning: {} function(s) not supported in the native subset — emitted as stubs \
-             that panic if called at runtime:",
-            transpiled.stubbed.len()
-        );
-        for (name, reason) in &transpiled.stubbed {
-            eprintln!("  · {name}: {reason}");
-        }
-        if stubs.forbids(release) {
-            let why = if stubs == StubPolicy::Forbid {
-                "--no-stubs".to_string()
-            } else {
-                "a release build does not ship stubs (pass --allow-stubs to accept the runtime panic)".to_string()
-            };
-            eprintln!("native build: {why}: refusing to emit stubs (fix or avoid the functions above)");
-            process::exit(65);
-        }
-    }
+    report_stubs("native build", &transpiled.stubbed, stubs, release);
     // M169 (docs/windows.md W2): en Windows, los subsistemas cuyo módulo de ray-runtime es
     // `cfg(unix)` no COMPILAN — antes el usuario veía un backtrace de rustc en vez del mensaje que la
     // VM da en runtime. Se comprueba aquí, antes de generar nada, con el target EFECTIVO (host si no

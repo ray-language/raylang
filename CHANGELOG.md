@@ -26,6 +26,9 @@ Todas las versiones notables de raylang. El formato sigue el espíritu de
   certificado se verifica siempre y `net.tls_peer_cert` / `tls_peer_chain` devuelven el que el
   servidor presenta en ese momento. Cambia `net.tls_connect` en la VM, que reanudaba; el nativo
   y las conexiones HTTP/2 ya hacían el handshake entero.
+
+## 1.27.133 — 2026-12-11
+
 - **TLS en la VM — una escritura ya no se queda en cola esperando una lectura**: tras
   `net.tls_connect` o `net.tls_upgrade`, `socket_write` devolvía `Ok` con el texto en cola y el
   handshake solo avanzaba en una lectura; un programa que escribía y no leía (un emisor de

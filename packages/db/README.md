@@ -26,7 +26,7 @@ Dentro del monorepo de raylang, los ejemplos y tests pueden usar la ruta (`db = 
 > **`connect_tls_timeout` en binarios nativos** (`db/mysql`, `db/postgres`, `db/mongo`): con
 > raylang 1.27.132 o anterior, en un binario nativo el plazo no acotaba el handshake TLS ni la
 > autenticación que le sigue (un fallo del runtime nativo: los plazos de un socket no
-> sobrevivían a `tls_upgrade`). Está corregido en la release posterior a la 1.27.132; bajo
+> sobrevivían a `tls_upgrade`). Está corregido en raylang 1.27.133; bajo
 > `ray run` siempre lo acotó. Con la toolchain corregida no hace falta cambiar nada en el código
 > que usa el paquete.
 

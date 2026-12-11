@@ -228,6 +228,16 @@ fn note_fullscreen(id: i64, on: bool) {
     }
 }
 
+/// ray-sublime #576: la ventana EMPIEZA a entrar (`on`) o a salir de pantalla completa →
+/// ("fullscreen_starting", id, "true"/"false"). Solo donde el cambio es una animación (macOS);
+/// el estado de `is_fullscreen` no cambia hasta el "fullscreen" del final.
+#[cfg(target_os = "macos")]
+fn note_fullscreen_starting(id: i64, on: bool) {
+    if !window_gone(id) {
+        push_event("fullscreen_starting", id, if on { "true" } else { "false" });
+    }
+}
+
 /// ray-webos #542: ¿está la ventana en pantalla completa? `Err` si no es una ventana abierta
 /// (una vista no lo es: se pregunta por su ventana).
 pub fn is_fullscreen(id: i64) -> Result<bool, String> {
@@ -7092,6 +7102,44 @@ mod mac {
             // ray-webos #542: `windowDidEnterFullScreen:`/`windowDidExitFullScreen:` →
             // ("fullscreen", id, "true"/"false"). Llegan al acabar la animación, venga el cambio
             // de `set_fullscreen`, del botón verde o de ⌃⌘F.
+            // ray-sublime #576: `windowWillEnterFullScreen:`/`windowWillExitFullScreen:` →
+            // ("fullscreen_starting", id, "true"/"false") al EMPEZAR la animación (unos 650 ms
+            // antes del "fullscreen" del final). Los semáforos de una ventana `full_content`
+            // desaparecen y vuelven desde el primer fotograma: la página que les deja sitio
+            // necesita enterarse aquí, no al acabar.
+            extern "C" fn window_will_enter_full_screen(_this: Id, _sel: Sel, notification: Id) {
+                // SAFETY: el run loop entrega una NSNotification válida; `object` es la ventana.
+                let win = unsafe {
+                    let object: MsgId = std::mem::transmute(msg_send());
+                    object(notification, sel(b"object\0"))
+                };
+                if let Some(id) = window_id_of(win) {
+                    super::note_fullscreen_starting(id, true);
+                }
+            }
+            extern "C" fn window_will_exit_full_screen(_this: Id, _sel: Sel, notification: Id) {
+                // SAFETY: como arriba.
+                let win = unsafe {
+                    let object: MsgId = std::mem::transmute(msg_send());
+                    object(notification, sel(b"object\0"))
+                };
+                if let Some(id) = window_id_of(win) {
+                    super::note_fullscreen_starting(id, false);
+                }
+            }
+            // La transición puede FALLAR (pantalla bloqueada, otra transición en curso): no
+            // habrá "fullscreen" final, así que se avisa de que la ventana vuelve a donde
+            // estaba. Estos dos mensajes reciben la ventana, no una notificación.
+            extern "C" fn window_did_fail_to_enter_full_screen(_this: Id, _sel: Sel, win: Id) {
+                if let Some(id) = window_id_of(win) {
+                    super::note_fullscreen_starting(id, false);
+                }
+            }
+            extern "C" fn window_did_fail_to_exit_full_screen(_this: Id, _sel: Sel, win: Id) {
+                if let Some(id) = window_id_of(win) {
+                    super::note_fullscreen_starting(id, true);
+                }
+            }
             extern "C" fn window_did_enter_full_screen(_this: Id, _sel: Sel, notification: Id) {
                 // SAFETY: el run loop entrega una NSNotification válida; `object` es la ventana.
                 let win = unsafe {
@@ -7636,6 +7684,30 @@ mod mac {
                     c"v@:@".as_ptr(),
                 );
                 // ray-webos #542: entrada y salida de pantalla completa → evento `fullscreen`.
+                class_addMethod(
+                    cls_new,
+                    sel(b"windowWillEnterFullScreen:\0"),
+                    window_will_enter_full_screen as extern "C" fn(Id, Sel, Id) as *const c_void,
+                    c"v@:@".as_ptr(),
+                );
+                class_addMethod(
+                    cls_new,
+                    sel(b"windowWillExitFullScreen:\0"),
+                    window_will_exit_full_screen as extern "C" fn(Id, Sel, Id) as *const c_void,
+                    c"v@:@".as_ptr(),
+                );
+                class_addMethod(
+                    cls_new,
+                    sel(b"windowDidFailToEnterFullScreen:\0"),
+                    window_did_fail_to_enter_full_screen as extern "C" fn(Id, Sel, Id) as *const c_void,
+                    c"v@:@".as_ptr(),
+                );
+                class_addMethod(
+                    cls_new,
+                    sel(b"windowDidFailToExitFullScreen:\0"),
+                    window_did_fail_to_exit_full_screen as extern "C" fn(Id, Sel, Id) as *const c_void,
+                    c"v@:@".as_ptr(),
+                );
                 class_addMethod(
                     cls_new,
                     sel(b"windowDidEnterFullScreen:\0"),

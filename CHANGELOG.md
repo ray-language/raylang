@@ -6,6 +6,13 @@ Todas las versiones notables de raylang. El formato sigue el espíritu de
 
 ## Sin publicar
 
+- **`std/ui`, macOS — evento `"fullscreen_starting"`** (ray-sublime #576): avisa cuando la
+  ventana EMPIEZA a entrar o a salir de pantalla completa (`tag` `"true"`/`"false"`, el estado
+  al que va), unos 650 ms antes del `"fullscreen"` del final. Los semáforos de una ventana
+  `full_content` vuelven desde el primer fotograma de la salida, así que la página que les
+  deja sitio se recoloca aquí. Si el sistema abandona la transición llega otro con el `tag`
+  contrario. El evento `"fullscreen"` no cambia.
+
 - **`std/ui` — `system_appearance()`** (ray-sublime #577): `"light"` o `"dark"`, la apariencia
   del sistema en macOS, Windows y Linux. Se puede preguntar ANTES de abrir una ventana, para
   que el primer frame y la barra de título salgan con el esquema que toca (la página solo lo

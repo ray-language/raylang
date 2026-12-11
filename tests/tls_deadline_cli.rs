@@ -1,13 +1,13 @@
-//! Los plazos de un socket y el handshake TLS (DESIGN §534; visto en la revisión de db 0.12.0).
+//! Los plazos de un socket y el handshake TLS (DESIGN §534 y §535).
 //!
-//! El plazo es del HANDLE, y el handle conserva su número al subir a TLS. La VM lo cumplía; el
-//! binario nativo no: con fibras borraba los plazos al subir y la escritura que conduce el
-//! handshake esperaba sin plazo; sin fibras `set_read_timeout` no alcanzaba un handle TLS.
+//! El plazo es del HANDLE, y el handle conserva su número al subir a TLS. Tras `tls_connect` o
+//! `tls_upgrade` el handshake lo conduce la primera E/S; si es una escritura, se completa ANTES
+//! de escribir, en los cuatro motores: el plazo de escritura es de la llamada entera y el de
+//! lectura acota además el handshake (es esperar al peer); corta el que venza antes.
 //!
-//! Los tres motores no hacen lo mismo en la PRIMERA escritura, y la prueba lo dice en vez de
-//! esconderlo: la VM encola el texto y devuelve `Ok` (el handshake avanza en las lecturas); el
-//! binario nativo conduce el handshake en la escritura. Contra un servidor que calla, el plazo
-//! vence en la lectura en la VM y en la escritura en el nativo: mismo texto, mismo momento.
+//! Historia: el binario nativo borraba los plazos al subir a TLS (§534), y la VM y el intérprete
+//! encolaban el texto y devolvían `Ok` sin esperar el handshake, así que un programa que escribía
+//! y cerraba sin leer perdía los datos (§535). Todos los motores deben dar la MISMA salida.
 #![cfg(feature = "net-tls")]
 
 use std::io::{Read, Write};
@@ -26,12 +26,12 @@ const BIN: &str = env!("CARGO_BIN_EXE_ray");
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum Engine {
     Vm,
+    Interpreter,
     NativeFibers,
     NativeThreads,
 }
 
-const NATIVE: [Engine; 2] = [Engine::NativeFibers, Engine::NativeThreads];
-const ALL: [Engine; 3] = [Engine::Vm, Engine::NativeFibers, Engine::NativeThreads];
+const ALL: [Engine; 4] = [Engine::Vm, Engine::Interpreter, Engine::NativeFibers, Engine::NativeThreads];
 
 fn rustc_available() -> bool {
     let found = Command::new("rustc").arg("--version").output().map(|o| o.status.success()).unwrap_or(false);
@@ -61,6 +61,31 @@ fn launch_silent_server() -> (u16, Arc<std::sync::atomic::AtomicUsize>) {
         }
     });
     (port, accepted)
+}
+
+/// Acepta el TCP y GOTEA: la cabecera de un registro TLS de 16 KiB y luego un octeto cada
+/// 200 ms, sin completarlo nunca. Cada octeto despierta al cliente sin hacer avanzar el
+/// handshake. A los 8 s corta, para que un cliente sin plazo absoluto falle en vez de colgarse.
+fn launch_dripping_server() -> u16 {
+    use std::io::Write;
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+    let port = listener.local_addr().unwrap().port();
+    thread::spawn(move || {
+        for mut sock in listener.incoming().flatten() {
+            thread::spawn(move || {
+                if sock.write_all(&[0x16, 3, 3, 0x40, 0]).is_err() {
+                    return;
+                }
+                for _ in 0..40 {
+                    thread::sleep(Duration::from_millis(200));
+                    if sock.write_all(&[0]).is_err() {
+                        return;
+                    }
+                }
+            });
+        }
+    });
+    port
 }
 
 /// Servidor TLS: completa el handshake, lee una línea y contesta `pong` tras `delay`.
@@ -136,9 +161,13 @@ impl Probe {
     /// se da por colgado, que es justo el fallo que se prueba.
     fn run(&self, engine: Engine, args: &[String]) -> String {
         let mut command = match engine {
-            Engine::Vm => {
+            Engine::Vm | Engine::Interpreter => {
                 let mut c = Command::new(BIN);
-                c.args(["run", "src/main.ray"]).current_dir(&self.dir);
+                c.arg("run");
+                if engine == Engine::Interpreter {
+                    c.arg("--interp");
+                }
+                c.arg("src/main.ray").current_dir(&self.dir);
                 c
             }
             native => {
@@ -184,11 +213,19 @@ impl Drop for Probe {
 
 fn engines(all: &[Engine]) -> Vec<Engine> {
     let native = rustc_available();
-    all.iter().copied().filter(|e| *e == Engine::Vm || native).collect()
+    // El intérprete solo existe con la feature `interp` (los builds slim no lo llevan).
+    all.iter()
+        .copied()
+        .filter(|e| match e {
+            Engine::Vm => true,
+            Engine::Interpreter => cfg!(feature = "interp"),
+            Engine::NativeFibers | Engine::NativeThreads => native,
+        })
+        .collect()
 }
 
 /// `args`: puerto, plazo de lectura, plazo de escritura (0 = no se pone). Pone los plazos, sube a
-/// TLS e imprime por separado la escritura y, si fue bien, la lectura.
+/// TLS y escribe: la escritura conduce el handshake.
 const SILENT: &str = r#"import std/net;
 import std/time;
 
@@ -205,11 +242,7 @@ fn main() -> int {
     }
     print(net.tls_upgrade(h, "localhost").is_ok());
     let start = time.now();
-    let wrote = net.socket_write(h, "ping\n");
-    print("write: ${wrote}");
-    if (wrote.is_ok()) {
-        print("read: ${net.socket_read(h)}");
-    }
+    print("write: ${net.socket_write(h, "ping\n")}");
     let elapsed = time.now() - start;
     print("in time: ${elapsed >= 600 && elapsed < 15000}");
     close(h);
@@ -221,31 +254,35 @@ fn silent_run(probe: &Probe, engine: Engine, port: u16, read_ms: u32, write_ms: 
     probe.run(engine, &[port.to_string(), read_ms.to_string(), write_ms.to_string()])
 }
 
-/// Contra un servidor que calla:
-/// - El plazo de lectura puesto ANTES de subir a TLS acota el handshake en los tres motores,
-///   aunque haya un plazo de escritura mucho más largo.
-/// - En el binario nativo la escritura conduce el handshake, y el plazo de ESCRITURA es de la
-///   llamada entera: corta él si es el único o si vence antes que el de lectura; a plazos
-///   iguales corta el de lectura. (La VM no espera en la escritura y sin plazo de lectura no
-///   tiene con qué cortar: esos casos son solo de los nativos.)
+/// Contra un servidor que acepta el TCP y calla, la escritura que conduce el handshake falla en el
+/// plazo que venza antes y el error dice cuál: el de lectura (es esperar al peer), o el de
+/// escritura (es de la llamada entera) si es el único o el menor. A plazos iguales, el de lectura.
 #[test]
 fn deadlines_bound_a_tls_handshake_against_a_server_that_never_answers() {
     let (port, _) = launch_silent_server();
     let probe = Probe::new("silent", SILENT);
+    let by_read = "true\nwrite: Result.Err(read timeout)\nin time: true\n";
+    let by_write = "true\nwrite: Result.Err(write timeout)\nin time: true\n";
     for engine in engines(&ALL) {
-        let expected = if engine == Engine::Vm {
-            "true\nwrite: Result.Ok(5)\nread: Result.Err(read timeout)\nin time: true\n"
-        } else {
-            "true\nwrite: Result.Err(read timeout)\nin time: true\n"
-        };
-        assert_eq!(silent_run(&probe, engine, port, 800, 30000), expected, "{engine:?}");
-    }
-    for engine in engines(&NATIVE) {
-        let by_write = "true\nwrite: Result.Err(write timeout)\nin time: true\n";
-        let by_read = "true\nwrite: Result.Err(read timeout)\nin time: true\n";
+        assert_eq!(silent_run(&probe, engine, port, 800, 30000), by_read, "{engine:?}, el de lectura vence antes");
         assert_eq!(silent_run(&probe, engine, port, 0, 800), by_write, "{engine:?}, solo plazo de escritura");
         assert_eq!(silent_run(&probe, engine, port, 30000, 800), by_write, "{engine:?}, el de escritura vence antes");
         assert_eq!(silent_run(&probe, engine, port, 800, 800), by_read, "{engine:?}, plazos iguales");
+    }
+}
+
+/// Con el scheduler de fibras (la VM y el nativo por defecto) el plazo es ABSOLUTO: un peer que
+/// gotea octetos despierta a la fibra una y otra vez, pero no renueva el plazo. (La primera
+/// versión de la VM recalculaba el plazo en cada re-aparcado y esta escritura no volvía nunca.)
+/// Con sockets bloqueantes —el intérprete y el nativo sin fibras— el plazo es el del socket, por
+/// operación: está documentado así y aquí no se prueba.
+#[test]
+fn a_dripping_peer_does_not_renew_the_handshake_deadline() {
+    let port = launch_dripping_server();
+    let probe = Probe::new("drip", SILENT);
+    for engine in engines(&[Engine::Vm, Engine::NativeFibers]) {
+        assert_eq!(silent_run(&probe, engine, port, 800, 0), "true\nwrite: Result.Err(read timeout)\nin time: true\n", "{engine:?}, plazo de lectura");
+        assert_eq!(silent_run(&probe, engine, port, 0, 800), "true\nwrite: Result.Err(write timeout)\nin time: true\n", "{engine:?}, plazo de escritura");
     }
 }
 
@@ -335,24 +372,63 @@ fn an_https_request_with_a_timeout_gives_up_on_a_server_that_never_answers_the_h
     }
 }
 
-/// En el binario nativo, lo que escribe un cliente que cierra sin leer LLEGA: la escritura
-/// conduce el handshake. (La VM encola y hoy lo pierde: está en IDEAS y no se asevera aquí.)
+/// Lo que escribe un cliente que NO lee llega al servidor: la escritura completa el handshake y
+/// envía los datos antes de volver. (La VM y el intérprete encolaban el texto y devolvían `Ok`: sin
+/// una lectura que hiciera avanzar el handshake, el servidor no recibía nada.) El cliente espera
+/// antes de cerrar para que la prueba no dependa de cómo se cierra una sesión TLS: un cierre
+/// inmediato puede cortar la conexión antes de que el servidor lea, y eso es otro asunto (IDEAS).
 #[test]
-fn a_native_client_that_writes_and_closes_without_reading_delivers_its_data() {
-    let probe = Probe::new("writeonly", r#"import std/net;
+fn what_a_client_writes_without_ever_reading_reaches_the_server() {
+    let probe = Probe::new(
+        "writeonly",
+        r#"import std/net;
+import std/time;
 
 fn main() -> int {
     let port = parse_int(args()[0]).unwrap_or(0);
     let h = net.tls_connect("localhost", port).unwrap();
     print(net.socket_write(h, "hello from a write-only client\n"));
+    time.sleep(1500);
     close(h);
     0
 }
-"#);
-    for engine in engines(&NATIVE) {
+"#,
+    );
+    for engine in engines(&ALL) {
         let (port, received) = launch_recording_tls_server();
         assert_eq!(probe.run(engine, &[port.to_string()]), "Result.Ok(31)\n", "{engine:?}");
         let got = received.recv_timeout(Duration::from_secs(20)).unwrap_or_default();
         assert_eq!(String::from_utf8_lossy(&got), "hello from a write-only client\n", "{engine:?}");
+    }
+}
+
+/// El plazo de escritura corta también el ENVÍO de los datos: un peer que completa el handshake
+/// y deja de leer llena el búfer de envío, y la escritura grande vuelve con "write timeout". (En
+/// la VM el giro que vacía los registros TLS no miraba el plazo y esta escritura no volvía.)
+/// El nativo SIN fibras queda fuera: ahí esta escritura no vuelve, ya en la 1.27.131 (IDEAS).
+#[test]
+fn the_write_deadline_cuts_a_write_to_a_peer_that_stopped_reading() {
+    let port = launch_slow_tls_server(Duration::from_secs(60));
+    let probe = Probe::new(
+        "stalled",
+        r#"import std/net;
+import std/time;
+
+fn main() -> int {
+    let port = parse_int(args()[0]).unwrap_or(0);
+    let h = net.tls_connect("localhost", port).unwrap();
+    print(net.socket_write(h, "hello\n").is_ok());
+    net.set_write_timeout(h, 800);
+    let start = time.now();
+    print("write: ${net.socket_write(h, "x".repeat(8000000))}");
+    let elapsed = time.now() - start;
+    print("in time: ${elapsed >= 600 && elapsed < 15000}");
+    close(h);
+    0
+}
+"#,
+    );
+    for engine in engines(&[Engine::Vm, Engine::Interpreter, Engine::NativeFibers]) {
+        assert_eq!(probe.run(engine, &[port.to_string()]), "true\nwrite: Result.Err(write timeout)\nin time: true\n", "{engine:?}");
     }
 }

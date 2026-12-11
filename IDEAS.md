@@ -5143,7 +5143,56 @@ Linux queda fuera: no hay un equivalente de escritorio para una app sin privileg
 autentica para acciones del sistema, no para una app).
 
 
-## VM: un cliente TLS que escribe y cierra sin leer PIERDE los datos (dic 2026) — BUG, sin arreglar
+## TLS en la VM: flecos vistos al revisar la escritura que conduce el handshake (dic 2026) — sin hacer
+
+De las dos tandas de revisión de DESIGN §535; comprobados, ninguno nace de ese arco salvo el
+primero, que es la VM igualándose al nativo:
+
+- **El 408 de `net/webserver` tras un handshake que nunca empezó tarda otro plazo.** Un cliente
+  que abre el TCP y calla: la lectura vence a los 10 s y el servidor contesta 408; esa
+  escritura ahora espera el handshake otros 10 s (el nativo ya lo hacía). La fibra y su hueco
+  de `max_conns` duran 20 s. Salida candidata: no contestar 408 a una conexión de la que no
+  llegó ni un octeto (tampoco sirve de nada en HTTP plano).
+- **Las LECTURAS que conducen el handshake renuevan el plazo en cada re-aparcado.** Lo que §535
+  arregló para las escrituras (espera en la fibra, instante absoluto) sigue pendiente en
+  `SocketRead`, `SocketReadBytes` y `TlsAlpn`: un peer que gotea un registro TLS octeto a
+  octeto no dispara nunca el `read timeout`. En general, una lectura TLS mide inactividad del
+  socket, no la espera de la llamada.
+- **`is_nonblocking(h)` no vale para los handles de `tls_connect_h2`/`tls_connect_opts`**
+  (`tls_set_nonblocking` no los apunta): con plazo de escritura, el primer `WouldBlock` de
+  una subida grande sale como `write timeout` inmediato.
+- **El giro de la escritura TLS ocurre con el registro de handles tomado** (`yield_now` en
+  `tls_flush_writes`, y `tls_finish_handshake` hasta 10 s en ALPN y en el certificado del
+  peer): mientras dura, ninguna otra fibra toca
+  un handle. Pide sacar la sesión del registro mientras se espera.
+- **Nativo SIN fibras: el plazo de escritura no corta una escritura TLS grande a un peer que
+  dejó de leer.** Reproducido con la 1.27.131 publicada (8 MB con `set_write_timeout(h, 800)`
+  tras el handshake: no vuelve). La VM, el intérprete y el nativo con fibras cortan a los
+  800 ms (`tests/tls_deadline_cli.rs` lo prueba en esos tres). BUG, sin arreglar.
+- **Una primera escritura TLS dentro de un callback de la FFI es un error fatal** (la espera
+  del handshake no puede aparcar ahí; antes de §535 el texto quedaba en cola). Igual que una
+  lectura que bloquea en un callback. Sin caso real.
+- **Cuatro bucles de handshake** en `builtins.rs` con bordes distintos: uno compartido.
+
+## TLS: `close` corta la sesión sin despedirse y puede tirar lo recién escrito (dic 2026) — sin decidir
+
+Visto al arreglar la escritura TLS de la VM (DESIGN §535), en TODOS los motores. `close(h)` de
+una sesión TLS suelta el socket sin más: no manda `close_notify`, no hace `shutdown` de
+escritura y no lee lo que queda por llegar. Un cliente que escribe y cierra EN EL ACTO pierde
+los datos una parte de las veces (medido contra un servidor de Python en local, ocho intentos:
+el binario nativo entregó en cuatro). La causa es TCP: en TLS 1.3 el servidor manda sus
+tickets de sesión tras el handshake; si llegan cuando el cliente ya cerró, el sistema del
+cliente contesta con un RST, y el RST puede tirar en el servidor lo que aún no había leído.
+Esperar antes de cerrar lo evita (es lo que hace la prueba), y leer la respuesta también.
+
+Opciones: (a) que `net.shutdown_write(h)` valga para TLS (hoy «solo TCP»): `close_notify` más
+el FIN, y el programa lee hasta el fin de conexión antes de cerrar — explícito, sin esperas
+ocultas; (b) un cierre con gracia automático: `close` manda `close_notify`, cierra la
+escritura y deja el socket a un recolector que lo vacía hasta el fin de conexión o un tope,
+y el proceso espera a ese recolector al salir. (a) es pequeño; (b) cambia cuánto tarda un
+`close` y una salida. Impacto: aditivo en (a); de comportamiento en (b).
+
+## VM: un cliente TLS que escribe y cierra sin leer PIERDE los datos (dic 2026) — ARREGLADO (DESIGN §535)
 
 Visto al revisar los plazos tras `tls_upgrade` (DESIGN §534) y reproducido con la 1.27.132:
 
@@ -5166,10 +5215,8 @@ se lee la respuesta) ejecutado con `ray run`. Con un `socket_read` después func
 Efecto asociado: contra un servidor que calla, el `read timeout` lo devuelve la lectura en la
 VM y la escritura en el nativo (MANUAL lo dice).
 
-Arreglo a estudiar: que la escritura de la VM aparque la fibra hasta completar el handshake,
-como el nativo (acotada por el plazo de lectura del handle, o el de escritura); o, como mínimo,
-que `close` de una sesión con texto encolado conduzca el handshake y lo vacíe, con tope.
-También: `tls_peer_cert`, `tls_alpn` y `tls_peer_chain` usan un tope fijo de 10 s en vez del
+Hecho lo primero: la escritura de la VM aparca la fibra hasta completar el handshake, como el
+nativo, con la misma regla de plazos. Queda de esta entrada: `tls_peer_cert`, `tls_alpn` y `tls_peer_chain` usan un tope fijo de 10 s en vez del
 plazo del handle, y WebSocket, HTTP/2 y gRPC escriben primero tras `tls_connect` sin plazo de
 lectura. Impacto: cambia cuándo vuelve la primera escritura TLS en la VM.
 

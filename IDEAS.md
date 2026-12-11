@@ -8,6 +8,46 @@
 > Las features ya comprometidas (tipos suma, genéricos, `Result`/`?`, UFCS,
 > pipelines, stdlib) viven en [DESIGN.md](DESIGN.md) §2 y §10, no aquí.
 
+## Materiales del sistema (Liquid Glass) en la WebView de `std/ui` (ray-elements #517) — INVESTIGAR en un arco propio
+
+Decisión del usuario (11 dic 2026): no se implementa ahora; queda para una investigación
+independiente, en su propio arco.
+
+**Qué pide el hallazgo.** WebKit dibuja el material real de Apple (con refracción, que
+`backdrop-filter` no da) tras una propiedad CSS privada, `-apple-visual-effect:
+-apple-system-glass-material`. Solo funciona en un `WKWebView` cuya app activa «la apariencia
+del sistema», un ajuste de WebKit que no es público. `ray-elements` ya la usa bajo `@supports`
+y cae a su aproximación; en una app raylang la regla nunca se cumple. Propone un campo de
+`WindowOptions` o `ui.set_system_materials(h, on)`.
+
+**Por qué no es un cambio directo.** El ajuste es API privada de Apple: puede costar el
+rechazo en la App Store (justo el caso de iOS que motiva el hallazgo) y puede cambiar o
+desaparecer en cualquier versión del sistema.
+
+**Qué tiene que responder la investigación.**
+- Qué ajuste exacto lo activa en macOS y en iOS, desde qué versión, y si es el mismo.
+- Si hay un camino PÚBLICO equivalente (una vista nativa con el material, detrás o delante de
+  la página: `std/ui` ya tiene vistas hijas y barras nativas, #519/#550).
+- Qué dice la revisión de la App Store de ese ajuste (precedentes, no suposiciones).
+- Cómo falla cuando no está: que la página siga cayendo a su `@supports`.
+- Si se hace: opción apagada por defecto, documentada como privada; macOS primero.
+
+Fuentes del hallazgo: alastair.is («Apple has a private CSS property to add Liquid Glass
+effects to web content»), bug 294497 de WebKit.
+
+## Dos propuestas que dejan los hallazgos #580 y #582 (dic 2026) — sin decidir
+
+- **Trabajo bloqueante fuera del hilo del scheduler** (ray-sublime #582). Una consulta larga
+  de `db/sqlite` retiene su hilo: en nativo, las fibras que caen en su cola esperan con ella.
+  Opciones: que las llamadas de sqlite vayan al pool de bloqueantes (como `process.run` y los
+  `extern … blocking`), o un `spawn_blocking(f)` general. Lo primero cambia el coste de cada
+  consulta corta (un salto de hilo); lo segundo es superficie nueva. Impacto: aditivo.
+- **Que el proyecto del archivo mande sobre el del directorio actual** (ray-sublime #580).
+  Hoy manda el `ray.toml` de encima del cwd (M366, deliberado: un archivo suelto dentro de
+  un proyecto es un módulo de ese proyecto). Un editor que lanza `ray run <archivo>` desde
+  otra carpeta espera lo contrario. Cambiarlo rompe el uso actual; alternativa aditiva: un
+  flag `--project <dir>`. Rodeo documentado: `ray run <dir>` o correr desde dentro.
+
 ## Resumen de impacto
 
 > ⚠️ **Esta tabla es un registro histórico de clasificación**, no el estado del proyecto. Se escribió

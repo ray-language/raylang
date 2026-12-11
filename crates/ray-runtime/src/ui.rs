@@ -228,6 +228,16 @@ fn note_fullscreen(id: i64, on: bool) {
     }
 }
 
+/// ray-sublime #576: la ventana EMPIEZA a entrar (`on`) o a salir de pantalla completa →
+/// ("fullscreen_starting", id, "true"/"false"). Solo donde el cambio es una animación (macOS);
+/// el estado de `is_fullscreen` no cambia hasta el "fullscreen" del final.
+#[cfg(target_os = "macos")]
+fn note_fullscreen_starting(id: i64, on: bool) {
+    if !window_gone(id) {
+        push_event("fullscreen_starting", id, if on { "true" } else { "false" });
+    }
+}
+
 /// ray-webos #542: ¿está la ventana en pantalla completa? `Err` si no es una ventana abierta
 /// (una vista no lo es: se pregunta por su ventana).
 pub fn is_fullscreen(id: i64) -> Result<bool, String> {
@@ -1599,6 +1609,7 @@ pub fn desktop(kind: &str, arg: &str) -> Result<String, String> {
         "open_url" => open_url(arg).map(|_| String::new()),
         "haptic" => haptic(arg).map(|_| String::new()),
         "reduce_transparency" => Ok(if reduce_transparency() { "1" } else { "0" }.to_string()),
+        "system_appearance" => Ok(system_appearance().to_string()),
         "backend" => Ok(backend_name().to_string()),
         "authentication_kind" => Ok(authentication_kind()),
         "system_sounds" => system_sounds(arg),
@@ -1760,6 +1771,58 @@ fn reduce_transparency_changed() {
     let before = REDUCE_TRANSPARENCY_SEEN.swap(now as u8 + 1, std::sync::atomic::Ordering::SeqCst);
     if before != 0 && before != now as u8 + 1 {
         push_event("reduce_transparency", 0, if now { "true" } else { "false" });
+    }
+}
+
+/// ray-sublime #577: la apariencia del SISTEMA, `"light"` o `"dark"`. Se puede preguntar antes
+/// de abrir ninguna ventana (una app elige su esquema de color antes del primer frame; la
+/// página solo lo sabe, por `prefers-color-scheme`, cuando ya cargó). macOS: el ajuste
+/// `AppleInterfaceStyle`; Windows: `AppsUseLightTheme`; Linux: la clave `color-scheme` de
+/// `org.gnome.desktop.interface` (GNOME y los escritorios que la publican; sin ella, claro).
+/// iOS y Android: `"light"` (ahí la página es la app). Headless: `RAY_UI_SYSTEM_APPEARANCE=dark`.
+pub fn system_appearance() -> &'static str {
+    let dark = if headless() { std::env::var("RAY_UI_SYSTEM_APPEARANCE").is_ok_and(|v| v == "dark") } else { system_dark_platform() };
+    if dark { "dark" } else { "light" }
+}
+
+#[cfg(target_os = "macos")]
+fn system_dark_platform() -> bool {
+    mac::system_dark()
+}
+
+#[cfg(windows)]
+fn system_dark_platform() -> bool {
+    win::system_dark()
+}
+
+#[cfg(target_os = "linux")]
+fn system_dark_platform() -> bool {
+    gtk::system_dark()
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
+fn system_dark_platform() -> bool {
+    false
+}
+
+/// #577: la última apariencia que el programa pudo conocer (0 = aún no se miró, 1 = clara,
+/// 2 = oscura). El sistema avisa de «algo cambió»: solo un cambio REAL produce el evento.
+#[cfg(any(target_os = "macos", target_os = "linux", windows))]
+static SYSTEM_DARK_SEEN: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+
+/// #577: fija el valor de partida (al iniciar la app) sin emitir nada.
+#[cfg(any(target_os = "macos", target_os = "linux", windows))]
+fn system_appearance_baseline() {
+    SYSTEM_DARK_SEEN.store(system_dark_platform() as u8 + 1, std::sync::atomic::Ordering::SeqCst);
+}
+
+/// #577: el sistema avisó de un cambio → `("appearance", 0, "light"|"dark")` si el valor es otro.
+#[cfg(any(target_os = "macos", target_os = "linux", windows))]
+fn system_appearance_changed() {
+    let now = system_dark_platform();
+    let before = SYSTEM_DARK_SEEN.swap(now as u8 + 1, std::sync::atomic::Ordering::SeqCst);
+    if before != 0 && before != now as u8 + 1 {
+        push_event("appearance", 0, if now { "dark" } else { "light" });
     }
 }
 
@@ -6364,6 +6427,25 @@ mod mac {
         }
     }
 
+    /// #577: el ajuste global `AppleInterfaceStyle` vale "Dark" con el sistema en oscuro (también
+    /// en modo automático, mientras toca oscuro) y no existe en claro. Se lee de NSUserDefaults:
+    /// vale desde cualquier hilo y antes de que exista NSApp, a diferencia de
+    /// `NSApp.effectiveAppearance`.
+    pub(super) fn system_dark() -> bool {
+        // SAFETY: mensajes estándar de Foundation; `isEqualToString:` devuelve un BOOL.
+        unsafe {
+            let msg: MsgId = std::mem::transmute(msg_send());
+            let msg_id: MsgIdId = std::mem::transmute(msg_send());
+            let equal: unsafe extern "C" fn(Id, Sel, Id) -> i8 = std::mem::transmute(msg_send());
+            let defaults = msg(cls(b"NSUserDefaults\0"), sel(b"standardUserDefaults\0"));
+            if defaults.is_null() {
+                return false;
+            }
+            let style = msg_id(defaults, sel(b"stringForKey:\0"), nsstring("AppleInterfaceStyle"));
+            !style.is_null() && equal(style, sel(b"isEqualToString:\0"), nsstring("Dark")) != 0
+        }
+    }
+
     /// #518: `NSWorkspace.accessibilityDisplayShouldReduceTransparency` (legible desde cualquier hilo).
     pub(super) fn reduce_transparency() -> bool {
         // SAFETY: mensajes estándar de AppKit; el getter devuelve un BOOL.
@@ -6474,6 +6556,17 @@ mod mac {
                 menu_target(),
                 sel(b"rayDisplayOptionsChanged:\0"),
                 NSWorkspaceAccessibilityDisplayOptionsDidChangeNotification,
+                std::ptr::null_mut(),
+            );
+            // #577: la apariencia del sistema — el aviso es una notificación DISTRIBUIDA.
+            super::system_appearance_baseline();
+            let distributed = get(cls(b"NSDistributedNotificationCenter\0"), sel(b"defaultCenter\0"));
+            observe(
+                distributed,
+                sel(b"addObserver:selector:name:object:\0"),
+                menu_target(),
+                sel(b"raySystemAppearanceChanged:\0"),
+                nsstring("AppleInterfaceThemeChangedNotification"),
                 std::ptr::null_mut(),
             );
             // M148: el menú ESTÁNDAR, automático. Sin menú principal, los key equivalents no
@@ -7009,6 +7102,44 @@ mod mac {
             // ray-webos #542: `windowDidEnterFullScreen:`/`windowDidExitFullScreen:` →
             // ("fullscreen", id, "true"/"false"). Llegan al acabar la animación, venga el cambio
             // de `set_fullscreen`, del botón verde o de ⌃⌘F.
+            // ray-sublime #576: `windowWillEnterFullScreen:`/`windowWillExitFullScreen:` →
+            // ("fullscreen_starting", id, "true"/"false") al EMPEZAR la animación (unos 650 ms
+            // antes del "fullscreen" del final). Los semáforos de una ventana `full_content`
+            // desaparecen y vuelven desde el primer fotograma: la página que les deja sitio
+            // necesita enterarse aquí, no al acabar.
+            extern "C" fn window_will_enter_full_screen(_this: Id, _sel: Sel, notification: Id) {
+                // SAFETY: el run loop entrega una NSNotification válida; `object` es la ventana.
+                let win = unsafe {
+                    let object: MsgId = std::mem::transmute(msg_send());
+                    object(notification, sel(b"object\0"))
+                };
+                if let Some(id) = window_id_of(win) {
+                    super::note_fullscreen_starting(id, true);
+                }
+            }
+            extern "C" fn window_will_exit_full_screen(_this: Id, _sel: Sel, notification: Id) {
+                // SAFETY: como arriba.
+                let win = unsafe {
+                    let object: MsgId = std::mem::transmute(msg_send());
+                    object(notification, sel(b"object\0"))
+                };
+                if let Some(id) = window_id_of(win) {
+                    super::note_fullscreen_starting(id, false);
+                }
+            }
+            // La transición puede FALLAR (pantalla bloqueada, otra transición en curso): no
+            // habrá "fullscreen" final, así que se avisa de que la ventana vuelve a donde
+            // estaba. Estos dos mensajes reciben la ventana, no una notificación.
+            extern "C" fn window_did_fail_to_enter_full_screen(_this: Id, _sel: Sel, win: Id) {
+                if let Some(id) = window_id_of(win) {
+                    super::note_fullscreen_starting(id, false);
+                }
+            }
+            extern "C" fn window_did_fail_to_exit_full_screen(_this: Id, _sel: Sel, win: Id) {
+                if let Some(id) = window_id_of(win) {
+                    super::note_fullscreen_starting(id, true);
+                }
+            }
             extern "C" fn window_did_enter_full_screen(_this: Id, _sel: Sel, notification: Id) {
                 // SAFETY: el run loop entrega una NSNotification válida; `object` es la ventana.
                 let win = unsafe {
@@ -7057,6 +7188,10 @@ mod mac {
             // #518: cambió alguna opción de pantalla de accesibilidad.
             extern "C" fn display_options_changed(_this: Id, _sel: Sel, _note: Id) {
                 super::reduce_transparency_changed();
+            }
+            // #577: el usuario cambió la apariencia del sistema (o el modo automático la cambió).
+            extern "C" fn system_appearance_changed(_this: Id, _sel: Sel, _note: Id) {
+                super::system_appearance_changed();
             }
             extern "C" fn application_open_urls(_this: Id, _sel: Sel, _app: Id, urls: Id) {
                 // SAFETY: el run loop entrega un NSArray<NSURL> válido; se copia dentro del bloque.
@@ -7510,6 +7645,12 @@ mod mac {
                     display_options_changed as extern "C" fn(Id, Sel, Id) as *const c_void,
                     c"v@:@".as_ptr(),
                 );
+                class_addMethod(
+                    cls_new,
+                    sel(b"raySystemAppearanceChanged:\0"),
+                    system_appearance_changed as extern "C" fn(Id, Sel, Id) as *const c_void,
+                    c"v@:@".as_ptr(),
+                );
                 // M371: notificaciones pulsadas (API moderna y clásica).
                 class_addMethod(
                     cls_new,
@@ -7543,6 +7684,30 @@ mod mac {
                     c"v@:@".as_ptr(),
                 );
                 // ray-webos #542: entrada y salida de pantalla completa → evento `fullscreen`.
+                class_addMethod(
+                    cls_new,
+                    sel(b"windowWillEnterFullScreen:\0"),
+                    window_will_enter_full_screen as extern "C" fn(Id, Sel, Id) as *const c_void,
+                    c"v@:@".as_ptr(),
+                );
+                class_addMethod(
+                    cls_new,
+                    sel(b"windowWillExitFullScreen:\0"),
+                    window_will_exit_full_screen as extern "C" fn(Id, Sel, Id) as *const c_void,
+                    c"v@:@".as_ptr(),
+                );
+                class_addMethod(
+                    cls_new,
+                    sel(b"windowDidFailToEnterFullScreen:\0"),
+                    window_did_fail_to_enter_full_screen as extern "C" fn(Id, Sel, Id) as *const c_void,
+                    c"v@:@".as_ptr(),
+                );
+                class_addMethod(
+                    cls_new,
+                    sel(b"windowDidFailToExitFullScreen:\0"),
+                    window_did_fail_to_exit_full_screen as extern "C" fn(Id, Sel, Id) as *const c_void,
+                    c"v@:@".as_ptr(),
+                );
                 class_addMethod(
                     cls_new,
                     sel(b"windowDidEnterFullScreen:\0"),
@@ -10376,7 +10541,129 @@ mod gtk {
             return Err("ui: could not initialize GTK (no DISPLAY/WAYLAND_DISPLAY?)".to_string());
         }
         EXIT_ARMABLE.store(true, Ordering::SeqCst);
+        watch_system_appearance();
         Ok(())
+    }
+
+    /// ray-sublime #577: GSettings (libgio) para leer y vigilar `color-scheme` de
+    /// `org.gnome.desktop.interface`: `'prefer-dark'` es oscuro. Todo opcional: sin la
+    /// librería, sin el esquema o sin la clave, la apariencia es clara y no hay evento.
+    /// (`g_settings_new` ABORTA el proceso si el esquema no está instalado: por eso se busca antes.)
+    struct ColorSchemeApi {
+        source_get_default: unsafe extern "C" fn() -> *mut c_void,
+        source_lookup: unsafe extern "C" fn(*mut c_void, *const std::ffi::c_char, i32) -> *mut c_void,
+        schema_has_key: unsafe extern "C" fn(*mut c_void, *const std::ffi::c_char) -> i32,
+        schema_unref: unsafe extern "C" fn(*mut c_void),
+        settings_new: unsafe extern "C" fn(*const std::ffi::c_char) -> *mut c_void,
+        get_string: unsafe extern "C" fn(*mut c_void, *const std::ffi::c_char) -> *mut std::ffi::c_char,
+        free: unsafe extern "C" fn(*mut c_void),
+        object_unref: unsafe extern "C" fn(*mut c_void),
+        signal_connect: unsafe extern "C" fn(
+            *mut c_void,
+            *const std::ffi::c_char,
+            extern "C" fn(*mut c_void, *const std::ffi::c_char, *mut c_void),
+            *mut c_void,
+            *mut c_void,
+            i32,
+        ) -> std::ffi::c_ulong,
+    }
+
+    fn color_scheme_api() -> Option<&'static ColorSchemeApi> {
+        static API: std::sync::OnceLock<Option<ColorSchemeApi>> = std::sync::OnceLock::new();
+        API.get_or_init(|| {
+            // SAFETY: literales NUL-terminados; cada símbolo se transmuta a la firma de su
+            // cabecera de GLib/GIO. `dlsym` sobre gio alcanza también glib y gobject, de los
+            // que depende.
+            unsafe {
+                let gio = dlopen(c"libgio-2.0.so.0".as_ptr(), RTLD_NOW | RTLD_GLOBAL);
+                if gio.is_null() {
+                    return None;
+                }
+                let sym = |name: &std::ffi::CStr| -> Option<*mut c_void> {
+                    let p = dlsym(gio, name.as_ptr());
+                    (!p.is_null()).then_some(p)
+                };
+                Some(ColorSchemeApi {
+                    source_get_default: std::mem::transmute::<*mut c_void, unsafe extern "C" fn() -> *mut c_void>(sym(c"g_settings_schema_source_get_default")?),
+                    source_lookup: std::mem::transmute::<*mut c_void, unsafe extern "C" fn(*mut c_void, *const std::ffi::c_char, i32) -> *mut c_void>(sym(c"g_settings_schema_source_lookup")?),
+                    schema_has_key: std::mem::transmute::<*mut c_void, unsafe extern "C" fn(*mut c_void, *const std::ffi::c_char) -> i32>(sym(c"g_settings_schema_has_key")?),
+                    schema_unref: std::mem::transmute::<*mut c_void, unsafe extern "C" fn(*mut c_void)>(sym(c"g_settings_schema_unref")?),
+                    settings_new: std::mem::transmute::<*mut c_void, unsafe extern "C" fn(*const std::ffi::c_char) -> *mut c_void>(sym(c"g_settings_new")?),
+                    get_string: std::mem::transmute::<*mut c_void, unsafe extern "C" fn(*mut c_void, *const std::ffi::c_char) -> *mut std::ffi::c_char>(sym(c"g_settings_get_string")?),
+                    free: std::mem::transmute::<*mut c_void, unsafe extern "C" fn(*mut c_void)>(sym(c"g_free")?),
+                    object_unref: std::mem::transmute::<*mut c_void, unsafe extern "C" fn(*mut c_void)>(sym(c"g_object_unref")?),
+                    signal_connect: std::mem::transmute::<
+                        *mut c_void,
+                        unsafe extern "C" fn(*mut c_void, *const std::ffi::c_char, extern "C" fn(*mut c_void, *const std::ffi::c_char, *mut c_void), *mut c_void, *mut c_void, i32) -> std::ffi::c_ulong,
+                    >(sym(c"g_signal_connect_data")?),
+                })
+            }
+        })
+        .as_ref()
+    }
+
+    const COLOR_SCHEME_SCHEMA: &std::ffi::CStr = c"org.gnome.desktop.interface";
+    const COLOR_SCHEME_KEY: &std::ffi::CStr = c"color-scheme";
+
+    /// Un `GSettings` del esquema, si está instalado y trae la clave. Quien lo recibe lo suelta.
+    fn color_scheme_settings(api: &ColorSchemeApi) -> Option<*mut c_void> {
+        // SAFETY: funciones de GIO con sus argumentos de cabecera; el esquema se comprueba
+        // antes de `g_settings_new`, que abortaría sin él.
+        unsafe {
+            let source = (api.source_get_default)();
+            if source.is_null() {
+                return None;
+            }
+            let schema = (api.source_lookup)(source, COLOR_SCHEME_SCHEMA.as_ptr(), 1);
+            if schema.is_null() {
+                return None;
+            }
+            let has_key = (api.schema_has_key)(schema, COLOR_SCHEME_KEY.as_ptr()) != 0;
+            (api.schema_unref)(schema);
+            if !has_key {
+                return None;
+            }
+            let settings = (api.settings_new)(COLOR_SCHEME_SCHEMA.as_ptr());
+            (!settings.is_null()).then_some(settings)
+        }
+    }
+
+    fn color_scheme_is_dark(api: &ColorSchemeApi, settings: *mut c_void) -> bool {
+        // SAFETY: `settings` vivo; la cadena devuelta es nuestra y se libera con `g_free`.
+        unsafe {
+            let value = (api.get_string)(settings, COLOR_SCHEME_KEY.as_ptr());
+            if value.is_null() {
+                return false;
+            }
+            let dark = std::ffi::CStr::from_ptr(value).to_bytes() == b"prefer-dark";
+            (api.free)(value as *mut c_void);
+            dark
+        }
+    }
+
+    /// #577: ¿el escritorio pide oscuro? Legible desde cualquier hilo y sin GTK iniciado.
+    pub(super) fn system_dark() -> bool {
+        let Some(api) = color_scheme_api() else { return false };
+        let Some(settings) = color_scheme_settings(api) else { return false };
+        let dark = color_scheme_is_dark(api, settings);
+        // SAFETY: el objeto que `color_scheme_settings` acaba de crear.
+        unsafe { (api.object_unref)(settings) };
+        dark
+    }
+
+    /// #577: vigila la clave desde el hilo del loop (la señal `changed` llega por su contexto).
+    /// El objeto vive lo que el proceso. GSettings solo emite `changed` de una clave ya leída.
+    fn watch_system_appearance() {
+        extern "C" fn changed(_settings: *mut c_void, _key: *const std::ffi::c_char, _data: *mut c_void) {
+            super::system_appearance_changed();
+        }
+        let Some(api) = color_scheme_api() else { return };
+        let Some(settings) = color_scheme_settings(api) else { return };
+        super::system_appearance_baseline();
+        // SAFETY: `settings` vivo y nunca soltado; el manejador es una función estática.
+        unsafe {
+            (api.signal_connect)(settings, c"changed::color-scheme".as_ptr(), changed, std::ptr::null_mut(), std::ptr::null_mut(), 0);
+        }
     }
 
     /// GTK está iniciado: `arm_exit` tiene algo que adelantar.
@@ -10874,6 +11161,33 @@ mod gtk {
     /// ello no es un click.
     static SETTING_CHECK: AtomicBool = AtomicBool::new(false);
 
+    /// ray-sublime #575: un clic en un `GtkCheckMenuItem` invierte la marca que GTK dibuja, pero la
+    /// marca es del PROGRAMA (`set_menu_item`), como en macOS y Windows, donde un clic no la toca.
+    /// Sin reponerla, lo dibujado y lo guardado se separaban, y la siguiente reconstrucción de
+    /// las barras «devolvía» una marca que el usuario había visto quitarse. Se llama desde el
+    /// `activate` del clic, cuando GTK ya la invirtió (el manejador de clase corre antes).
+    fn restore_check(w: Widget, tag: &str) {
+        let mut wanted = None;
+        for (_, items) in menu_specs().lock().unwrap().iter_mut() {
+            super::MenuItemSpec::each_mut(items, &mut |it| {
+                if it.tag == tag && !it.submenu {
+                    wanted = Some(it.checked);
+                }
+            });
+        }
+        let Some(checked) = wanted else { return };
+        let ia = item_api();
+        let (Some(check_type), Some(is_a), Some(set_active)) = (ia.check_type, ia.instance_is_a, ia.check_set_active) else { return };
+        // SAFETY: `w` es el item vivo que emite `activate`, en el hilo del loop.
+        unsafe {
+            if is_a(w, check_type()) != 0 {
+                SETTING_CHECK.store(true, Ordering::SeqCst);
+                set_active(w, checked as i32);
+                SETTING_CHECK.store(false, Ordering::SeqCst);
+            }
+        }
+    }
+
     /// El contexto del handler `activate` de un item: su tag (liberado por el GClosureNotify).
     struct MenuCtx {
         tag: String,
@@ -10881,12 +11195,13 @@ mod gtk {
         window: i64,
     }
 
-    extern "C" fn on_menu_activate(_w: Widget, data: *mut c_void) {
+    extern "C" fn on_menu_activate(w: Widget, data: *mut c_void) {
         if SETTING_CHECK.load(Ordering::SeqCst) {
             return;
         }
         // SAFETY: `data` es el MenuCtx de build_menubar; vive hasta el GClosureNotify.
         let ctx = unsafe { &*(data as *const MenuCtx) };
+        restore_check(w, &ctx.tag);
         // M255: un rol estándar actúa sobre la ventana dueña de esta barra (los menús son por
         // ventana en GTK) en vez de emitir el evento: comando de edición de WebKit al webview,
         // o cerrar la ventana. Estamos en el hilo del loop: se toca el widget directamente.
@@ -14671,6 +14986,7 @@ mod win {
             // #518: cambió algún ajuste del sistema (llega a cada ventana; el evento sale una vez).
             WM_SETTINGCHANGE => {
                 super::reduce_transparency_changed();
+                super::system_appearance_changed(); // #577
                 // SAFETY: reenvío estándar.
                 unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
             }
@@ -14873,6 +15189,7 @@ mod win {
                 ..Default::default()
             };
             super::reduce_transparency_baseline();
+            super::system_appearance_baseline();
             if RegisterClassW(&wc) == 0 {
                 return Err(format!("ui: could not register the window class: {}", windows::core::Error::from_thread()));
             }
@@ -16321,6 +16638,28 @@ mod win {
             found.sort_by_key(|(primary, _)| !primary);
             Ok(found.into_iter().map(|(_, r)| r).collect())
         })
+    }
+
+    /// #577: «Elige tu modo» → modo de aplicación: `AppsUseLightTheme` = 0 es oscuro. Sin la
+    /// clave (Windows anterior a la 1607), claro.
+    pub(super) fn system_dark() -> bool {
+        use windows::Win32::System::Registry::{RegGetValueW, HKEY_CURRENT_USER, RRF_RT_REG_DWORD};
+        use windows::core::w;
+        let mut light: u32 = 1;
+        let mut size: u32 = 4;
+        // SAFETY: lectura de un DWORD en un buffer local.
+        let ok = unsafe {
+            RegGetValueW(
+                HKEY_CURRENT_USER,
+                w!("Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize"),
+                w!("AppsUseLightTheme"),
+                RRF_RT_REG_DWORD,
+                None,
+                Some(&mut light as *mut u32 as *mut std::ffi::c_void),
+                Some(&mut size),
+            )
+        };
+        ok.is_ok() && light == 0
     }
 
     /// #518: «Efectos de transparencia» apagados en Configuración → Personalización → Colores

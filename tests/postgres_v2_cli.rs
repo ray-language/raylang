@@ -246,10 +246,13 @@ fn handle_stream<S: Read + Write>(s: &mut S) {
         } else if query.starts_with("EMPTY") {
             // Una consulta sin filas: la RowDescription llega igual (ray-sublime #583).
             let mut td = vec![0u8, 2];
-            for name in ["id", "name"] {
+            // Con el OID de tipo de cada una (ray-sublime #585): int4 = 23, text = 25.
+            for (name, type_oid) in [("id", 23u32), ("name", 25u32)] {
                 td.extend_from_slice(name.as_bytes());
                 td.push(0);
-                td.extend_from_slice(&[0u8; 18]);
+                td.extend_from_slice(&[0u8; 6]);
+                td.extend_from_slice(&type_oid.to_be_bytes());
+                td.extend_from_slice(&[0u8; 8]);
             }
             s.write_all(&msg(b'T', &td)).unwrap();
             s.write_all(&msg(b'C', &command_complete("SELECT 0"))).unwrap();
@@ -498,6 +501,9 @@ fn main() -> int {{
     show("select", postgres.query_rows(c, "SELECT * FROM t WHERE a = $1 AND b = $2", ["ada", "36"]));
     show("null", postgres.query_rows(c, "NULLTEST", []));
     show("empty", postgres.query_rows(c, "EMPTY", []));
+    // ray-sublime #585: el tipo de cada columna, por su OID; `""` para uno que no es integrado.
+    print("types: ${{postgres.query_rows(c, "EMPTY", []).unwrap().types.join(",")}}");
+    print("unknown types: [${{postgres.query_rows(c, "NULLTEST", []).unwrap().types.join(",")}}]");
     show("no columns", postgres.query_rows(c, "INSERT INTO t VALUES ($1)", ["z"]));
     show("error", postgres.query_rows(c, "BOOM", []));
     // `COPY … FROM STDIN`: el cliente no puede mandar los datos; cancela la copia y devuelve un
@@ -515,7 +521,7 @@ fn main() -> int {{
     app
 }
 
-const EXPECTED_ROWS: &str = "select: [col0, col1] 2 row(s)\n  ada|36\n  fixes0|fixes1\nnull: [col0, col1] 1 row(s)\n  hello|NULL\nempty: [id, name] 0 row(s)\nno columns: [] 0 row(s)\nerror: error: postgres: relacion nonexistent\ncopy in: error: postgres: COPY FROM STDIN is not supported (this client cannot send the data)\nResult.Err(postgres: COPY FROM STDIN is not supported (this client cannot send the data))\nopt rows: 1\n";
+const EXPECTED_ROWS: &str = "select: [col0, col1] 2 row(s)\n  ada|36\n  fixes0|fixes1\nnull: [col0, col1] 1 row(s)\n  hello|NULL\nempty: [id, name] 0 row(s)\ntypes: int4,text\nunknown types: [,]\nno columns: [] 0 row(s)\nerror: error: postgres: relacion nonexistent\ncopy in: error: postgres: COPY FROM STDIN is not supported (this client cannot send the data)\nResult.Err(postgres: COPY FROM STDIN is not supported (this client cannot send the data))\nopt rows: 1\n";
 
 #[test]
 fn postgres_query_rows_gives_the_column_names() {

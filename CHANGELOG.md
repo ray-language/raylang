@@ -27,6 +27,38 @@ Todas las versiones notables de raylang. El formato sigue el espíritu de
   servidor presenta en ese momento. Cambia `net.tls_connect` en la VM, que reanudaba; el nativo
   y las conexiones HTTP/2 ya hacían el handshake entero.
 
+## 1.27.134 — 2026-12-11
+
+- **Paquete `db` 0.13.0 — `query_rows` da el tipo de cada columna** (ray-sublime #585): `Rows`
+  gana `types: [string]`, en el orden de `columns`: el nombre del tipo como lo da el motor
+  (`int4`, `numeric`, `timestamptz` en PostgreSQL; `int`, `bigint unsigned`, `decimal`,
+  `varchar`, `datetime` en MySQL), para la cabecera de una tabla y para alinear y ordenar.
+  `""` en `db/sqlite` y en un tipo de PostgreSQL que no es integrado. Quien construía un
+  `Rows` a mano tiene que añadir el campo; leer `columns` y `rows` no cambia.
+- **`std/ui`, macOS — evento `"fullscreen_starting"`** (ray-sublime #576): avisa cuando la
+  ventana EMPIEZA a entrar o a salir de pantalla completa (`tag` `"true"`/`"false"`, el estado
+  al que va), unos 650 ms antes del `"fullscreen"` del final. Los semáforos de una ventana
+  `full_content` vuelven desde el primer fotograma de la salida, así que la página que les
+  deja sitio se recoloca aquí. Si el sistema abandona la transición llega otro con el `tag`
+  contrario. El evento `"fullscreen"` no cambia.
+- **`std/ui` — `system_appearance()`** (ray-sublime #577): `"light"` o `"dark"`, la apariencia
+  del sistema en macOS, Windows y Linux. Se puede preguntar ANTES de abrir una ventana, para
+  que el primer frame y la barra de título salgan con el esquema que toca (la página solo lo
+  sabe cuando ya cargó). Cuando el usuario la cambia con la app abierta llega el evento
+  `"appearance"` (`tag` `"light"`/`"dark"`). En iOS y Android, siempre `"light"`.
+
+- **`std/ui`, Linux — la marca de un item de menú es del programa, como en macOS y Windows**
+  (ray-sublime #575): un clic en un item con marca la invertía en pantalla (lo hace GTK) sin
+  que el programa lo hubiera pedido, y la siguiente llamada a `set_menu_item` sobre otro item
+  la «devolvía». Ahora un clic solo emite el evento `"menu"`, en las tres plataformas; la
+  marca cambia cuando el programa llama a `set_menu_item`. Quien ya la fijaba en respuesta al
+  evento no nota nada.
+- **Documentado** (ray-sublime #578, #580, #582): `set_menu_item` alcanza los items de dentro
+  de un submenú, a cualquier profundidad; qué proyecto usa `ray run <archivo>` cuando el
+  archivo es de un proyecto anidado (MANUAL y `llms.txt`; la regla ya estaba en REFERENCE); y
+  que una consulta larga de `db/sqlite` retiene su hilo del scheduler en vez de aparcar la
+  fibra (paquete `db` 0.12.2, solo documentación).
+
 ## 1.27.133 — 2026-12-11
 
 - **TLS en la VM — una escritura ya no se queda en cola esperando una lectura**: tras

@@ -25439,3 +25439,113 @@ dentro de la lanzada, parámetro de tipo función). La queja de fondo es CUÁNDO
 
 Queda para otro paso: el mismo aviso en el editor (LSP), que pide llevar la posición del
 motivo como dato y no como texto.
+
+## 537. `std/ui` en Linux: la marca de un item es del programa (ray-sublime #575), y tres notas de documentación
+
+**#575.** Un `GtkCheckMenuItem` invierte su marca al activarse; macOS y Windows no tocan la
+marca con un clic. raylang guarda la marca que puso el programa (el spec) y reconstruye las
+barras desde ella, así que en Linux lo dibujado y lo guardado se separaban: el usuario veía
+quitarse una marca que volvía en la siguiente reconstrucción. Dos salidas: que lo guardado
+siga al clic (Linux se comportaría distinto a las otras dos) o que el clic no cambie lo
+dibujado. Se elige la segunda: `restore_check`, llamada desde el `activate` del clic —el
+manejador de clase de GTK ya invirtió la marca—, repone la del spec bajo `SETTING_CHECK`. El
+contrato queda igual en las tres plataformas y escrito en la doc de `set_menu_item`: la marca
+es del programa; un clic solo emite `"menu"`.
+
+Comprobado a la vista en la VM de Linux (GTK bajo Xwayland, xdotool + captura por GDK) con el
+repro del hallazgo y una variante en la que el programa no toca nada tras el clic: antes, el
+item salía desmarcado al reabrir el menú; ahora sigue marcado. No hay prueba automática: el
+CI no tiene dónde dibujar un menú de GTK.
+
+**#578, #580, #582 (documentación).** `set_menu_item` busca el tag en todo el árbol (lo hace
+`MenuItemSpec::each_mut`, recursivo, en las tres plataformas). La regla de qué proyecto usa un
+comando ya estaba en REFERENCE y en `llms.txt`; se añade al MANUAL y se dice cómo correr un
+archivo de un proyecto anidado. Y `db/sqlite`: una consulta corre dentro de SQLite en el hilo
+del scheduler que la llamó, sin aparcar la fibra; medido en la VM, con un solo hilo y en
+nativo (README del paquete). Lo que el hallazgo propone además —mandar las consultas al pool
+de bloqueantes, o un `spawn_blocking` general; y que el proyecto del archivo mande sobre el
+del directorio actual— queda en IDEAS.
+
+## 538. `std/ui`: la apariencia del sistema (ray-sublime #577)
+
+**Lo que faltaba.** Un editor con `"color_scheme": "auto"` elige el esquema ANTES de abrir la
+ventana, para que el primer frame y la barra de título salgan con su color. La página lo sabe
+por `prefers-color-scheme`, pero solo cuando ya cargó. `std/ui` podía FIJAR la apariencia de
+las piezas nativas (`set_appearance`) y no leer la del sistema.
+
+**La forma**, calcada de `reduce_transparency` (#518): `ui.system_appearance() -> string`
+(`"light"`/`"dark"`) por `__ui_desktop`, sin primitivo nuevo, y el evento `("appearance", 0,
+"light"|"dark")` con el mismo patrón de valor de partida + aviso del sistema + emitir solo si
+el valor cambió (`SYSTEM_DARK_SEEN`).
+
+**La fuente en cada plataforma**, elegida para que se pueda leer sin ventana ni loop:
+- macOS: el ajuste `AppleInterfaceStyle` de NSUserDefaults (vale desde cualquier hilo y antes
+  de NSApp; `NSApp.effectiveAppearance` no). Aviso: `AppleInterfaceThemeChangedNotification`
+  del centro DISTRIBUIDO.
+- Windows: `AppsUseLightTheme` (el modo de aplicación, no el del sistema: es el que siguen
+  las ventanas de las apps). Aviso: `WM_SETTINGCHANGE`, que ya se escuchaba.
+- Linux: `color-scheme` de `org.gnome.desktop.interface` por GSettings (libgio por `dlopen`,
+  como GTK). `g_settings_new` aborta si el esquema no está: se busca antes. Aviso:
+  `changed::color-scheme` en un `GSettings` que vive lo que el proceso, conectado en el hilo
+  del loop. Sin la clave (un escritorio que no la publica), `"light"` y sin evento.
+- iOS y Android: `"light"`. Ahí la página es la app y tiene `prefers-color-scheme`.
+
+**Comprobado.** macOS: lectura real, y el evento con una clave `AppleInterfaceStyle` puesta
+solo en el dominio del proceso y la notificación enviada a mano (sin tocar la apariencia del
+equipo): claro → oscuro → claro da dos eventos, y un aviso repetido sin cambio no da ninguno.
+Linux (VM, GTK): lectura antes de abrir ventana y los dos eventos al cambiar la clave con
+`gsettings`. Windows (VM): la lectura con el valor del registro en 0 y en 1 — y de paso salió
+un `use` que faltaba y que solo compila en Windows; el evento NO se probó allí (la VM no
+tenía sesión de escritorio), aunque reutiliza el `WM_SETTINGCHANGE` de #518.
+
+## 539. `std/ui` en macOS: el evento `fullscreen_starting` (ray-sublime #576)
+
+`"fullscreen"` llega al ACABAR la animación (`windowDidEnter/ExitFullScreen:`), pero los
+semáforos de una ventana `full_content` desaparecen y vuelven desde el primer fotograma. Al
+salir quedaban ≈650 ms encima de lo que la página había puesto en su sitio. La página solo
+tenía una heurística (un `resize` que pierde altura).
+
+Se añade un evento de OTRO tipo, `("fullscreen_starting", id, "true"|"false")`, desde
+`windowWillEnter/ExitFullScreen:`; el `tag` es el estado al que va la ventana. No se reutiliza
+`"fullscreen"` con tags nuevos (`"entering"`/`"leaving"`, lo que proponía el hallazgo): un
+programa que hoy hace `tag == "true"` o un `else` sobre `"false"` los leería mal.
+`is_fullscreen` no cambia hasta el final. Si la transición falla
+(`windowDidFailToEnter/ExitFullScreen:`) no hay `"fullscreen"`, así que se emite un segundo
+`fullscreen_starting` con el `tag` contrario: la ventana vuelve. Linux y Windows no tienen
+animación; ahí no existe el evento.
+
+Medido en macOS con el repro del hallazgo (ms desde el arranque):
+
+```
+4662 ask off
+4674 fullscreen_starting false     ← 12 ms después de pedirlo, antes del resize de la página
+4698 page resize 600x400
+5304 fullscreen false              ← 630 ms más tarde
+```
+
+A la entrada, igual: `fullscreen_starting true` a los 23 ms y `fullscreen true` 596 ms
+después. Con la pantalla bloqueada macOS abandona la entrada: `fullscreen_starting true` y, a
+los 41 ms, `fullscreen_starting false`, sin `fullscreen`.
+
+## 540. Paquete `db` 0.13.0: `Rows.types` (ray-sublime #585)
+
+`query_rows` daba los nombres de las columnas y no sus tipos, que los dos protocolos mandan en
+el mismo mensaje. Un visor los quiere en la cabecera y para alinear y ordenar. Se añade
+`types: [string]` a `db/rows.Rows`, como proponía el hallazgo, en vez de un `query_described`
+aparte: un solo camino, y leer `columns`/`rows` no cambia (solo rompe a quien construya un
+`Rows` a mano; de ahí el salto a 0.13.0).
+
+- **PostgreSQL**: el OID de tipo de la RowDescription, traducido con una tabla de los tipos
+  INTEGRADOS (sus OID son fijos entre versiones) y sus arreglos (`int4[]`). Un tipo del
+  usuario tiene un OID propio de cada base: `""`. Resolverlo pediría una consulta a `pg_type`
+  por cada resultado; no se hace.
+- **MySQL**: el código de tipo, el juego de caracteres (63 separa `blob` de `text` y
+  `varbinary` de `varchar`) y las banderas (UNSIGNED, ENUM, SET) de la definición de columna,
+  por los dos caminos (texto y preparado).
+- **SQLite**: `""`. SQLite tipa valores, no columnas; el tipo DECLARADO de una columna de
+  tabla existe (`sqlite3_column_decltype`) pero pide un primitivo nuevo del lenguaje. Queda
+  para cuando alguien lo pida.
+
+Comprobado contra PostgreSQL 16 y MySQL 8.4 reales (escalares, fechas, arreglos, un enum del
+usuario, las 19 columnas de una tabla de MySQL por los dos caminos) y en las pruebas con
+servidores guionizados.

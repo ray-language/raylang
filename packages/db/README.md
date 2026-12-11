@@ -30,6 +30,16 @@ Dentro del monorepo de raylang, los ejemplos y tests pueden usar la ruta (`db = 
 > `ray run` siempre lo acotó. Con la toolchain corregida no hace falta cambiar nada en el código
 > que usa el paquete.
 
+**0.13.0**: `Rows` (lo que devuelve `query_rows`) trae además el TIPO de cada columna,
+`types: [string]`, en el orden de `columns` (ray-sublime #585): el nombre que le da el motor,
+en minúsculas — `int4`, `numeric`, `timestamptz`, `int4[]` de PostgreSQL; `int`, `bigint
+unsigned`, `decimal`, `varchar`, `datetime`, `enum` de MySQL — y `""` donde no se sabe: todas
+las columnas de `db/sqlite` (SQLite tipa los valores, no las columnas) y un tipo de PostgreSQL
+que no es integrado (un enum, un dominio, el de una extensión). Sirve para la cabecera de una
+tabla y para alinear y ordenar; no para interpretar un valor sin comprobarlo. Quien construía
+un `Rows` a mano tiene que añadir el campo. También documenta que una consulta larga de
+`db/sqlite` retiene su hilo (0.12.2, #582).
+
 **0.12.0** (pide raylang 1.27.132): `query_rows` en `db/sqlite`, `db/postgres` y `db/mysql` — las
 filas con los nombres de sus columnas, para mostrar una consulta que no se conoce de antemano
 (ray-sublime #581, #583); `connect_timeout` en `db/postgres` y `db/mongo` (#583, raycdc #477); y
@@ -288,6 +298,16 @@ fn main() -> int {
   como un script de migración, y descarta las filas de un `PRAGMA` o `SELECT`; con parámetros
   exige una sola y lo comprueba antes de ejecutar nada. Antes corría solo la primera y devolvía
   `Ok`. Si una falla, las anteriores quedan aplicadas: envuelve el script en `BEGIN; …; COMMIT;`.
+- **Una consulta larga retiene su hilo** (ray-sublime #582): `query`, `exec` y las demás corren
+  dentro de SQLite hasta que vuelve; la fibra NO se aparca mientras tanto (solo se aparca la
+  espera de un candado, abajo). Las fibras de los otros hilos del scheduler siguen; las que
+  estén en la cola del MISMO hilo esperan a la consulta, y con un solo hilo
+  (`RAYLANG_THREADS=1`, `--deterministic`) esperan todas. Medido con una consulta de 0,8 s y
+  seis triviales lanzadas a la vez: en la VM las seis acaban al momento; en un binario nativo,
+  según el reparto, entre cero y cuatro acaban con la lenta. No hay API para sacar una llamada
+  del hilo: un servicio que corre SQL ajeno y debe seguir atento mantiene su bucle en una
+  fibra que no hace SQL y acota lo que una consulta puede hacer (un `LIMIT`, o un proceso hijo
+  para las pesadas).
 - **Esperar un candado** (0.11.0, rayhotel #491): cuando otra conexión tiene el candado de
   escritura, la llamada REINTENTA hasta el plazo de la conexión — 5 s por defecto;
   `sqlite.busy_timeout(c, ms)` o el habitual `exec(c, "PRAGMA busy_timeout = 2000", [])` lo

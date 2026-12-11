@@ -25265,3 +25265,35 @@ del scheduler que la llamó, sin aparcar la fibra; medido en la VM, con un solo 
 nativo (README del paquete). Lo que el hallazgo propone además —mandar las consultas al pool
 de bloqueantes, o un `spawn_blocking` general; y que el proyecto del archivo mande sobre el
 del directorio actual— queda en IDEAS.
+
+## 538. `std/ui`: la apariencia del sistema (ray-sublime #577)
+
+**Lo que faltaba.** Un editor con `"color_scheme": "auto"` elige el esquema ANTES de abrir la
+ventana, para que el primer frame y la barra de título salgan con su color. La página lo sabe
+por `prefers-color-scheme`, pero solo cuando ya cargó. `std/ui` podía FIJAR la apariencia de
+las piezas nativas (`set_appearance`) y no leer la del sistema.
+
+**La forma**, calcada de `reduce_transparency` (#518): `ui.system_appearance() -> string`
+(`"light"`/`"dark"`) por `__ui_desktop`, sin primitivo nuevo, y el evento `("appearance", 0,
+"light"|"dark")` con el mismo patrón de valor de partida + aviso del sistema + emitir solo si
+el valor cambió (`SYSTEM_DARK_SEEN`).
+
+**La fuente en cada plataforma**, elegida para que se pueda leer sin ventana ni loop:
+- macOS: el ajuste `AppleInterfaceStyle` de NSUserDefaults (vale desde cualquier hilo y antes
+  de NSApp; `NSApp.effectiveAppearance` no). Aviso: `AppleInterfaceThemeChangedNotification`
+  del centro DISTRIBUIDO.
+- Windows: `AppsUseLightTheme` (el modo de aplicación, no el del sistema: es el que siguen
+  las ventanas de las apps). Aviso: `WM_SETTINGCHANGE`, que ya se escuchaba.
+- Linux: `color-scheme` de `org.gnome.desktop.interface` por GSettings (libgio por `dlopen`,
+  como GTK). `g_settings_new` aborta si el esquema no está: se busca antes. Aviso:
+  `changed::color-scheme` en un `GSettings` que vive lo que el proceso, conectado en el hilo
+  del loop. Sin la clave (un escritorio que no la publica), `"light"` y sin evento.
+- iOS y Android: `"light"`. Ahí la página es la app y tiene `prefers-color-scheme`.
+
+**Comprobado.** macOS: lectura real, y el evento con una clave `AppleInterfaceStyle` puesta
+solo en el dominio del proceso y la notificación enviada a mano (sin tocar la apariencia del
+equipo): claro → oscuro → claro da dos eventos, y un aviso repetido sin cambio no da ninguno.
+Linux (VM, GTK): lectura antes de abrir ventana y los dos eventos al cambiar la clave con
+`gsettings`. Windows (VM): la lectura con el valor del registro en 0 y en 1 — y de paso salió
+un `use` que faltaba y que solo compila en Windows; el evento NO se probó allí (la VM no
+tenía sesión de escritorio), aunque reutiliza el `WM_SETTINGCHANGE` de #518.

@@ -36,7 +36,9 @@ from std/json import Json;
 /// "seek:<ms>"; `window` is 0) or "alarm" (M448: the answer to an alarm of `std/alarm` — `tag` is
 /// `id\taction\tdata`, decoded by `alarm.event_response(e)`; `window` is 0) or
 /// "reduce_transparency" (the user changed the system's transparency preference — `tag` is
-/// "true" or "false", `window` is 0; see `reduce_transparency`) or "tab" (the user tapped a
+/// "true" or "false", `window` is 0; see `reduce_transparency`) or "appearance" (the system
+/// switched between light and dark — `tag` is "light" or "dark", `window` is 0; see
+/// `system_appearance`) or "tab" (the user tapped a
 /// tab of the system bar set with `tab_bar` — `tag` is the tab's) or "nav", "back" and
 /// "search" (the system navigation bar set with `nav_bar`: a button's `tag`, the back button,
 /// the search text). In the iOS/Android shells of
@@ -2006,6 +2008,25 @@ pub fn system_sounds(kind: string) -> Result<[SystemSound], string> {
         }
     }
     Result.Ok(out)
+}
+
+/// The system's appearance: `"light"` or `"dark"`. It can be asked BEFORE opening a window, so
+/// an app picks its color scheme for the first frame and the title bar (the page only learns it,
+/// through `prefers-color-scheme`, once it has loaded). When the user changes it while the app
+/// runs — or the system's automatic mode does — an `"appearance"` event arrives (`tag` is
+/// `"light"` or `"dark"`, `window` is 0), once the app has opened a window. macOS, Windows (the
+/// app mode of "Choose your mode") and Linux (the `color-scheme` setting of
+/// `org.gnome.desktop.interface`, which GNOME and the desktops that follow it publish; `"light"`
+/// on a desktop without it). iOS and Android: always `"light"` and no event (on a phone the page
+/// is the app, and it has `prefers-color-scheme`).
+/// Headless: the `RAY_UI_SYSTEM_APPEARANCE=dark` environment variable.
+///
+/// ```raylang
+/// let scheme = if (ui.system_appearance() == "dark") { "Mariana" } else { "Breakers" };
+/// ```
+pub fn system_appearance() -> string {
+    let r = __ui_desktop("system_appearance", "");
+    if (r[0] == "ok" && r[1] == "dark") { "dark" } else { "light" }
 }
 
 /// Whether the user asked the system for less transparency: "Reduce transparency" in the

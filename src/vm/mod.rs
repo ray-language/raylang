@@ -346,6 +346,7 @@ impl<'a> Vm<'a> {
                 prof: Default::default(),
                 select_deadline: None,
                 select_timed_out: false,
+                tls_wait: None,
             },
             shared: Arc::new(Mutex::new(Shared::default())),
             fuel: u64::MAX, // sin límite por defecto
@@ -1607,7 +1608,7 @@ impl<'a> Vm<'a> {
                             frames: vec![frame], stack: Vec::new(), locals: child_locals, heap: new_heap, is_main: false,
                             task, scopes: Vec::new(), unit_enums: Default::default(), const_cache: Vec::new(),
                             try_markers: Vec::new(), pending_error: None, prof: Default::default(), domain,
-                            select_deadline: None, select_timed_out: false,
+                            select_deadline: None, select_timed_out: false, tls_wait: None,
                         });
                         if profile::enabled() {
                             profile::note_fiber();
@@ -2868,8 +2869,14 @@ impl<'a> Vm<'a> {
                         unreachable!("the checker guarantees int, bytes");
                     };
                     if crate::builtins::is_tls_handle(handle) {
-                        // M19.4b: las escrituras TLS cifran por su propia bomba (busy-spin en el raro bloqueo).
-                        let elems = match crate::builtins::tls_write_nb(handle, &data) {
+                        // M19.4b: las escrituras TLS cifran por su propia bomba (busy-spin en el raro
+                        // bloqueo). §535: si la sesión aún negocia, antes se completa el handshake.
+                        let Some(written) = self.tls_aware_write(handle, &data, true) else {
+                            let (line, col) = pos!();
+                            self.park_tls_handshake(handle, HeapValue::Bytes(data), line, col)?;
+                            return Ok(None);
+                        };
+                        let elems = match written {
                             Ok(_) => vec![HeapValue::Str("ok".to_string().into()), HeapValue::Str(String::new().into())],
                             Err(e) => vec![HeapValue::Str("err".to_string().into()), HeapValue::Str(e.into())],
                         };
@@ -5088,8 +5095,14 @@ impl<'a> Vm<'a> {
                     // Cesión en `socket_write` (como SocketWriteBytes): escritura parcial de los octetos
                     // UTF-8; si el buffer se llena, cede la fibra (el resto pendiente vive en bytes, lo que
                     // evita reconstruir un string roto a mitad de carácter multibyte).
+                    // §535: sobre una sesión TLS que aún negocia, antes se completa el handshake.
                     let bytes = s.as_bytes().to_vec();
-                    match crate::builtins::socket_write_nb(handle, &bytes) {
+                    let Some(written) = self.tls_aware_write(handle, &bytes, false) else {
+                        let (line, col) = pos!();
+                        self.park_tls_handshake(handle, HeapValue::Str(s), line, col)?;
+                        return Ok(None);
+                    };
+                    match written {
                         Ok(n) if n == bytes.len() => {
                             let elems = vec![HeapValue::Str("ok".to_string().into()), HeapValue::Str(String::new().into())];
                             let h = self.cur.heap.allocate(Obj::Array(elems));

@@ -25150,3 +25150,65 @@ reintentar la escritura continúa el handshake.
 TLS, que funciona con el runtime de antes y con este. Su documentación deja de hablar de un
 límite conocido y dice desde qué versión de raylang está corregido; como la 0.12.0 ya está
 publicada y es inmutable, ese texto va como 0.12.1.
+
+## 535. VM: la escritura TLS completa el handshake antes de escribir
+
+**El fallo** (visto en §534, reproducido con la 1.27.132). Tras `tls_connect`/`tls_upgrade` el
+handshake lo conduce la primera E/S. La escritura de la VM y del intérprete
+(`builtins::tls_write_nb`) encolaba el texto en rustls, mandaba el `ClientHello` y devolvía
+`Ok` sin esperar al peer; el handshake solo avanzaba en una LECTURA. Un programa que escribía
+y cerraba sin leer no entregaba nada: el servidor veía un cierre a medio saludo. Medido con un
+cliente que escribe, espera 1,5 s y cierra: la VM publicada entregó 0 de 3; el binario nativo,
+que conduce el handshake en la escritura, entregaba.
+
+**El arreglo.** La VM hace lo que el nativo. `SocketWrite` y `SocketWriteBytes` dan un paso de
+`builtins::tls_write_step`, que bajo un solo paso por el registro avanza el handshake sin
+esperar y, si terminó, escribe; si falta que el peer hable, la fibra se APARCA en el socket
+(`park_tls_handshake`) y el opcode se reintenta, que es el mecanismo que ya usaban las
+lecturas. El intérprete, con su socket bloqueante, lo conduce en el sitio
+(`tls_handshake_blocking`).
+
+**Los plazos**, la misma regla de §534: el handshake es esperar al peer, así que lo acota el
+plazo de lectura; el de escritura es de la llamada entera, así que también; corta el que venza
+antes (a iguales, el de lectura) y el error dice cuál. La espera (`HandshakeWait`) vive en la
+FIBRA que escribe, con instantes absolutos fijados al aparcar por primera vez. En el
+intérprete, como en el nativo sin fibras, los plazos son los del socket —por operación— y el
+de escritura se presta al `recv` del handshake.
+
+**Revisión (dos tandas, diez hallazgos cada una, comprobados uno a uno).** De la segunda:
+`std/update` armaba su plazo después de escribir y en la VM habría esperado sin límite a un
+servidor que calla en el handshake (ahora lo arma antes); el plazo de escritura no cortaba el
+envío de los datos si el peer dejaba de leer (el giro de `tls_flush_writes` ya lo consulta);
+un fallo del handshake no enviaba la alerta fatal; `socket_write` y `socket_write_bytes`
+seguían diciendo que el plazo de lectura no les afecta. Lo que no nace de este arco queda en
+IDEAS («flecos»): el 408 del webserver que espera otro plazo, las lecturas que renuevan el
+plazo, `is_nonblocking` en los handles h2 y el registro tomado durante los giros. De la primera: La primera versión guardaba
+la espera por HANDLE: recalculaba el plazo en cada re-aparcado y reutilizaba la marca de
+lectura vencida. Reproducido con un servidor que gotea un octeto cada 300 ms: la escritura de
+la VM no volvía nunca (el nativo con fibras cortaba a los 800 ms). Y una fibra lectora del
+mismo handle podía llevarse el vencimiento de la escritora. De ahí la espera en la fibra; con
+ella desaparecen el conjunto global y la marca compartida. También de la revisión: un solo
+paso por el registro por escritura (la primera versión añadía uno a cada `socket_write` de
+texto, también sin TLS); el intérprete no se prueba sin la
+feature `interp`; el CHANGELOG no promete la entrega con cierre inmediato. No se cambia: los
+plazos por operación del intérprete (son los del nativo sin fibras, documentados en §534) y
+los varios bucles de handshake de `builtins.rs` (preferencia de diseño, fuera de alcance).
+
+**Los motores coinciden.** La diferencia que §534 dejó escrita —el `read timeout` salía en la
+lectura en la VM y en la escritura en el nativo— desaparece: `tests/tls_deadline_cli.rs` exige
+ahora la MISMA salida a la VM, el intérprete, el nativo con fibras y el nativo sin fibras, en
+la matriz de plazos entera, en la petición HTTPS con plazo y en el cliente que no lee; y a la
+VM y al nativo con fibras, el corte contra un servidor que gotea. Se
+retira de MANUAL, REFERENCE y `std/net` el párrafo que explicaba la diferencia.
+
+**Coste.** Un paso más por el registro de handles en cada escritura TLS de la VM, con salida
+inmediata si el handshake ya terminó. Medido, 60 000 escrituras de 64 octetos: 146 ms antes,
+148 ms después.
+
+**Lo que NO arregla, y por qué la prueba espera antes de cerrar.** Al medir la entrega se vio
+que un cierre INMEDIATO tras escribir pierde los datos una parte de las veces en todos los
+motores, también en el nativo (4 de 8 contra un servidor de Python). No es el handshake: es
+que `close` suelta el socket sin `close_notify`, sin cerrar la escritura y sin leer lo que
+llega; los tickets de sesión del servidor llegan a un socket cerrado, el sistema contesta con
+un RST y el RST puede tirar en el servidor lo que no había leído. Es un asunto del cierre de
+una sesión TLS, con dos salidas posibles y una decisión pendiente del usuario: IDEAS.

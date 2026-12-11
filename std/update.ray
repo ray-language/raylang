@@ -337,6 +337,10 @@ fn fetch_once(url: string) -> Result<(int, Map<string, string>, bytes), string> 
         + u.host
         + port_suffix
         + "\r\nUser-Agent: raylang-update\r\nAccept: */*\r\nConnection: close\r\n\r\n";
+    // El plazo se arma ANTES de escribir: sobre TLS la escritura completa el handshake, que es
+    // esperar al servidor.
+    let deadline = time.monotonic() + 60000;
+    net.set_read_timeout(h, 60000);
     match (net.socket_write(h, req)) {
         Result.Ok(_) => { },
         Result.Err(e) => {
@@ -344,7 +348,7 @@ fn fetch_once(url: string) -> Result<(int, Map<string, string>, bytes), string> 
             return Result.Err("update: " + e);
         },
     }
-    let raw = read_all(h, time.monotonic() + 60000);
+    let raw = read_all(h, deadline);
     close(h);
     parse_response(raw?)
 }

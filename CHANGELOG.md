@@ -6,6 +6,8 @@ Todas las versiones notables de raylang. El formato sigue el espíritu de
 
 ## Sin publicar
 
+## 1.27.134 — 2026-12-11
+
 - **Paquete `db` 0.13.0 — `query_rows` da el tipo de cada columna** (ray-sublime #585): `Rows`
   gana `types: [string]`, en el orden de `columns`: el nombre del tipo como lo da el motor
   (`int4`, `numeric`, `timestamptz` en PostgreSQL; `int`, `bigint unsigned`, `decimal`,

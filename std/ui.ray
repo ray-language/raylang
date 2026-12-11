@@ -54,6 +54,14 @@ from std/json import Json;
 /// "false". `is_fullscreen(h)` gives the same state at any time. On macOS it arrives when the
 /// transition ends; there the traffic lights are gone while in full screen, so a page that
 /// reserves room for them can take it back.
+/// `"fullscreen_starting"` (macOS): the transition BEGINS, about 650 ms before the
+/// `"fullscreen"` that ends it; `tag` is the state the window is heading to, "true" (entering)
+/// or "false" (leaving). The traffic lights of a `full_content` window go away and COME BACK
+/// from the first frame of the animation, not when it ends: a page that reserves room for them
+/// moves its content here. `is_fullscreen(h)` still gives the old state until `"fullscreen"`.
+/// If the system abandons the transition, a second `"fullscreen_starting"` with the opposite
+/// `tag` says the window is going back, and no `"fullscreen"` follows. Linux and Windows have
+/// no transition: only `"fullscreen"` arrives there.
 /// In headless mode opening a window produces no event; `focus(h)` emits "focused", the
 /// env var RAY_UI_MSG injects one "message" per opened window, and RAY_UI_OPEN (paths
 /// separated by `:`) injects the "open" events once per process (tests).

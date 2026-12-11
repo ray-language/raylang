@@ -25313,3 +25313,16 @@ programa que hoy hace `tag == "true"` o un `else` sobre `"false"` los leería ma
 (`windowDidFailToEnter/ExitFullScreen:`) no hay `"fullscreen"`, así que se emite un segundo
 `fullscreen_starting` con el `tag` contrario: la ventana vuelve. Linux y Windows no tienen
 animación; ahí no existe el evento.
+
+Medido en macOS con el repro del hallazgo (ms desde el arranque):
+
+```
+4662 ask off
+4674 fullscreen_starting false     ← 12 ms después de pedirlo, antes del resize de la página
+4698 page resize 600x400
+5304 fullscreen false              ← 630 ms más tarde
+```
+
+A la entrada, igual: `fullscreen_starting true` a los 23 ms y `fullscreen true` 596 ms
+después. Con la pantalla bloqueada macOS abandona la entrada: `fullscreen_starting true` y, a
+los 41 ms, `fullscreen_starting false`, sin `fullscreen`.

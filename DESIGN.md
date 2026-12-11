@@ -25189,8 +25189,7 @@ la VM no volvía nunca (el nativo con fibras cortaba a los 800 ms). Y una fibra 
 mismo handle podía llevarse el vencimiento de la escritora. De ahí la espera en la fibra; con
 ella desaparecen el conjunto global y la marca compartida. También de la revisión: un solo
 paso por el registro por escritura (la primera versión añadía uno a cada `socket_write` de
-texto, también sin TLS); en un callback de la FFI, donde no se puede aparcar, el handshake se
-conduce en el sitio con su tope de 10 s en vez de abortar; el intérprete no se prueba sin la
+texto, también sin TLS); el intérprete no se prueba sin la
 feature `interp`; el CHANGELOG no promete la entrega con cierre inmediato. No se cambia: los
 plazos por operación del intérprete (son los del nativo sin fibras, documentados en §534) y
 los varios bucles de handshake de `builtins.rs` (preferencia de diseño, fuera de alcance).

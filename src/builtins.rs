@@ -3923,8 +3923,8 @@ pub fn tls_write_nb(h: i64, bytes: &[u8]) -> Result<usize, String> {
     match tls_write_step(h, bytes, None)? {
         Some(n) => Ok(n),
         None => {
-            // Quien llama no puede aparcar (una escritura dentro de un callback de la FFI): el
-            // handshake se conduce en el sitio, con su tope de 10 s, y se escribe.
+            // Quien llama por aquí no puede aparcar una fibra (la VM aparca desde sus opcodes
+            // con `tls_write_step`): el handshake se conduce en el sitio, con su tope de 10 s.
             {
                 let mut reg = registry().lock().unwrap();
                 match reg.open.get_mut(&h) {

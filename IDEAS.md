@@ -5162,13 +5162,16 @@ primero, que es la VM igualándose al nativo:
   (`tls_set_nonblocking` no los apunta): con plazo de escritura, el primer `WouldBlock` de
   una subida grande sale como `write timeout` inmediato.
 - **El giro de la escritura TLS ocurre con el registro de handles tomado** (`yield_now` en
-  `tls_flush_writes`, y `tls_finish_handshake` hasta 10 s en ALPN, en el certificado del peer
-  y en una escritura dentro de un callback de la FFI): mientras dura, ninguna otra fibra toca
+  `tls_flush_writes`, y `tls_finish_handshake` hasta 10 s en ALPN y en el certificado del
+  peer): mientras dura, ninguna otra fibra toca
   un handle. Pide sacar la sesión del registro mientras se espera.
 - **Nativo SIN fibras: el plazo de escritura no corta una escritura TLS grande a un peer que
   dejó de leer.** Reproducido con la 1.27.131 publicada (8 MB con `set_write_timeout(h, 800)`
   tras el handshake: no vuelve). La VM, el intérprete y el nativo con fibras cortan a los
   800 ms (`tests/tls_deadline_cli.rs` lo prueba en esos tres). BUG, sin arreglar.
+- **Una primera escritura TLS dentro de un callback de la FFI es un error fatal** (la espera
+  del handshake no puede aparcar ahí; antes de §535 el texto quedaba en cola). Igual que una
+  lectura que bloquea en un callback. Sin caso real.
 - **Cuatro bucles de handshake** en `builtins.rs` con bordes distintos: uno compartido.
 
 ## TLS: `close` corta la sesión sin despedirse y puede tirar lo recién escrito (dic 2026) — sin decidir

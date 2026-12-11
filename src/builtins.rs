@@ -3235,12 +3235,25 @@ pub fn socket_write_raw(h: i64, bytes: &[u8]) -> Result<usize, String> {
 /// llenó (`WouldBlock`) y el resto (`bytes[n..]`) hay que reintentarlo cuando el socket sea **escribible**
 /// (el scheduler aparca la fibra con interés de escritura, M19.4b post — cesión en `socket_write`).
 pub fn socket_write_nb(h: i64, bytes: &[u8]) -> Result<usize, String> {
-    use std::io::Write;
     // M351: handle TLS → la bomba TLS (como `socket_write_bytes`); `socket_write` (string) fallaba
     // con "handle N is not a socket" tras un STARTTLS.
     if is_tls_handle(h) {
         return tls_write_nb(h, bytes);
     }
+    socket_write_plain_nb(h, bytes)
+}
+
+/// La escritura de `SocketWrite` en la VM: como [`socket_write_nb`], pero un handle TLS da un
+/// paso de [`tls_write_step`] (`Ok(None)` = aparcar la fibra por el handshake y repetir).
+pub fn socket_write_vm(h: i64, bytes: &[u8], wait: Option<&HandshakeWait>) -> Result<Option<usize>, String> {
+    if is_tls_handle(h) {
+        return tls_write_step(h, bytes, wait);
+    }
+    socket_write_plain_nb(h, bytes).map(Some)
+}
+
+fn socket_write_plain_nb(h: i64, bytes: &[u8]) -> Result<usize, String> {
+    use std::io::Write;
     // M100 v3: stdin de un hijo → escritura parcial sobre el pipe; el resto lo re-intenta la VM
     // tras aparcar la fibra por interés de escritura (`park_write`/`finish_parked_write`, que
     // llaman aquí de nuevo). Mismo contrato que el socket: `Ok(n)` con `n < len` = se llenó.
@@ -3786,65 +3799,53 @@ fn tls_eof(tc: &TlsConn) -> Result<Option<Vec<u8>>, String> {
     if tc.conn.is_handshaking() { Err(TLS_HANDSHAKE_EOF.to_string()) } else { Ok(Some(Vec::new())) }
 }
 
-/// handles cuyo handshake en curso lo acota el plazo de ESCRITURA (porque es el único o el que
-/// vence antes): si la espera vence, el error es "write timeout" y no "read timeout".
-#[cfg(all(feature = "net-tls", not(target_arch = "wasm32")))]
-fn handshake_by_write() -> &'static std::sync::Mutex<std::collections::HashSet<i64>> {
-    static M: std::sync::OnceLock<std::sync::Mutex<std::collections::HashSet<i64>>> = std::sync::OnceLock::new();
-    M.get_or_init(Default::default)
+/// La espera del handshake que conduce una ESCRITURA de la VM. Vive en la FIBRA que escribe
+/// (`Fiber::tls_wait`), no en el handle: los instantes son absolutos y se fijan UNA vez, al
+/// aparcar por primera vez, así que un peer que gotea octetos no renueva el plazo; y otra fibra
+/// que lea del mismo handle no se cruza con ella (la marca de lectura vencida es del handle).
+///
+/// La misma regla que el binario nativo con fibras (`ray_runtime::tls::TlsStream::
+/// write_all_deadlines`): el handshake es esperar al peer, así que lo acota el plazo de lectura;
+/// el de escritura es de la llamada entera, así que también. Manda el que venza antes (a plazos
+/// iguales, el de lectura) y el error dice cuál.
+#[derive(Clone, Copy, Debug)]
+pub struct HandshakeWait {
+    /// Cuándo vence la espera del handshake. `None` = sin plazos: espera lo que haga falta.
+    pub until: Option<std::time::Instant>,
+    /// El que manda es el plazo de escritura: vencido, el error es "write timeout".
+    pub by_write: bool,
+    /// El plazo de escritura de la llamada entera: acota también el envío de los datos.
+    pub write_until: Option<std::time::Instant>,
 }
 
-/// El deadline de la espera del handshake que conduce una ESCRITURA de la VM. La misma regla que
-/// el binario nativo (`ray_runtime::tls::TlsStream::write_all_deadlines`): el handshake es esperar
-/// al peer, así que lo acota el plazo de lectura del handle; el de escritura es de la llamada
-/// entera, así que también. Manda el que venza antes (a plazos iguales, el de lectura), y se
-/// recuerda cuál para nombrar el error. Sin ninguno, `None`: espera lo que haga falta.
-#[cfg(all(feature = "net-tls", not(target_arch = "wasm32")))]
-pub fn handshake_deadline(h: i64) -> Option<std::time::Instant> {
-    let read = read_timeouts().lock().unwrap().get(&h).copied();
-    let write = write_timeouts().lock().unwrap().get(&h).copied();
-    let (ms, by_write) = match (read, write) {
-        (Some(r), Some(w)) if w < r => (Some(w), true),
-        (None, Some(w)) => (Some(w), true),
-        (r, _) => (r, false),
-    };
-    let mut marks = handshake_by_write().lock().unwrap();
-    if by_write {
-        marks.insert(h);
-    } else {
-        marks.remove(&h);
+impl HandshakeWait {
+    pub fn start(h: i64) -> HandshakeWait {
+        let now = std::time::Instant::now();
+        let at = |ms: Option<u64>| ms.map(|ms| now + std::time::Duration::from_millis(ms));
+        let read = at(read_timeouts().lock().unwrap().get(&h).copied());
+        let write_until = at(write_timeouts().lock().unwrap().get(&h).copied());
+        let by_write = match (read, write_until) {
+            (Some(r), Some(w)) => w < r,
+            (None, Some(_)) => true,
+            _ => false,
+        };
+        HandshakeWait { until: if by_write { write_until } else { read }, by_write, write_until }
     }
-    ms.map(|ms| std::time::Instant::now() + std::time::Duration::from_millis(ms))
-}
-#[cfg(any(not(feature = "net-tls"), target_arch = "wasm32"))]
-pub fn handshake_deadline(_h: i64) -> Option<std::time::Instant> { None }
 
-/// Avanza SIN esperar el handshake TLS pendiente de `h`, para la escritura de la VM. `Ok(true)` =
-/// terminado (se puede escribir); `Ok(false)` = falta que el peer hable: la VM aparca la fibra en
-/// el socket (con [`handshake_deadline`]) y reintenta. Tras `tls_connect`/`tls_upgrade` el
-/// handshake lo conduce la primera E/S; si es una escritura hay que completarlo ANTES de devolver,
-/// como hace el binario nativo. Antes la escritura encolaba el texto en rustls y devolvía `Ok`: el
-/// handshake solo avanzaba en una lectura, y un programa que escribía y cerraba sin leer perdía
-/// los datos (el servidor veía un cierre a medio saludo).
+    /// El error de la espera vencida, o `None` si aún no venció.
+    pub fn expired(&self) -> Option<String> {
+        if self.until.is_some_and(|d| std::time::Instant::now() >= d) {
+            Some(if self.by_write { WRITE_TIMEOUT_MSG } else { READ_TIMEOUT_MSG }.to_string())
+        } else {
+            None
+        }
+    }
+}
+
+/// Avanza SIN esperar el handshake TLS pendiente de `tc`. `Ok(true)` = terminado; `Ok(false)` =
+/// falta que el peer hable.
 #[cfg(all(feature = "net-tls", not(target_arch = "wasm32")))]
-pub fn tls_handshake_nb(h: i64) -> Result<bool, String> {
-    // El caso de siempre —el handshake ya terminó— sale con un solo paso por el registro: esto
-    // corre en CADA escritura TLS de la VM.
-    match registry().lock().unwrap().open.get(&h) {
-        Some(OpenHandle::Tls(tc)) if !tc.conn.is_handshaking() => return Ok(true),
-        Some(OpenHandle::Tls(_)) => {}
-        _ => return Err(format!("handle {h} is not a TLS connection")),
-    }
-    // La espera venció (la marca el scheduler): el error lleva el nombre del plazo que mandaba.
-    if take_read_expired(h) {
-        let by_write = handshake_by_write().lock().unwrap().remove(&h);
-        return Err(if by_write { WRITE_TIMEOUT_MSG } else { READ_TIMEOUT_MSG }.to_string());
-    }
-    let mut reg = registry().lock().unwrap();
-    let tc = match reg.open.get_mut(&h) {
-        Some(OpenHandle::Tls(tc)) => tc,
-        _ => return Err(format!("handle {h} is not a TLS connection")),
-    };
+fn tls_handshake_advance(tc: &mut TlsConn) -> Result<bool, String> {
     while tc.conn.is_handshaking() {
         // Enviar lo propio (ClientHello, Finished…) antes de esperar al peer; si no, deadlock.
         tls_flush_writes(tc)?;
@@ -3861,15 +3862,13 @@ pub fn tls_handshake_nb(h: i64) -> Result<bool, String> {
             Err(e) => return Err(tls_io_err(&e, true)),
         }
     }
-    drop(reg);
-    handshake_by_write().lock().unwrap().remove(&h);
     Ok(true)
 }
-#[cfg(any(not(feature = "net-tls"), target_arch = "wasm32"))]
-pub fn tls_handshake_nb(_h: i64) -> Result<bool, String> { Err(NET_TLS_UNAVAILABLE.to_string()) }
 
 /// El mismo paso con el socket BLOQUEANTE del intérprete: conduce el handshake pendiente hasta
-/// terminarlo. Sus plazos son los del socket. SO_SNDTIMEO no acota el `recv` del handshake, así que
+/// terminarlo. Sus plazos son los del socket, y por tanto POR OPERACIÓN (se renuevan en cada
+/// `recv`), no un límite absoluto de la llamada como en la VM: lo mismo que el binario nativo
+/// sin fibras. SO_SNDTIMEO no acota el `recv` del handshake, así que
 /// si el plazo de escritura es el único o el menor se le presta al socket como plazo de lectura
 /// mientras dura (la regla de `ray_runtime::tls::TlsStream::write_all_deadlines` sin fibras).
 #[cfg(all(feature = "net-tls", not(target_arch = "wasm32")))]
@@ -3909,16 +3908,46 @@ fn tls_handshake_blocking(tc: &mut TlsConn) -> Result<(), String> {
 /// rara vez bloquean (tramas pequeñas); se completan en el sitio (girando en el raro `WouldBlock`).
 #[cfg(all(feature = "net-tls", not(target_arch = "wasm32")))]
 pub fn tls_write_nb(h: i64, bytes: &[u8]) -> Result<usize, String> {
+    match tls_write_step(h, bytes, None)? {
+        Some(n) => Ok(n),
+        None => {
+            // Quien llama no puede aparcar (una escritura dentro de un callback de la FFI): el
+            // handshake se conduce en el sitio, con su tope de 10 s, y se escribe.
+            {
+                let mut reg = registry().lock().unwrap();
+                match reg.open.get_mut(&h) {
+                    Some(OpenHandle::Tls(tc)) => tls_finish_handshake(tc)?,
+                    _ => return Err(format!("handle {h} is not a TLS connection")),
+                }
+            }
+            tls_write_step(h, bytes, None)?.ok_or_else(|| TLS_HANDSHAKE_EOF.to_string())
+        }
+    }
+}
+#[cfg(any(not(feature = "net-tls"), target_arch = "wasm32"))]
+pub fn tls_write_nb(_h: i64, _bytes: &[u8]) -> Result<usize, String> { Err(NET_TLS_UNAVAILABLE.to_string()) }
+
+/// Un paso de la escritura TLS, todo bajo UN paso por el registro. `Ok(None)` = la sesión aún
+/// negocia y falta que el peer hable: la VM aparca la fibra en el socket y repite el paso (con
+/// la `wait` que guarda la fibra). Tras `tls_connect`/`tls_upgrade` el handshake lo conduce la
+/// primera E/S; si es una escritura hay que completarlo ANTES de devolver, como hace el binario
+/// nativo. Antes la escritura encolaba el texto en rustls y devolvía `Ok`: el handshake solo
+/// avanzaba en una lectura, y un programa que escribía sin leer nunca entregaba los datos.
+/// Con el socket BLOQUEANTE del intérprete el handshake se conduce aquí mismo.
+#[cfg(all(feature = "net-tls", not(target_arch = "wasm32")))]
+pub fn tls_write_step(h: i64, bytes: &[u8], wait: Option<&HandshakeWait>) -> Result<Option<usize>, String> {
     use std::io::Write;
     let mut reg = registry().lock().unwrap();
     let tc = match reg.open.get_mut(&h) {
         Some(OpenHandle::Tls(tc)) => tc,
         _ => return Err(format!("handle {h} is not a TLS connection")),
     };
-    // El intérprete (socket bloqueante) completa aquí el handshake pendiente; en la VM ya lo
-    // completó el opcode aparcando la fibra (`tls_handshake_nb`).
-    if tc.conn.is_handshaking() && !is_nonblocking(h) {
-        tls_handshake_blocking(tc)?;
+    if tc.conn.is_handshaking() {
+        if !is_nonblocking(h) {
+            tls_handshake_blocking(tc)?;
+        } else if !tls_handshake_advance(tc)? {
+            return Ok(None);
+        }
     }
     // Antes de cifrar datos de aplicación, drena los registros pendientes del handshake.
     tls_flush_writes(tc)?;
@@ -3930,7 +3959,11 @@ pub fn tls_write_nb(h: i64, bytes: &[u8]) -> Result<usize, String> {
     let mut off = 0;
     // raysec #234: el giro de abajo respeta el plazo de escritura del handle (en el intérprete el
     // socket es bloqueante y manda su SO_SNDTIMEO; en la VM, este deadline).
-    let deadline = write_deadline(h);
+    // Si la llamada esperó el handshake, su plazo de escritura corre desde entonces.
+    let deadline = match wait {
+        Some(w) => w.write_until,
+        None => write_deadline(h),
+    };
     let blocking_timed = deadline.is_some() && !is_nonblocking(h);
     while off < bytes.len() {
         let n = tc.conn.writer().write(&bytes[off..]).map_err(|e| e.to_string())?;
@@ -3954,10 +3987,10 @@ pub fn tls_write_nb(h: i64, bytes: &[u8]) -> Result<usize, String> {
             }
         }
     }
-    Ok(bytes.len())
+    Ok(Some(bytes.len()))
 }
 #[cfg(any(not(feature = "net-tls"), target_arch = "wasm32"))]
-pub fn tls_write_nb(_h: i64, _bytes: &[u8]) -> Result<usize, String> { Err(NET_TLS_UNAVAILABLE.to_string()) }
+pub fn tls_write_step(_h: i64, _bytes: &[u8], _wait: Option<&HandshakeWait>) -> Result<Option<usize>, String> { Err(NET_TLS_UNAVAILABLE.to_string()) }
 
 // --- I/O binaria (M16.1c) ---
 

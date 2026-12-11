@@ -66,6 +66,11 @@ pub(super) struct Fiber {
     /// `expire_deadlines`); el opcode re-ejecutado lo consume y devuelve `None`. Antes era una marca
     /// global por handle del arreglo, en el MISMO espacio de números que los sockets.
     pub(super) select_timed_out: bool,
+    /// La espera del handshake TLS que conduce la escritura en curso de esta fibra (DESIGN §535):
+    /// sus instantes son absolutos y sobreviven a los re-aparcados. `Some` solo mientras la fibra
+    /// está aparcada por eso; al vencer, el scheduler NO marca el handle (la marca es de las
+    /// lecturas): la escritura re-ejecutada ve su propio plazo vencido.
+    pub(super) tls_wait: Option<crate::builtins::HandshakeWait>,
 }
 
 /// Un `try_call` en vuelo (M97.2): a dónde volver si su cuerpo falla.
@@ -540,6 +545,49 @@ impl<'a> Vm<'a> {
         Ok(())
     }
 
+    /// Un paso de escritura sobre un handle que puede ser TLS (`SocketWrite`/`SocketWriteBytes`).
+    /// `None` = la sesión aún negocia y falta que el peer hable: quien llama repone los operandos
+    /// y aparca con [`Self::park_tls_handshake`]. La espera (plazos absolutos) vive en la fibra.
+    /// En un contexto que no puede aparcar (un callback de la FFI) el handshake se conduce en el
+    /// sitio (antes de §535 el texto se dejaba en cola): no es un error fatal.
+    pub(super) fn tls_aware_write(&mut self, handle: i64, bytes: &[u8]) -> Option<Result<usize, String>> {
+        let step = crate::builtins::socket_write_vm(handle, bytes, self.cur.tls_wait.as_ref());
+        let outcome = match step {
+            Ok(Some(n)) => Ok(n),
+            Err(e) => Err(e),
+            Ok(None) if Self::ensure_parkable(&self.cur).is_err() => crate::builtins::tls_write_nb(handle, bytes),
+            Ok(None) => {
+                let wait = self.cur.tls_wait.get_or_insert_with(|| crate::builtins::HandshakeWait::start(handle));
+                match wait.expired() {
+                    Some(e) => Err(e),
+                    None => return None,
+                }
+            }
+        };
+        self.cur.tls_wait = None;
+        Some(outcome)
+    }
+
+    /// Aparca la fibra actual hasta que el socket de `handle` sea legible, para repetir el opcode
+    /// de escritura (`operand` es su segundo operando, que se repone en la pila).
+    pub(super) fn park_tls_handshake(&mut self, handle: i64, operand: HeapValue, line: usize, col: usize) -> Result<(), RuntimeError> {
+        let deadline = self.cur.tls_wait.and_then(|w| w.until);
+        self.push(HeapValue::Int(handle));
+        self.push(operand);
+        self.cur.frames.last_mut().unwrap().ip -= 1;
+        let fiber = Self::take_current_fiber(&mut self.cur);
+        let fd = crate::builtins::raw_fd(handle).unwrap_or(-1);
+        {
+            let mut sh = self.shared.lock().expect("the scheduler Mutex should not be poisoned");
+            sh.io_parked.push(IoParked { fd, fiber, pending_write: None, handle, deadline });
+            sh.running -= 1; // aparcada por E/S → worker ocioso
+        }
+        if !self.poll_next(line, col)? {
+            self.stop = true;
+        }
+        Ok(())
+    }
+
     /// Cesión en `socket_write` (post-M19.4): la escritura llenó el buffer de envío y `remaining` no
     /// cupo. Aparca la fibra actual esperando que `handle` sea **escribible** (el `ip` ya apunta tras el
     /// opcode de escritura; el resultado se empuja al terminar, en `finish_parked_write`).
@@ -747,7 +795,7 @@ impl<'a> Vm<'a> {
                     woke = true;
                     continue;
                 }
-                if p.handle >= 0 {
+                if p.handle >= 0 && p.fiber.tls_wait.is_none() {
                     crate::builtins::mark_read_timeout(p.handle);
                 }
                 shared.ready.push_back(p.fiber);

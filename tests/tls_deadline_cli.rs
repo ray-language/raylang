@@ -63,6 +63,31 @@ fn launch_silent_server() -> (u16, Arc<std::sync::atomic::AtomicUsize>) {
     (port, accepted)
 }
 
+/// Acepta el TCP y GOTEA: la cabecera de un registro TLS de 16 KiB y luego un octeto cada
+/// 200 ms, sin completarlo nunca. Cada octeto despierta al cliente sin hacer avanzar el
+/// handshake. A los 8 s corta, para que un cliente sin plazo absoluto falle en vez de colgarse.
+fn launch_dripping_server() -> u16 {
+    use std::io::Write;
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+    let port = listener.local_addr().unwrap().port();
+    thread::spawn(move || {
+        for mut sock in listener.incoming().flatten() {
+            thread::spawn(move || {
+                if sock.write_all(&[0x16, 3, 3, 0x40, 0]).is_err() {
+                    return;
+                }
+                for _ in 0..40 {
+                    thread::sleep(Duration::from_millis(200));
+                    if sock.write_all(&[0]).is_err() {
+                        return;
+                    }
+                }
+            });
+        }
+    });
+    port
+}
+
 /// Servidor TLS: completa el handshake, lee una línea y contesta `pong` tras `delay`.
 fn launch_slow_tls_server(delay: Duration) -> u16 {
     let config = test_server_config();
@@ -188,7 +213,15 @@ impl Drop for Probe {
 
 fn engines(all: &[Engine]) -> Vec<Engine> {
     let native = rustc_available();
-    all.iter().copied().filter(|e| matches!(e, Engine::Vm | Engine::Interpreter) || native).collect()
+    // El intérprete solo existe con la feature `interp` (los builds slim no lo llevan).
+    all.iter()
+        .copied()
+        .filter(|e| match e {
+            Engine::Vm => true,
+            Engine::Interpreter => cfg!(feature = "interp"),
+            Engine::NativeFibers | Engine::NativeThreads => native,
+        })
+        .collect()
 }
 
 /// `args`: puerto, plazo de lectura, plazo de escritura (0 = no se pone). Pone los plazos, sube a
@@ -211,7 +244,7 @@ fn main() -> int {
     let start = time.now();
     print("write: ${net.socket_write(h, "ping\n")}");
     let elapsed = time.now() - start;
-    print("in time: ${elapsed >= 600 && elapsed < 15000}");
+    print("in time: ${elapsed >= 600 && elapsed < 5000}");
     close(h);
     0
 }
@@ -235,6 +268,21 @@ fn deadlines_bound_a_tls_handshake_against_a_server_that_never_answers() {
         assert_eq!(silent_run(&probe, engine, port, 0, 800), by_write, "{engine:?}, solo plazo de escritura");
         assert_eq!(silent_run(&probe, engine, port, 30000, 800), by_write, "{engine:?}, el de escritura vence antes");
         assert_eq!(silent_run(&probe, engine, port, 800, 800), by_read, "{engine:?}, plazos iguales");
+    }
+}
+
+/// Con el scheduler de fibras (la VM y el nativo por defecto) el plazo es ABSOLUTO: un peer que
+/// gotea octetos despierta a la fibra una y otra vez, pero no renueva el plazo. (La primera
+/// versión de la VM recalculaba el plazo en cada re-aparcado y esta escritura no volvía nunca.)
+/// Con sockets bloqueantes —el intérprete y el nativo sin fibras— el plazo es el del socket, por
+/// operación: está documentado así y aquí no se prueba.
+#[test]
+fn a_dripping_peer_does_not_renew_the_handshake_deadline() {
+    let port = launch_dripping_server();
+    let probe = Probe::new("drip", SILENT);
+    for engine in engines(&[Engine::Vm, Engine::NativeFibers]) {
+        assert_eq!(silent_run(&probe, engine, port, 800, 0), "true\nwrite: Result.Err(read timeout)\nin time: true\n", "{engine:?}, plazo de lectura");
+        assert_eq!(silent_run(&probe, engine, port, 0, 800), "true\nwrite: Result.Err(write timeout)\nin time: true\n", "{engine:?}, plazo de escritura");
     }
 }
 

@@ -25161,21 +25161,38 @@ y cerraba sin leer no entregaba nada: el servidor veía un cierre a medio saludo
 cliente que escribe, espera 1,5 s y cierra: la VM publicada entregó 0 de 3; el binario nativo,
 que conduce el handshake en la escritura, entregaba.
 
-**El arreglo.** La VM hace lo que el nativo. En `SocketWrite` y `SocketWriteBytes`, si el
-handle es TLS y la sesión aún negocia, se avanza el handshake sin esperar
-(`builtins::tls_handshake_nb`); si falta que el peer hable, la fibra se APARCA en el socket y
-el opcode se reintenta, que es el mecanismo que ya usaban las lecturas. El intérprete, con su
-socket bloqueante, lo conduce en el sitio (`tls_handshake_blocking`).
+**El arreglo.** La VM hace lo que el nativo. `SocketWrite` y `SocketWriteBytes` dan un paso de
+`builtins::tls_write_step`, que bajo un solo paso por el registro avanza el handshake sin
+esperar y, si terminó, escribe; si falta que el peer hable, la fibra se APARCA en el socket
+(`park_tls_handshake`) y el opcode se reintenta, que es el mecanismo que ya usaban las
+lecturas. El intérprete, con su socket bloqueante, lo conduce en el sitio
+(`tls_handshake_blocking`).
 
-**Los plazos**, la misma regla de §534 (`handshake_deadline`): el handshake es esperar al peer,
-así que lo acota el plazo de lectura; el de escritura es de la llamada entera, así que también;
-corta el que venza antes (a iguales, el de lectura) y el error dice cuál. En el intérprete,
-como en el nativo sin fibras, el plazo de escritura se presta al `recv` del handshake.
+**Los plazos**, la misma regla de §534: el handshake es esperar al peer, así que lo acota el
+plazo de lectura; el de escritura es de la llamada entera, así que también; corta el que venza
+antes (a iguales, el de lectura) y el error dice cuál. La espera (`HandshakeWait`) vive en la
+FIBRA que escribe, con instantes absolutos fijados al aparcar por primera vez. En el
+intérprete, como en el nativo sin fibras, los plazos son los del socket —por operación— y el
+de escritura se presta al `recv` del handshake.
+
+**Revisión (una tanda, diez hallazgos, comprobados uno a uno).** La primera versión guardaba
+la espera por HANDLE: recalculaba el plazo en cada re-aparcado y reutilizaba la marca de
+lectura vencida. Reproducido con un servidor que gotea un octeto cada 300 ms: la escritura de
+la VM no volvía nunca (el nativo con fibras cortaba a los 800 ms). Y una fibra lectora del
+mismo handle podía llevarse el vencimiento de la escritora. De ahí la espera en la fibra; con
+ella desaparecen el conjunto global y la marca compartida. También de la revisión: un solo
+paso por el registro por escritura (la primera versión añadía uno a cada `socket_write` de
+texto, también sin TLS); en un callback de la FFI, donde no se puede aparcar, el handshake se
+conduce en el sitio con su tope de 10 s en vez de abortar; el intérprete no se prueba sin la
+feature `interp`; el CHANGELOG no promete la entrega con cierre inmediato. No se cambia: los
+plazos por operación del intérprete (son los del nativo sin fibras, documentados en §534) y
+los varios bucles de handshake de `builtins.rs` (preferencia de diseño, fuera de alcance).
 
 **Los motores coinciden.** La diferencia que §534 dejó escrita —el `read timeout` salía en la
 lectura en la VM y en la escritura en el nativo— desaparece: `tests/tls_deadline_cli.rs` exige
 ahora la MISMA salida a la VM, el intérprete, el nativo con fibras y el nativo sin fibras, en
-la matriz de plazos entera, en la petición HTTPS con plazo y en el cliente que no lee. Se
+la matriz de plazos entera, en la petición HTTPS con plazo y en el cliente que no lee; y a la
+VM y al nativo con fibras, el corte contra un servidor que gotea. Se
 retira de MANUAL, REFERENCE y `std/net` el párrafo que explicaba la diferencia.
 
 **Coste.** Un paso más por el registro de handles en cada escritura TLS de la VM, con salida

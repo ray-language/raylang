@@ -346,6 +346,7 @@ impl<'a> Vm<'a> {
                 prof: Default::default(),
                 select_deadline: None,
                 select_timed_out: false,
+                tls_wait: None,
             },
             shared: Arc::new(Mutex::new(Shared::default())),
             fuel: u64::MAX, // sin límite por defecto
@@ -1607,7 +1608,7 @@ impl<'a> Vm<'a> {
                             frames: vec![frame], stack: Vec::new(), locals: child_locals, heap: new_heap, is_main: false,
                             task, scopes: Vec::new(), unit_enums: Default::default(), const_cache: Vec::new(),
                             try_markers: Vec::new(), pending_error: None, prof: Default::default(), domain,
-                            select_deadline: None, select_timed_out: false,
+                            select_deadline: None, select_timed_out: false, tls_wait: None,
                         });
                         if profile::enabled() {
                             profile::note_fiber();
@@ -2868,36 +2869,14 @@ impl<'a> Vm<'a> {
                         unreachable!("the checker guarantees int, bytes");
                     };
                     if crate::builtins::is_tls_handle(handle) {
-                        // Una escritura sobre una sesión TLS que aún negocia completa ANTES el
-                        // handshake (como el binario nativo): si falta que el peer hable, la fibra
-                        // se aparca en el socket y el opcode se reintenta. Sin esto el texto quedaba
-                        // en cola y un programa que escribía y cerraba sin leer lo perdía.
-                        match crate::builtins::tls_handshake_nb(handle) {
-                            Ok(true) => {}
-                            Ok(false) => {
-                                self.push(HeapValue::Int(handle));
-                                self.push(HeapValue::Bytes(data));
-                                self.cur.frames.last_mut().unwrap().ip -= 1;
-                                let fiber = { Self::ensure_parkable(&self.cur).map_err(|m| runtime_error(pos!().0, pos!().1, m))?; Self::take_current_fiber(&mut self.cur) };
-                                let fd = crate::builtins::raw_fd(handle).unwrap_or(-1);
-                                {
-                                    let mut sh = self.shared.lock().expect("the scheduler Mutex should not be poisoned");
-                                    sh.io_parked.push(IoParked { fd, fiber, pending_write: None, handle, deadline: crate::builtins::handshake_deadline(handle) });
-                                    sh.running -= 1; // aparcada por E/S → worker ocioso
-                                }
-                                let (l, c2) = pos!();
-                                if !self.poll_next(l, c2)? { self.stop = true; }
-                                return Ok(None);
-                            }
-                            Err(e) => {
-                                let elems = vec![HeapValue::Str("err".to_string().into()), HeapValue::Str(e.into())];
-                                let h = self.cur.heap.allocate(Obj::Array(elems));
-                                self.push(HeapValue::Obj(h));
-                                return Ok(None);
-                            }
-                        }
-                        // M19.4b: las escrituras TLS cifran por su propia bomba (busy-spin en el raro bloqueo).
-                        let elems = match crate::builtins::tls_write_nb(handle, &data) {
+                        // M19.4b: las escrituras TLS cifran por su propia bomba (busy-spin en el raro
+                        // bloqueo). §535: si la sesión aún negocia, antes se completa el handshake.
+                        let Some(written) = self.tls_aware_write(handle, &data) else {
+                            let (line, col) = pos!();
+                            self.park_tls_handshake(handle, HeapValue::Bytes(data), line, col)?;
+                            return Ok(None);
+                        };
+                        let elems = match written {
                             Ok(_) => vec![HeapValue::Str("ok".to_string().into()), HeapValue::Str(String::new().into())],
                             Err(e) => vec![HeapValue::Str("err".to_string().into()), HeapValue::Str(e.into())],
                         };
@@ -5113,41 +5092,17 @@ impl<'a> Vm<'a> {
                     let (HeapValue::Int(handle), HeapValue::Str(s)) = (handle, s) else {
                         unreachable!("the checker guarantees int, string");
                     };
-                    if crate::builtins::is_tls_handle(handle) {
-                        // Una escritura sobre una sesión TLS que aún negocia completa ANTES el
-                        // handshake (como el binario nativo): si falta que el peer hable, la fibra
-                        // se aparca en el socket y el opcode se reintenta. Sin esto el texto quedaba
-                        // en cola y un programa que escribía y cerraba sin leer lo perdía.
-                        match crate::builtins::tls_handshake_nb(handle) {
-                            Ok(true) => {}
-                            Ok(false) => {
-                                self.push(HeapValue::Int(handle));
-                                self.push(HeapValue::Str(s));
-                                self.cur.frames.last_mut().unwrap().ip -= 1;
-                                let fiber = { Self::ensure_parkable(&self.cur).map_err(|m| runtime_error(pos!().0, pos!().1, m))?; Self::take_current_fiber(&mut self.cur) };
-                                let fd = crate::builtins::raw_fd(handle).unwrap_or(-1);
-                                {
-                                    let mut sh = self.shared.lock().expect("the scheduler Mutex should not be poisoned");
-                                    sh.io_parked.push(IoParked { fd, fiber, pending_write: None, handle, deadline: crate::builtins::handshake_deadline(handle) });
-                                    sh.running -= 1; // aparcada por E/S → worker ocioso
-                                }
-                                let (l, c2) = pos!();
-                                if !self.poll_next(l, c2)? { self.stop = true; }
-                                return Ok(None);
-                            }
-                            Err(e) => {
-                                let elems = vec![HeapValue::Str("err".to_string().into()), HeapValue::Str(e.into())];
-                                let h = self.cur.heap.allocate(Obj::Array(elems));
-                                self.push(HeapValue::Obj(h));
-                                return Ok(None);
-                            }
-                        }
-                    }
                     // Cesión en `socket_write` (como SocketWriteBytes): escritura parcial de los octetos
                     // UTF-8; si el buffer se llena, cede la fibra (el resto pendiente vive en bytes, lo que
                     // evita reconstruir un string roto a mitad de carácter multibyte).
+                    // §535: sobre una sesión TLS que aún negocia, antes se completa el handshake.
                     let bytes = s.as_bytes().to_vec();
-                    match crate::builtins::socket_write_nb(handle, &bytes) {
+                    let Some(written) = self.tls_aware_write(handle, &bytes) else {
+                        let (line, col) = pos!();
+                        self.park_tls_handshake(handle, HeapValue::Str(s), line, col)?;
+                        return Ok(None);
+                    };
+                    match written {
                         Ok(n) if n == bytes.len() => {
                             let elems = vec![HeapValue::Str("ok".to_string().into()), HeapValue::Str(String::new().into())];
                             let h = self.cur.heap.allocate(Obj::Array(elems));

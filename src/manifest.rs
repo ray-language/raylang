@@ -79,6 +79,9 @@ pub struct Manifest {
     /// del binario nativo —y el cargador de la VM— buscan las librerías de un `extern "lib"`
     /// propias del proyecto (un puente en C compilado junto a la app). Vacío si no hay.
     pub native_link_dirs: Vec<String>,
+    /// El `ray.toml` declara la sección `[native]`: el proyecto se construye como binario nativo,
+    /// así que `ray check` avisa también de lo que el nativo no soporta (ray-sublime #584).
+    pub has_native: bool,
     /// M369: `[web] package = "web"` — el directorio (relativo a la raíz) con un paquete npm
     /// (`package.json` con `name` y `exports`) que el PAQUETE ofrece a las apps que dependen de
     /// él: entra al espacio embed como `node_modules/<nombre npm>/…`, `std/ui` lo sirve en
@@ -297,6 +300,7 @@ pub(crate) fn parse(src: &str, root: PathBuf) -> Result<Manifest, String> {
     let mut native_without = Vec::new();
     let mut native_embed = Vec::new();
     let mut native_link_dirs = Vec::new();
+    let mut has_native = false;
     let mut app_macos_frameworks = Vec::new();
     let mut web_package = None;
     let mut dev_listen = None;
@@ -348,6 +352,7 @@ pub(crate) fn parse(src: &str, root: PathBuf) -> Result<Manifest, String> {
                 .strip_suffix(']')
                 .ok_or_else(|| err(num, "section header without ']'"))?;
             section = name.trim().to_string();
+            has_native |= section == "native";
             continue;
         }
         // Par `clave = valor`.
@@ -612,6 +617,7 @@ pub(crate) fn parse(src: &str, root: PathBuf) -> Result<Manifest, String> {
         native_without,
         native_embed,
         native_link_dirs,
+        has_native,
         app_macos_frameworks,
         web_package,
         dev_listen,

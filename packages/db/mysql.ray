@@ -788,7 +788,13 @@ pub fn query_rows(c: Conn, sql: string, params: [string]) -> Result<Rows, string
         }
         query_prepared_full(c, sql, bound, true)?
     };
-    Result.Ok(Rows { columns: raw.columns, rows: shown_rows(raw.rows, true, raw.binary)? })
+    Result.Ok(
+        Rows {
+            columns: raw.columns,
+            types: raw.type_names,
+            rows: shown_rows(raw.rows, true, raw.binary)?
+        }
+    )
 }
 
 /// Like `query_opt`, but every cell is the raw `bytes` of the value: the way to read a
@@ -830,6 +836,8 @@ pub fn exec_opt(c: Conn, sql: string, params: [Option<string>]) -> Result<int, s
 // Lo que trae un result set: los nombres de sus columnas (ray-sublime #583) y las filas crudas.
 struct RawRows {
     columns: [string],
+    // Por columna: el nombre de su tipo (solo se rellena en el modo de `query_rows`).
+    type_names: [string],
     // Por columna: ¿es binaria? (solo se rellena en el modo de `query_rows`).
     binary: [bool],
     rows: [[Option<bytes>]],
@@ -866,6 +874,80 @@ fn col_is_binary(p: [int]) -> bool {
     let charset = p[i] | p[i + 1] << 8;
     let kind = p[i + 6];
     charset == 63 && (kind == 15 || kind == 16 || kind >= 249 && kind <= 255)
+}
+
+// El nombre del TIPO de la columna de esta definición (ray-sublime #585), como lo escribe MySQL
+// en un `CREATE TABLE`: del código de tipo, el juego de caracteres (63 = binario: `blob` y no
+// `text`, `varbinary` y no `varchar`) y las banderas (32 = UNSIGNED, 256 = ENUM, 2048 = SET, que
+// viajan como cadenas). No falla: una definición que no se entiende da `""`.
+fn col_type_name(p: [int]) -> string {
+    var i = 0;
+    var k = 0;
+    while (k < 6) {
+        match (lenc_int(p, i)) {
+            Result.Ok(ln) => {
+                i = i + ln.1 + ln.0;
+            },
+            Result.Err(_) => {
+                return "";
+            },
+        }
+        k = k + 1;
+    }
+    let fixed = match (lenc_int(p, i)) {
+        Result.Ok(found) => found,
+        Result.Err(_) => {
+            return "";
+        },
+    };
+    i = i + fixed.1;
+    if (i + 9 > p.len()) {
+        return "";
+    }
+    let binary = (p[i] | p[i + 1] << 8) == 63;
+    let kind = p[i + 6];
+    let flags = p[i + 7] | p[i + 8] << 8;
+    if ((flags & 256) != 0) {
+        return "enum";
+    }
+    if ((flags & 2048) != 0) {
+        return "set";
+    }
+    let name = match (kind) {
+        0 => "decimal",
+        1 => "tinyint",
+        2 => "smallint",
+        3 => "int",
+        4 => "float",
+        5 => "double",
+        6 => "null",
+        7 => "timestamp",
+        8 => "bigint",
+        9 => "mediumint",
+        10 => "date",
+        11 => "time",
+        12 => "datetime",
+        13 => "year",
+        15 => if (binary) { "varbinary" } else { "varchar" },
+        16 => "bit",
+        245 => "json",
+        246 => "decimal",
+        247 => "enum",
+        248 => "set",
+        249 => if (binary) { "tinyblob" } else { "tinytext" },
+        250 => if (binary) { "mediumblob" } else { "mediumtext" },
+        251 => if (binary) { "longblob" } else { "longtext" },
+        252 => if (binary) { "blob" } else { "text" },
+        253 => if (binary) { "varbinary" } else { "varchar" },
+        254 => if (binary) { "binary" } else { "char" },
+        255 => "geometry",
+        _ => "",
+    };
+    let integer = kind == 1 || kind == 2 || kind == 3 || kind == 8 || kind == 9;
+    if ((flags & 32) != 0 && (integer || kind == 0 || kind == 246 || kind == 4 || kind == 5)) {
+        return name + " unsigned";
+    }
+    name
 }
 
 // El nombre de una columna en su definición (ColumnDefinition41): seis cadenas con longitud
@@ -930,11 +1012,14 @@ fn query_text_full(c: Conn, sql: string, for_rows: bool) -> Result<RawRows, stri
         return Result.Err(err_msg(first));
     }
     var columns: [string] = [];
+    var type_names: [string] = [];
     var binary: [bool] = [];
     if (first[0] == 0) {
         if (for_rows) {
             let none: [[Option<bytes>]] = [];
-            return Result.Ok(RawRows { columns: columns, binary: binary, rows: none });
+            return Result.Ok(
+                RawRows { columns: columns, type_names: type_names, binary: binary, rows: none }
+            );
         }
         return Result.Err("mysql: the query returns no rows; use exec");
     }
@@ -946,6 +1031,7 @@ fn query_text_full(c: Conn, sql: string, for_rows: bool) -> Result<RawRows, stri
         let cd = read_packet(c)?;
         if (for_rows) {
             columns.push(col_name(cd));
+            type_names.push(col_type_name(cd));
             binary.push(col_is_binary(cd));
         }
         k = k + 1;
@@ -990,7 +1076,7 @@ fn query_text_full(c: Conn, sql: string, for_rows: bool) -> Result<RawRows, stri
             rows.push(row);
         }
     }
-    Result.Ok(RawRows { columns: columns, binary: binary, rows: rows })
+    Result.Ok(RawRows { columns: columns, type_names: type_names, binary: binary, rows: rows })
 }
 
 // El camino clásico de texto para sentencias sin filas.
@@ -1490,12 +1576,15 @@ fn query_prepared_full(
         return Result.Err(err_msg(first));
     }
     var columns: [string] = [];
+    var type_names: [string] = [];
     var binary: [bool] = [];
     if (first[0] == 0) {
         stmt_close(c, pr.0);
         if (for_rows) {
             let none: [[Option<bytes>]] = [];
-            return Result.Ok(RawRows { columns: columns, binary: binary, rows: none });
+            return Result.Ok(
+                RawRows { columns: columns, type_names: type_names, binary: binary, rows: none }
+            );
         }
         return Result.Err("mysql: the query returns no rows; use exec");
     }
@@ -1508,6 +1597,7 @@ fn query_prepared_full(
         let cd = read_packet(c)?;
         if (for_rows) {
             columns.push(col_name(cd));
+            type_names.push(col_type_name(cd));
             binary.push(col_is_binary(cd));
         }
         let tf = col_type_flags(cd)?;
@@ -1550,7 +1640,7 @@ fn query_prepared_full(
         }
     }
     stmt_close(c, pr.0);
-    Result.Ok(RawRows { columns: columns, binary: binary, rows: rows })
+    Result.Ok(RawRows { columns: columns, type_names: type_names, binary: binary, rows: rows })
 }
 
 // Sentencia sin filas preparada: la respuesta al execute es un OK ordinario.

@@ -8,6 +8,14 @@
 > Las features ya comprometidas (tipos suma, genéricos, `Result`/`?`, UFCS,
 > pipelines, stdlib) viven en [DESIGN.md](DESIGN.md) §2 y §10, no aquí.
 
+## `index_of` para arreglos (ray-sublime #586, dic 2026) — sin decidir
+
+El hallazgo era del diagnóstico (arreglado, DESIGN §543) y de paso pedía la función: hoy un
+arreglo tiene `contains` pero la posición de un elemento hay que buscarla con un bucle.
+`index_of` ya existe para `string`, como función del prelude con un solo tipo de receptor;
+darla también a `[T]` pide decidir cómo conviven las dos (una función por tipo de receptor,
+como `contains`, o un nombre distinto: `position`). Impacto: aditivo.
+
 ## Apple Intelligence desde un programa raylang (macOS e iOS) — ARCO CANDIDATO, sin caso que lo pida
 
 Pregunta del usuario (12 dic 2026): si se pueden usar desde raylang las capacidades que Apple

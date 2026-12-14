@@ -2747,7 +2747,21 @@ fn check_ufcs(
         all.push(cargs[i]);
         i = i + 1;
     }
-    check_named_call(c, target, all, line, col)
+    // ray-sublime #586: el primer parámetro lo ocupa el receptor; el error lo nombra así (espejo
+    // de `arg_role` en Rust).
+    match (check_named_call(c, target, all, line, col)) {
+        Result.Ok(t) => Result.Ok(t),
+        Result.Err(e) => {
+            let prefix = "argument 1 of ";
+            if (e.msg.starts_with(prefix) && e.line == obj.line && e.col == obj.col) {
+                Result.Err(
+                    terr(e.line, e.col, "receiver of " + e.msg.substring(prefix.len(), e.msg.len()))
+                )
+            } else {
+                Result.Err(e)
+            }
+        },
+    }
 }
 
 // M206: `M::name` pública del módulo `M` que declara el tipo del receptor (su nombre global lleva el

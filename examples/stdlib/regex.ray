@@ -38,6 +38,8 @@ struct Class {
 //   6 AssertStart: aserción de ancho cero `^`; el hilo sigue solo en la posición 0.
 //   7 AssertEnd:   aserción de ancho cero `$`; el hilo sigue solo al final del texto.
 //   8 Save(x):     M81 — guarda la posición actual en la ranura de captura `x` (epsilon).
+//   9 AssertWord:  aserción de ancho cero `\b`; el hilo sigue solo en un límite de palabra.
+//  10 AssertNotWord: aserción de ancho cero `\B`; el hilo sigue solo donde NO hay límite.
 struct Inst {
     op: int,
     x: int,
@@ -79,6 +81,8 @@ enum Re {
     ClassRe(Class),
     AnchorStart,
     AnchorEnd,
+    WordBoundary,
+    NotWordBoundary,
     Concat(Re, Re),
     Alt(Re, Re),
     Star(Re, bool),
@@ -144,6 +148,11 @@ fn ps_advance(p: PS) -> char {
 
 // Traduce un carácter escapado a su valor (dentro o fuera de una clase): `\n` `\t` `\r`, o el propio
 // carácter para un metacarácter literal (`\.` `\*` `\[` `\\` `\-` `\^` …).
+// Carácter de palabra de `\w` y `\b`: ASCII, como las clases predefinidas.
+fn is_word_char(c: char) -> bool {
+    c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '_'
+}
+
 fn unescape(e: char) -> char {
     if (e == 'n') { '\n' } else if (e == 't') { '\t' } else if (e == 'r') { '\r' } else { e }
 }
@@ -406,6 +415,12 @@ fn parse_atom(p: PS) -> Result<Re, string> {
         }
         let e = ps_advance(p);
         check_escape(e)?;
+        if (e == 'b') {
+            return Result.Ok(Re.WordBoundary);
+        }
+        if (e == 'B') {
+            return Result.Ok(Re.NotWordBoundary);
+        }
         return Result.Ok(escape_atom(e));
     }
     ps_advance(p);
@@ -440,6 +455,24 @@ fn check_escape(e: char) -> Result<int, string> {
         );
     }
     if (e == 'h' || e == 'H' || e == 'R' || e == 'X') {
+        return Result.Err("regex: the escape '\\" + to_string(e) + "' is not supported");
+    }
+    // raymodelgate #594: una letra o un dígito escapados que el motor no conoce eran el carácter
+    // literal (`\b` casaba con una «b»): un patrón traído de otro motor compilaba y no casaba
+    // nunca. Solo la puntuación escapada es un literal.
+    let known = e == 'd'
+        || e == 'D'
+        || e == 'w'
+        || e == 'W'
+        || e == 's'
+        || e == 'S'
+        || e == 'n'
+        || e == 't'
+        || e == 'r'
+        || e == 'b'
+        || e == 'B';
+    let alnum = e >= 'a' && e <= 'z' || e >= 'A' && e <= 'Z' || e == '0';
+    if (alnum && !known) {
         return Result.Err("regex: the escape '\\" + to_string(e) + "' is not supported");
     }
     Result.Ok(0)
@@ -488,6 +521,13 @@ fn parse_class(p: PS) -> Result<Class, string> {
             }
             let e = ps_advance(p);
             check_escape(e)?;
+            if (e == 'b' || e == 'B') {
+                return Result.Err(
+                    "regex: the word boundary '\\"
+                        + to_string(e)
+                        + "' is not supported inside a class"
+                );
+            }
             // Clases predefinidas dentro de la clase: se fusionan sus rangos.
             if (e == 'd') {
                 append_all(ranges, ranges_digit());
@@ -566,6 +606,12 @@ fn compile_re(re: Re, prog: Prog) {
         },
         Re.AnchorEnd => {
             emit(prog, 7, 0, 0, ' ');
+        },
+        Re.WordBoundary => {
+            emit(prog, 9, 0, 0, ' ');
+        },
+        Re.NotWordBoundary => {
+            emit(prog, 10, 0, 0, ' ');
         },
         Re.Concat(a, b) => {
             compile_re(a, prog);
@@ -758,6 +804,7 @@ fn new_saves(n: int) -> [int] {
 // la VM gana acceso a campos por índice (P1.3, GetFieldIdx).
 fn add_thread(
     prog: Prog,
+    txt: [char],
     pcs: [int],
     svs: [[int]],
     seen: [int],
@@ -774,26 +821,34 @@ fn add_thread(
     let ins = prog.insts[pc];
     if (ins.op == 3) {
         // Jmp
-        add_thread(prog, pcs, svs, seen, gen, ins.x, saves, pos, n);
+        add_thread(prog, txt, pcs, svs, seen, gen, ins.x, saves, pos, n);
     } else if (ins.op == 4) {
         // Split: x primero (mayor prioridad), y después.
-        add_thread(prog, pcs, svs, seen, gen, ins.x, saves, pos, n);
-        add_thread(prog, pcs, svs, seen, gen, ins.y, saves, pos, n);
+        add_thread(prog, txt, pcs, svs, seen, gen, ins.x, saves, pos, n);
+        add_thread(prog, txt, pcs, svs, seen, gen, ins.y, saves, pos, n);
     } else if (ins.op == 6) {
         // AssertStart `^`
         if (pos == 0) {
-            add_thread(prog, pcs, svs, seen, gen, pc + 1, saves, pos, n);
+            add_thread(prog, txt, pcs, svs, seen, gen, pc + 1, saves, pos, n);
         }
     } else if (ins.op == 7) {
         // AssertEnd `$`
         if (pos == n) {
-            add_thread(prog, pcs, svs, seen, gen, pc + 1, saves, pos, n);
+            add_thread(prog, txt, pcs, svs, seen, gen, pc + 1, saves, pos, n);
+        }
+    } else if (ins.op == 9 || ins.op == 10) {
+        // AssertWord `\b` / AssertNotWord `\B`: hay límite si exactamente uno de los dos
+        // caracteres vecinos es de palabra (los bordes del texto cuentan como no-palabra).
+        let before = pos > 0 && is_word_char(txt[pos - 1]);
+        let after = pos < n && is_word_char(txt[pos]);
+        if ((before != after) == (ins.op == 9)) {
+            add_thread(prog, txt, pcs, svs, seen, gen, pc + 1, saves, pos, n);
         }
     } else if (ins.op == 8) {
         // Save: copia las ranuras (otros hilos comparten las viejas) y sigue.
         let ns = copy_saves(saves);
         ns[ins.x] = pos;
-        add_thread(prog, pcs, svs, seen, gen, pc + 1, ns, pos, n);
+        add_thread(prog, txt, pcs, svs, seen, gen, pc + 1, ns, pos, n);
     } else {
         // Char / Any / Class / Match
         pcs.push(pc);
@@ -835,7 +890,7 @@ fn run_pike(prog: Prog, txt: [char], n: int, start: int, seed: bool, full: bool)
     let seen = new_ints(prog.insts.len());
     var gen = 1;
     let sembrar = seed && !is_anchored(prog);
-    add_thread(prog, pcs, svs, seen, gen, 0, new_saves(prog.nsaves), start, n);
+    add_thread(prog, txt, pcs, svs, seen, gen, 0, new_saves(prog.nsaves), start, n);
     var matched: Option<[int]> = Option.None;
     var pos = start;
     while (true) {
@@ -870,7 +925,7 @@ fn run_pike(prog: Prog, txt: [char], n: int, start: int, seed: bool, full: bool)
                     consume = true;
                 }
                 if (consume) {
-                    add_thread(prog, npcs, nsvs, seen, gen, pc + 1, svs[k], pos + 1, n);
+                    add_thread(prog, txt, npcs, nsvs, seen, gen, pc + 1, svs[k], pos + 1, n);
                 }
             }
             k = k + 1;
@@ -881,9 +936,11 @@ fn run_pike(prog: Prog, txt: [char], n: int, start: int, seed: bool, full: bool)
         // Siembra de búsqueda: un arranque nuevo en pos+1, con MENOR prioridad que todos
         // los hilos vivos (leftmost). Tras un match ya no se siembra.
         if (sembrar && matched.is_none()) {
-            add_thread(prog, npcs, nsvs, seen, gen, 0, new_saves(prog.nsaves), pos + 1, n);
+            add_thread(prog, txt, npcs, nsvs, seen, gen, 0, new_saves(prog.nsaves), pos + 1, n);
         }
-        if (npcs.len() == 0) {
+        // Sin hilos vivos se acabó, SALVO que se siga sembrando: con una aserción (`\b`) el
+        // arranque de una posición puede morir sin consumir y el de la siguiente casar.
+        if (npcs.len() == 0 && !(sembrar && matched.is_none())) {
             return matched;
         }
         pcs = npcs;
@@ -920,7 +977,8 @@ pub fn escape(s: string) -> string {
 // ¿Casa el patrón con TODO el texto (anclado a ambos extremos)?
 /// Tests whether the pattern matches the ENTIRE text (anchored at both ends).
 /// Thompson NFA simulation — linear time, no backtracking blowup. Supported syntax:
-/// literals, `.`, `*` `+` `?`, `|`, `( )`, `[...]`/`[^...]` with ranges, `\d \w \s` (and negations), `^` `$`.
+/// literals, `.`, `*` `+` `?`, `|`, `( )`, `[...]`/`[^...]` with ranges, `\d \w \s` (and negations), `^` `$`,
+/// and the word boundary `\b` / `\B` (ASCII word characters, like `\w`).
 /// Panics on a malformed pattern (compiles it on every call); prefer `compile` + `Matcher`
 /// for user-supplied patterns or repeated matching.
 pub fn full_match(pattern: string, text: string) -> bool {

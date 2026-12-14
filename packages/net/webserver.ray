@@ -3323,6 +3323,9 @@ pub fn serve_with_limits(
 /// no close/re-bind race: the kernel backlog accepts connections from the bind on, so a
 /// desktop app can open its window (or print its URL) before this loop starts. Keep-alive,
 /// limits and panic→500 as `serve`. Blocks forever; `Err` only on a broken listener.
+/// Like every `serve*` form, it prints `listening on port N` to stdout when the loop starts. A
+/// program whose stdout is data (JSON, a report) uses the silent form:
+/// `serve_options_on(listener, options().quiet(), fn() -> fn(Request) -> Response { handler })`.
 pub fn serve_on(listener: int, handler: fn(Request) -> Response) -> Result<int, string> {
     serve_on_limits(listener, default_limits(), handler)
 }
@@ -3343,6 +3346,8 @@ pub fn serve_on_limits(
 /// stream needs. Bind with port 0, read `net.local_port(listener)` and serve:
 /// `serve_raw_on(listener, fn(req: Request, conn: int) { if (websocket.is_upgrade(req.headers)) { … } })`
 /// — then `websocket.accept(req.headers, conn)` answers the `101` and gives the `WsConn`.
+/// Prints `listening on port N` to stdout when the loop starts; the raw forms have no silent
+/// variant yet (`quiet()` belongs to `serve_options*`, whose handler returns a `Response`).
 pub fn serve_raw_on(listener: int, handler: fn(Request, int)) -> Result<int, string> {
     serve_raw_on_limits(listener, default_limits(), handler)
 }

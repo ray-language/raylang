@@ -6,6 +6,8 @@ Todas las versiones notables de raylang. El formato sigue el espíritu de
 
 ## Sin publicar
 
+## 1.27.135 — 2026-12-14
+
 - **`std/update`: `cleanup()` ya no recorre la carpeta del binario ni sale de ella** (ray-daw
   #590): buscaba `*.old` por todo el árbol bajo la raíz y seguía los enlaces simbólicos. Con el
   binario en una carpeta de trabajo que tenía un enlace a `/Applications` tardó 100 s en
@@ -34,6 +36,25 @@ Todas las versiones notables de raylang. El formato sigue el espíritu de
   «los que la entrada alcanza».
 - **`process.Proc` documenta sus campos** (ray-sublime #592): `child` es un identificador interno,
   no el PID; el PID es `proc.pid()`.
+- **`std/regex`: `\b` y `\B` son el límite de palabra** (raymodelgate #594): el motor propio
+  leía `\b` como la letra «b», sin error, así que `\bAKIA[0-9A-Z]{16}\b` no casaba nunca (un
+  filtro de secretos que dejaba pasar las claves). Ahora es el límite de palabra, con las
+  mismas letras de palabra que `\w` (ASCII), en el motor de raylang y en el acelerado.
+  **Cambio de comportamiento**: una letra o un `0` escapados que el motor no conoce (`\q`,
+  `\x41`, `\0`, y `\b` dentro de una clase) eran el carácter literal y ahora `compile` da
+  `Err`; un patrón que usara `\b` para decir «b» deja de casar. La puntuación escapada
+  (`\.`, `\-`, `\/`) sigue siendo el carácter literal. De paso, `find`/`find_all`/`replace_all`
+  del motor de raylang seguían buscando solo mientras quedaban hilos vivos; con una aserción
+  a mitad del patrón ahora siguen hasta el final del texto.
+- **Nativo: un `var` capturado por `spawn` compila** (raymodelgate #593): un `var` entero,
+  flotante, booleano o carácter que un `spawn` leía o escribía daba el error E0277 de rustc.
+  La tarea recibe una copia del valor del momento del `spawn`, como en la VM.
+- **Nativo: una función propia puede llamarse `write`** (rayeval #596): en un programa con
+  `signals()` o `std/process` chocaba con la `write` de libc del runtime (E0428 de rustc, y
+  `ray check --native` no lo veía). Lo mismo para `read`, `pipe` y `signal`.
+- **Paquete `net` 0.18.4 (solo documentación)** (rayeval #597): `serve_on` y `serve_raw_on`
+  dicen que imprimen `listening on port N` por stdout, y que la forma silenciosa es
+  `serve_options_on(listener, options().quiet(), …)`.
 
 ## 1.27.134 — 2026-12-11
 

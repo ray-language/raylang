@@ -67,7 +67,7 @@ struct Suite {
 /// selecciona las pruebas cuyo nombre de cara al usuario lo **contiene** (subcadena). Imprime el
 /// informe y los errores.
 pub fn run(suite_paths: &[PathBuf], dep_roots: &loader::DepRoots, filter: Option<&str>) -> i32 {
-    run_with(suite_paths, dep_roots, filter, None)
+    run_with(suite_paths, dep_roots, filter, None, None)
 }
 
 /// M312 (findings #66): como `run`, con el modo de ejecución. `native = Some(opts)` compila cada
@@ -75,7 +75,9 @@ pub fn run(suite_paths: &[PathBuf], dep_roots: &loader::DepRoots, filter: Option
 /// como argumento) y corre cada prueba como un proceso: mismo informe, mismos códigos de salida.
 /// Una suite cuyo binario no compila aborta la corrida (el build nativo sale del proceso con el
 /// error de rustc; un fallo de front-end sigue contando como «suite que no compila», 65).
-pub(crate) fn run_with(suite_paths: &[PathBuf], dep_roots: &loader::DepRoots, filter: Option<&str>, native: Option<crate::cli::NativeTestOptions>) -> i32 {
+/// `project_src` (ray-daw #591): el `src/` del proyecto cuando se corre el proyecto entero; con
+/// él se avisa de cada módulo con `@test` que ninguna suite alcanzó.
+pub(crate) fn run_with(suite_paths: &[PathBuf], dep_roots: &loader::DepRoots, filter: Option<&str>, native: Option<crate::cli::NativeTestOptions>, project_src: Option<&Path>) -> i32 {
     // M146: una suite no abre ventanas reales por defecto — std/ui corre headless bajo el
     // runner (RAY_UI_BACKEND en el entorno sigue mandando si el usuario lo puso).
     #[cfg(all(feature = "ui", unix, not(target_arch = "wasm32")))]
@@ -124,6 +126,10 @@ pub(crate) fn run_with(suite_paths: &[PathBuf], dep_roots: &loader::DepRoots, fi
                 compile_failures += 1;
             }
         }
+    }
+
+    if let Some(src) = project_src {
+        warn_unreached_test_modules(src, suite_paths, &suites);
     }
 
     // M200 (feedback 17 de ray-remote): TODAS las suites se chequean, tengan o no pruebas. Antes
@@ -251,6 +257,47 @@ pub(crate) fn run_with(suite_paths: &[PathBuf], dep_roots: &loader::DepRoots, fi
 /// archivo (rayhotel #501): (archivo, nombre pelado, nombre calificado que tenían en la primera).
 /// La primera suite la llena y las demás la leen, para que el filtro siga casando con ese nombre
 /// calificado (`ray test scan.`, `ray test kit.a.scan.t_scan`) aunque la prueba ya no se muestre así.
+/// ray-daw #591: `ray test` corre las `@test` de la entrada y de lo que ella importa. Un módulo de
+/// `src/` que nadie importa no se carga, y sus pruebas (también las que fallarían) no corren: el
+/// resumen decía «all passed» sin mencionarlo. Se avisa por stderr, sin cambiar el código de salida.
+/// Solo se mira el texto (`@test`): el módulo no se carga, puede no compilar.
+fn warn_unreached_test_modules(src: &Path, suite_paths: &[PathBuf], suites: &[Suite]) {
+    let canon = |p: &Path| p.canonicalize().unwrap_or_else(|_| p.to_path_buf());
+    let mut reached: std::collections::HashSet<PathBuf> = suite_paths.iter().map(|p| canon(p)).collect();
+    for suite in suites {
+        reached.extend(suite.loaded.modules.iter().map(|m| canon(&m.path)));
+    }
+    let mut files = Vec::new();
+    ray_files_under(src, &mut files);
+    for file in files {
+        if reached.contains(&canon(&file)) {
+            continue;
+        }
+        let has_tests = std::fs::read_to_string(&file).is_ok_and(|text| text.lines().any(|l| l.trim_start().starts_with("@test")));
+        if has_tests {
+            let shown = display_path(&file);
+            eprintln!(
+                "warning: {shown} has @test functions that did not run: no module reachable from the entry imports it (import it, or run `ray test {shown}`)"
+            );
+        }
+    }
+}
+
+fn ray_files_under(dir: &Path, out: &mut Vec<PathBuf>) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    let mut entries: Vec<PathBuf> = entries.flatten().map(|e| e.path()).collect();
+    entries.sort();
+    for path in entries {
+        if path.is_dir() {
+            ray_files_under(&path, out);
+        } else if path.extension().is_some_and(|e| e == "ray") {
+            out.push(path);
+        }
+    }
+}
+
 fn collect_tests(loaded: &Loaded, filter: Option<&str>, own_only: bool, foreign: &[PathBuf], other_suites: &[PathBuf], moved: &mut Vec<(PathBuf, String, String)>) -> Vec<Test> {
     let program = &loaded.program;
     // El archivo del módulo de una función, por la banda de líneas del programa fusionado

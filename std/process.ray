@@ -367,9 +367,14 @@ fn stream_pty(c: Cmd) -> Result<Proc, string> {
 /// are open, a failing sibling kills the child's process GROUP (and reaps it), and a process you
 /// never `wait()`ed does not survive its scope (killed and reaped on scope exit). Outside any
 /// `scope`, none of that applies — you own the lifecycle via `wait`/`kill`.
+/// Only `out` and `err` are meant to be read; the other fields are internal handles. The
+/// process id of the operating system is `pid()`, not `child`.
 pub struct Proc {
+    /// The child's standard output, chunk by chunk.
     out: Channel<bytes>,
+    /// The child's standard error, chunk by chunk.
     err: Channel<bytes>,
+    /// Internal handle of the child inside this runtime. NOT the OS process id: use `pid()`.
     child: int,
     // M100 v3: el handle del stdin ABIERTO del hijo (`-1` si no se pidió `stdin_pipe`). El nombre
     // difiere del método (`write`/`close_stdin`) por la resolución campo→método del UFCS.

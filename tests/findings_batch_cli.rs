@@ -16,6 +16,50 @@ fn ray(dir: &PathBuf, args: &[&str]) -> (String, String, i32) {
     (String::from_utf8_lossy(&out.stdout).into_owned(), String::from_utf8_lossy(&out.stderr).into_owned(), out.status.code().unwrap_or(-1))
 }
 
+/// ray-daw #591: un módulo de `src/` con `@test` que la entrada no importa no corre; `ray test`
+/// lo avisa. Uno sin pruebas, o corrido por su ruta, no produce aviso.
+#[test]
+fn ray_test_warns_about_a_test_module_nothing_imports() {
+    let dir = tmp("orphan_tests");
+    std::fs::create_dir_all(dir.join("src/deep")).unwrap();
+    std::fs::write(dir.join("ray.toml"), "[package]\nname = \"orph\"\nversion = \"0.1.0\"\nentry = \"src/main.ray\"\n").unwrap();
+    std::fs::write(dir.join("src/main.ray"), "import used;\nfn main() -> int { used.one() - 1 }\n").unwrap();
+    std::fs::write(dir.join("src/used.ray"), "pub fn one() -> int { 1 }\n@test\nfn used_test() { assert(one() == 1); }\n").unwrap();
+    std::fs::write(dir.join("src/deep/orphan.ray"), "@test\nfn orphan_test() { assert(false); }\n").unwrap();
+    std::fs::write(dir.join("src/plain.ray"), "pub fn lonely() -> int { 2 }\n").unwrap();
+    let (out, err, code) = ray(&dir, &["test"]);
+    assert_eq!(code, 0, "{out}{err}");
+    assert!(out.contains("result: 1 test(s), all passed"), "{out}");
+    assert!(err.contains("warning: src/deep/orphan.ray has @test functions that did not run"), "{err}");
+    assert!(err.contains("ray test src/deep/orphan.ray"), "{err}");
+    assert!(!err.contains("plain.ray") && !err.contains("used.ray"), "{err}");
+    // Con un archivo explícito no se mira el resto del proyecto.
+    let (_, err, code) = ray(&dir, &["test", "src/used.ray"]);
+    assert_eq!(code, 0, "{err}");
+    assert!(!err.contains("warning:"), "{err}");
+    // Y el huérfano, corrido por su ruta, corre (y falla).
+    let (out, _, code) = ray(&dir, &["test", "src/deep/orphan.ray"]);
+    assert_eq!(code, 1, "{out}");
+}
+
+/// ray-sublime #586: en `recv.f(…)` el error nombra al receptor, no al «argument 1».
+#[test]
+fn a_receiver_of_the_wrong_type_is_called_the_receiver() {
+    let dir = tmp("receiver_role");
+    std::fs::write(
+        dir.join("prog.ray"),
+        "fn main() {\n    let args: [string] = [\"a\", \"--resume\"];\n    let at = args.index_of(\"--resume\").unwrap_or(-1);\n    println(to_string(at));\n}\n",
+    )
+    .unwrap();
+    let (_, err, code) = ray(&dir, &["check", "prog.ray"]);
+    assert_ne!(code, 0);
+    assert!(err.contains("type error at 3:14: receiver of 'index_of': expected string, got [string]"), "{err}");
+    // La llamada con paréntesis sigue contando argumentos.
+    std::fs::write(dir.join("prog.ray"), "fn main() {\n    let xs: [string] = [];\n    print(index_of(xs, \"a\").is_some());\n}\n").unwrap();
+    let (_, err, _) = ray(&dir, &["check", "prog.ray"]);
+    assert!(err.contains("argument 1 of 'index_of': expected string, got [string]"), "{err}");
+}
+
 fn has_rustc() -> bool {
     Command::new("rustc").arg("--version").output().map(|o| o.status.success()).unwrap_or(false)
 }

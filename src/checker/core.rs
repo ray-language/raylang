@@ -4382,8 +4382,8 @@ impl Checker {
             };
             if at != *expected {
                 return Err(self.err(arg.line, arg.col, format!(
-                    "argument {} of {}: expected {}, got {}{}",
-                    i + 1, label, expected, at, self.shadow_hint(label)
+                    "{} of {}: expected {}, got {}{}",
+                    arg_role(i, recv), label, expected, at, self.shadow_hint(label)
                 )));
             }
         }
@@ -4436,7 +4436,7 @@ impl Checker {
                 }
             };
             unify(param, &at, &mut sigma).map_err(|reason| self.err(arg.line, arg.col, format!(
-                "argument {} of {}: {}{}{}", i + 1, label, reason, self.shadow_hint(label), array_remove_hint(label, &at)
+                "{} of {}: {}{}{}", arg_role(i, recv), label, reason, self.shadow_hint(label), array_remove_hint(label, &at)
             )))?;
         }
         // raysolve #357: lo que fijan los bounds genéricos (`S: Source<V>` con `S` ya inferido da
@@ -4980,6 +4980,12 @@ fn type_contains_tuple(t: &Type) -> bool {
         Type::Struct(_, args) | Type::Enum(_, args) => args.iter().any(type_contains_tuple),
         _ => false,
     }
+}
+
+/// ray-sublime #586: en `recv.f(args)` el primer parámetro lo ocupa el RECEPTOR; llamarlo
+/// «argument 1» señala al argumento que el usuario escribió entre paréntesis, que suele estar bien.
+fn arg_role(i: usize, recv: Option<&Type>) -> String {
+    if i == 0 && recv.is_some() { "receiver".to_string() } else { format!("argument {}", i + 1) }
 }
 
 /// El mensaje de aridad de una llamada. `min(a, b)`/`max(a, b)` añaden la pista (takeit #178): el

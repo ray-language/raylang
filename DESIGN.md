@@ -25395,3 +25395,24 @@ de `..`, el número es un índice de tupla y se lee solo la tira de dígitos (si
 exponente ni prefijo de base). Es lo que hace Rust. Lo que cambia de significado: nada que
 antes compilara, porque `x.0.1` era error de sintaxis y `x.0e1` un índice flotante inválido.
 El espejo selfhost lleva la misma regla (corpus `tuple_index_after_a_field_dot`).
+
+## 543. Tres asperezas de diagnóstico y documentación (ray-sublime #586, #592; ray-daw #591)
+
+**#586, el receptor.** En `recv.f(args)` el receptor ocupa el primer parámetro, y el error de
+tipo lo llamaba «argument 1»: quien lee mira el primer argumento que escribió, que está bien.
+`arg_role` lo llama `receiver` cuando la llamada llega con receptor; `f(recv, args)` no cambia.
+El espejo selfhost no distingue las dos formas al comprobar argumentos, así que reescribe el
+prefijo en `check_ufcs` cuando el error cae en la posición del receptor. El hallazgo pedía
+además `index_of` para arreglos: es superficie nueva y queda en IDEAS.
+
+**#591, las pruebas que no corren.** `ray test` carga la entrada y lo que importa. Se descartó
+cargar todo `src/`: un módulo a medio escribir que no compila rompería la corrida de quien hoy
+pasa, y un archivo suelto con `main` propio no es un módulo del programa. Se avisa, que es lo
+que el hallazgo pide «en cualquier caso»: por cada `.ray` de `src/` que ninguna suite alcanzó
+y que tiene una línea `@test`, un `warning:` por stderr con la orden para correrlo. Solo en el
+modo de proyecto con entrada (un paquete-librería ya corre todos sus módulos; con un archivo
+explícito no se mira el resto). No cambia el código de salida: convertirlo en fallo es una
+decisión que nadie ha pedido. La referencia se corrige a lo que pasa.
+
+**#592.** `Proc.child` es el identificador interno del hijo; se documentan los campos y se
+remite a `pid()`. No se hace privado: rompería a quien lo lea hoy.

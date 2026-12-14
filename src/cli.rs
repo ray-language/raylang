@@ -5571,7 +5571,14 @@ fn cmd_test_sub(args: &[String]) {
     let (explicit, filter) = split_test_args(&args);
     let (suites, roots) = test_suites_and_roots(&explicit);
     let mode = if native { Some(native_test_options(release, stubs)) } else { None };
-    process::exit(test_runner::run_with(&suites, &roots, filter.as_deref(), mode));
+    // ray-daw #591: en el modo de proyecto (sin archivo explícito, con entrada), un módulo de
+    // `src/` con `@test` al que la entrada no llega no corre: el runner lo avisa.
+    let project_src = if explicit.is_empty() {
+        load_manifest().filter(|m| !is_library_package(m)).map(|m| m.root.join("src")).filter(|p| p.is_dir())
+    } else {
+        None
+    };
+    process::exit(test_runner::run_with(&suites, &roots, filter.as_deref(), mode, project_src.as_deref()));
 }
 
 /// Separa los argumentos de `ray test`: los `.ray` iniciales son suites explícitas (una o

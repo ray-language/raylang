@@ -23,6 +23,17 @@ Todas las versiones notables de raylang. El formato sigue el espíritu de
 - **`r.0.1` sobre una tupla anidada compila** (ray-minutauro #588): era un error de sintaxis
   porque el lexer leía `0.1` como un flotante. Tras el `.` de un acceso a campo, los dígitos
   son un índice de tupla; `t.0.1.0` y `"${t.0.1}"` también valen.
+- **El error de tipo de un receptor nombra al receptor** (ray-sublime #586): `args.index_of("x")`
+  sobre un `[string]` decía `argument 1 of 'index_of': expected string, got [string]`, que
+  parecía culpar a `"x"`. Ahora dice `receiver of 'index_of': …`. La llamada con paréntesis,
+  `index_of(args, "x")`, sigue diciendo `argument 1`.
+- **`ray test` avisa de las pruebas que no corrió** (ray-daw #591): un módulo de `src/` con
+  `@test` que la entrada no importa no se carga, y sus pruebas no corren; el resumen decía
+  «all passed» sin mencionarlo. Ahora sale un `warning:` con el archivo y cómo correrlo. El
+  código de salida no cambia. La referencia decía «cualquier módulo del proyecto»; dice ahora
+  «los que la entrada alcanza».
+- **`process.Proc` documenta sus campos** (ray-sublime #592): `child` es un identificador interno,
+  no el PID; el PID es `proc.pid()`.
 
 ## 1.27.134 — 2026-12-11
 

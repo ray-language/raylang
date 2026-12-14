@@ -55,8 +55,12 @@ mod imp {
                     'n' => out.push_str("\\n"),
                     't' => out.push_str("\\t"),
                     'r' => out.push_str("\\r"),
-                    // Cualquier otro `\X` es el carácter LITERAL X en std/regex (incl. `\b`, `\D`
-                    // dentro de clase, `\q`…). Se emite escapado si es metacarácter del crate.
+                    // Límite de palabra (raymodelgate #594): ASCII, como `\w` — el del crate sería
+                    // Unicode. El parser de std/regex lo rechaza dentro de una clase.
+                    'b' if !in_class => out.push_str("(?-u:\\b)"),
+                    'B' if !in_class => out.push_str("(?-u:\\B)"),
+                    // Cualquier otro `\X` que el parser deja pasar es PUNTUACIÓN: el carácter
+                    // literal X. Se emite escapado si es metacarácter del crate.
                     other => push_literal(&mut out, other, in_class),
                 }
             } else {

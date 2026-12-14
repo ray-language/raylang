@@ -570,7 +570,8 @@ and emails, hard breaks), 595/672 of the cmark-gfm spec; HTML in the source is e
 passed through. `Inline.Link([Inline], href, title)` / `Inline.Image(alt, src, title)`.
 
 Regex: `std/regex` has two dialects — its own linear engine (`regex.compile`,
-`find`, `captures`, no look-around) and, since 1.14.0, the Oniguruma dialect of
+`find`, `captures`, `\b`/`\B` since 1.27.135, no look-around; an escaped letter it does
+not know, like `\x41`, is an `Err`, not the letter) and, since 1.14.0, the Oniguruma dialect of
 `.sublime-syntax`/Ruby: `let re = regex.onig(pattern).unwrap(); re.search_from(text, from)`
 / `re.match_at(text, at)` → `Option<regex.Match { start, end, groups }>` with look-around,
 backreferences, `\\G`, atomic groups; `regex.group_str(m, text, i)`.

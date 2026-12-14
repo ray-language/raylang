@@ -60,6 +60,68 @@ fn a_receiver_of_the_wrong_type_is_called_the_receiver() {
     assert!(err.contains("argument 1 of 'index_of': expected string, got [string]"), "{err}");
 }
 
+/// raymodelgate #593 y rayeval #596: dos programas que la VM corre y el build nativo rechazaba
+/// con un error de rustc. (1) Un `var` escalar capturado por `spawn` es una celda y no cruzaba de
+/// hilo: cruza como copia del momento del `spawn`, igual que en la VM. (2) Una función propia
+/// llamada como una de libc que el runtime declara (`write`, `read`, `pipe`, `signal`) las tapaba.
+#[test]
+fn native_builds_what_the_vm_runs_spawned_var_and_libc_names() {
+    if !has_rustc() {
+        return;
+    }
+    let dir = tmp("native_593_596");
+    std::fs::write(
+        dir.join("prog.ray"),
+        "fn write(path: string, text: string) -> bool {\n    print(path + text);\n    true\n}\n\nfn read(n: int) -> int { n + 1 }\n\nfn pipe(n: int) -> int { n * 2 }\n\nfn signal(n: int) -> int { n - 1 }\n\nfn main() -> int {\n    let _ok = write(\"a\", \"b\");\n    print(read(1) + pipe(2) + signal(3));\n    let _s = signals();\n    var n = 1;\n    let t = spawn(fn() {\n        n = n + 10;\n        print(\"fiber sees \" + to_string(n));\n    });\n    join(t);\n    print(\"parent sees \" + to_string(n));\n    var m = 1;\n    let ch: Channel<int> = Channel.new();\n    let u = spawn(fn() {\n        let _ = recv(ch);\n        print(\"fiber later sees \" + to_string(m));\n    });\n    m = 99;\n    send(ch, 0);\n    join(u);\n    var f = 1.5;\n    var b = true;\n    var c = 'x';\n    let w = spawn(fn() {\n        f = f * 2.0;\n        b = !b;\n        print(\"${f} ${b} ${c}\");\n    });\n    join(w);\n    c = 'y';\n    print(\"${f} ${b} ${c}\");\n    0\n}\n",
+    )
+    .unwrap();
+    let want = "ab\n8\nfiber sees 11\nparent sees 1\nfiber later sees 1\n3 false x\n1.5 true y\n";
+    let (out, err, code) = ray(&dir, &["run", "prog.ray"]);
+    assert_eq!(code, 0, "{err}");
+    assert_eq!(out, want);
+    for (bin, without) in [("fibers", None), ("threads", Some("mimalloc,ahash,fibers"))] {
+        let mut args = vec!["build", "--native", "prog.ray", "-o", bin];
+        if let Some(w) = without {
+            args.extend(["--without", w]);
+        }
+        let (_, err, code) = ray(&dir, &args);
+        assert_eq!(code, 0, "{bin}: {err}");
+        let got = Command::new(dir.join(bin)).output().unwrap();
+        assert_eq!(String::from_utf8_lossy(&got.stdout), want, "{bin}");
+    }
+}
+
+/// raymodelgate #594: `\b` era la letra «b» (un filtro de secretos con `\bAKIA…\b` no casaba
+/// nunca). Ahora es el límite de palabra, en el motor de raylang y en el acelerado, y una letra
+/// escapada desconocida es `Err`.
+#[test]
+fn regex_word_boundary_and_unknown_letter_escapes() {
+    let dir = tmp("regex_594");
+    std::fs::write(
+        dir.join("prog.ray"),
+        "import std/regex;\n\nfn show(pat: string) {\n    match (regex.compile(pat)) {\n        Result.Ok(_) => print(\"ok \" + pat),\n        Result.Err(e) => print(e),\n    }\n}\n\nfn main() {\n    print(regex.search(\"\\\\bfoo\", \"a foo\"));\n    print(regex.search(\"\\\\bfoo\", \"a bfoo\"));\n    print(regex.search(\"\\\\bfoo\\\\b\", \"afoo foob _foo foo1\"));\n    print(regex.search(\"\\\\Bfoo\", \"a foo\"));\n    print(regex.search(\"\\\\Bfoo\", \"afoo\"));\n    print(regex.find_all(\"\\\\b(AKIA|ASIA)[0-9A-Z]{16}\\\\b\", \"key AKIAABCDEFGHIJKLMNOP, xAKIAABCDEFGHIJKLMNOP ASIA0123456789ABCDEF.\"));\n    print(regex.find_all(\"\\\\b\\\\w+\\\\b\", \"uno, dos-tres  cuatro_5 é\"));\n    print(regex.replace_all(\"\\\\bcat\\\\b\", \"cat concat cat's bobcat cat\", \"dog\"));\n    print(regex.find_all(\"\\\\b\", \"ab cd\").len());\n    print(regex.find_all(\"\\\\B\", \"ab cd\").len());\n    print(regex.search(\"^\\\\b$\", \"\"));\n    print(regex.search(\"^\\\\B$\", \"\"));\n    show(\"\\\\q\");\n    show(\"\\\\x41\");\n    show(\"[\\\\b]\");\n    show(\"\\\\0\");\n    show(\"a\\\\.b\\\\-c\\\\/d\\\\_f\");\n}\n",
+    )
+    .unwrap();
+    let want = "true\nfalse\nfalse\nfalse\ntrue\n[AKIAABCDEFGHIJKLMNOP, ASIA0123456789ABCDEF]\n[uno, dos, tres, cuatro_5]\ndog concat dog's bobcat dog\n4\n2\nfalse\ntrue\nregex: the escape '\\q' is not supported\nregex: the escape '\\x' is not supported\nregex: the word boundary '\\b' is not supported inside a class\nregex: the escape '\\0' is not supported\nok a\\.b\\-c\\/d\\_f\n";
+    // VM (motor acelerado), VM con el motor de raylang, e intérprete.
+    for (args, pike) in [(&["run", "prog.ray"][..], false), (&["run", "prog.ray"][..], true), (&["run", "--interp", "prog.ray"][..], false)] {
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_ray"));
+        cmd.args(args).current_dir(&dir);
+        if pike {
+            cmd.env("RAYLANG_REGEX_PIKE", "1");
+        }
+        let out = cmd.output().unwrap();
+        assert!(out.status.success(), "{args:?} pike={pike}: {}", String::from_utf8_lossy(&out.stderr));
+        assert_eq!(String::from_utf8_lossy(&out.stdout), want, "{args:?} pike={pike}");
+    }
+    if has_rustc() {
+        let (_, err, code) = ray(&dir, &["build", "--native", "prog.ray", "-o", "prog_native"]);
+        assert_eq!(code, 0, "{err}");
+        let got = Command::new(dir.join("prog_native")).output().unwrap();
+        assert_eq!(String::from_utf8_lossy(&got.stdout), want);
+    }
+}
+
 fn has_rustc() -> bool {
     Command::new("rustc").arg("--version").output().map(|o| o.status.success()).unwrap_or(false)
 }

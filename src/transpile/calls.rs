@@ -68,7 +68,15 @@ impl Transpiler {
             let ty = ty.clone();
             match normalize_type(&ty) {
                 Type::Channel(_) | Type::Task(_) => {}
-                Type::Int | Type::Float | Type::Bool | Type::Char | Type::UInt(_) | Type::Unit => {}
+                // Un escalar `let` es Copy y el `move` lo copia. Un `var` escalar que algún closure
+                // captura es una CELDA (`Rc<RefCell<…>>`), que no es `Send` (raymodelgate #593: E0277
+                // de rustc): cruza como las demás capturas — su valor de ahora, y dentro una celda
+                // nueva, así que la tarea ve la copia del momento del `spawn`, como en la VM.
+                Type::Int | Type::Float | Type::Bool | Type::Char | Type::UInt(_) | Type::Unit => {
+                    if self.is_cell(&name) {
+                        out.push((name, ty, true));
+                    }
+                }
                 // H21-N5c: un param fn MARCADO es un genérico `__F: ... + Send + Sync + Clone` → se
                 // pre-clona como los canales (el bound ya garantiza que cruza). Uno NO marcado no
                 // debería llegar aquí (el marcado por punto fijo lo habría marcado) — defensivo.

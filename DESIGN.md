@@ -25416,3 +25416,40 @@ decisión que nadie ha pedido. La referencia se corrige a lo que pasa.
 
 **#592.** `Proc.child` es el identificador interno del hijo; se documentan los campos y se
 remite a `pid()`. No se hace privado: rompería a quien lo lea hoy.
+
+## 544. Tres fallos sobre la 1.27.134: `\b` en regex, `var` en `spawn` y `write` en nativo (raymodelgate #593, #594; rayeval #596, #597)
+
+**#594, `\b`.** Que `\b` fuera la letra «b» estaba escrito en la referencia; era coherente
+(«cualquier escape desconocido es el literal») y peligroso: quien trae un patrón de otro motor
+obtiene uno que compila y no casa. Se implementa el límite de palabra en los dos motores y se
+cierra la regla general: solo la PUNTUACIÓN escapada es un literal; una letra o un `0` que el
+motor no conoce es `Err` en `compile`. Es un cambio de comportamiento documentado, a propósito.
+- Motor de raylang: dos instrucciones de ancho cero (9 y 10) resueltas en `add_thread`, que
+  ahora recibe el texto. Letras de palabra ASCII, las de `\w`.
+- Motor acelerado: `(?-u:\b)` y `(?-u:\B)`, para que el límite sea ASCII y no el Unicode del
+  crate; si no, `é` contaría como letra en uno y no en el otro.
+- Dentro de una clase, `[\b]` es `Err` (en otros motores es el retroceso; aquí no hay tal).
+- Al probarlo salió un fallo del bucle de búsqueda del motor de raylang: daba la búsqueda por
+  terminada al quedarse sin hilos, y con una aserción el arranque de una posición puede morir
+  sin consumir mientras el de la siguiente casa. Se sigue mientras se siembra.
+
+**#593, `var` en `spawn`.** `spawn_captures` saltaba los escalares «porque el `move` los
+copia». Cierto para un `let`; un `var` que un closure captura es una celda `Rc<RefCell<…>>`,
+que no cruza de hilo. Entra en la lista de capturas como las demás: se lee el valor fuera, y
+dentro se reconstruye una celda nueva. Es la semántica de la VM, medida antes de tocar nada: la
+tarea ve el valor del momento del `spawn`, sus escrituras no salen y las del padre no entran.
+
+**#596, `write`.** El bloque `extern "C"` del self-pipe de señales declaraba `pipe`, `read`,
+`write` y `signal` en la raíz del crate generado, junto a las funciones del programa. Se
+declaran con nombre propio (`__ray_c_write`) y `link_name`. Los demás `extern` del runtime
+están dentro de una función y no chocan.
+
+**#597, la línea «listening on port».** El hallazgo pedía que `serve_on*` no la imprimiera.
+No se cambia: la imprimen todas las formas desde siempre, catorce suites del repo y un número
+desconocido de programas la leen para saber que el servidor está listo, y la forma silenciosa
+ya existe (`serve_options_on` con `quiet()`), al contrario de lo que decía el hallazgo. Se
+documenta en `serve_on` y `serve_raw_on`. Lo que sí falta, una forma silenciosa para el
+manejador crudo, queda en IDEAS.
+
+**#601, no se toca.** `ray mcp` declara `readOnlyHint` en `ray_fmt` y `ray_doc` desde la
+1.27.100; `ray_check` no la lleva a propósito (con una ruta puede descargar dependencias).

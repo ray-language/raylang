@@ -25349,3 +25349,31 @@ aparte: un solo camino, y leer `columns`/`rows` no cambia (solo rompe a quien co
 Comprobado contra PostgreSQL 16 y MySQL 8.4 reales (escalares, fechas, arreglos, un enum del
 usuario, las 19 columnas de una tabla de MySQL por los dos caminos) y en las pruebas con
 servidores guionizados.
+
+## 541. `std/update`: `cleanup()` no sale de la raíz ni la recorre (ray-daw #590)
+
+`cleanup()` borraba `<root>.old` y luego recorría TODO el árbol bajo la raíz borrando `*.old`,
+con `fs.is_dir`, que sigue los enlaces. ray-daw llama a `cleanup()` al arrancar y su binario
+estaba en `build/`, junto a `release/dmg/Applications`, un enlace a `/Applications`: 100 s de
+arranque (92 s de sistema), y cualquier `*.old` de `/Applications` se habría borrado. El fallo
+de fondo no es la lentitud sino que una función de arranque borrara archivos fuera de la
+instalación.
+
+- **Los `*.old` sueltos son solo de Windows.** Los deja `replace_tree`, que renombra el archivo
+  en uso y copia el nuevo encima. macOS y Linux cambian el directorio entero con `rename` y lo
+  único que queda es `<root>.old`: ahí ya no se mira dentro de la raíz.
+- **En Windows el recorrido sigue, acotado.** Usa `fs.stat` (que no sigue enlaces; una unión
+  sale como `symlink`) y solo borra `X.old` si `X` está a su lado, que es lo que deja
+  `replace_tree`. Un `.old` sin su archivo es del usuario.
+- **Descartado: una lista de lo renombrado escrita por `apply`.** Quitaría el recorrido también
+  en Windows, pero una app actualizada por la versión anterior de `std/update` no tendría
+  lista y sus `.old` (el `.exe` viejo, las DLL) quedarían para siempre.
+
+Para un binario suelto, `install_root()` sigue siendo la carpeta donde está, en las tres
+plataformas; ahora lo dicen su documentación y la de `cleanup()`. `apply` sobre un binario
+suelto en macOS/Linux sustituye esa carpeta entera: es el contrato del bundle-directorio y no
+se toca aquí.
+
+Comprobado en macOS con un binario nativo (prueba `cleanup_never_leaves_the_install_root`: falla
+antes del cambio porque borra el `.old` de fuera) y en la VM de Windows con la función sobre un
+árbol con una unión a otra carpeta.

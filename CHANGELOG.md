@@ -6,6 +6,15 @@ Todas las versiones notables de raylang. El formato sigue el espíritu de
 
 ## Sin publicar
 
+- **`std/update`: `cleanup()` ya no recorre la carpeta del binario ni sale de ella** (ray-daw
+  #590): buscaba `*.old` por todo el árbol bajo la raíz y seguía los enlaces simbólicos. Con el
+  binario en una carpeta de trabajo que tenía un enlace a `/Applications` tardó 100 s en
+  arrancar, y habría borrado cualquier `*.old` que encontrara allí. Ahora, en macOS y Linux
+  solo borra `<root>.old` (lo único que `apply` deja) y vuelve al instante; en Windows sigue
+  borrando los `<archivo>.old` de la raíz, pero solo los que están junto a su `<archivo>`, y
+  nunca cruza un enlace ni una unión. La documentación dice qué es `<root>` para un binario
+  suelto: la carpeta donde está.
+
 ## 1.27.134 — 2026-12-11
 
 - **Paquete `db` 0.13.0 — `query_rows` da el tipo de cada columna** (ray-sublime #585): `Rows`

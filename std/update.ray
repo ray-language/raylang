@@ -621,8 +621,9 @@ fn file_name_of(url: string) -> string {
 // ── Instalación ────────────────────────────────────────────────────────────────────────────
 
 /// Where this app is installed, derived from the running executable: the `.app` on macOS, the
-/// bundle directory on Linux/Windows. `None` under `ray run`, `ray dev` and `ray test` (nothing
-/// to replace).
+/// bundle directory on Linux/Windows. A bare binary (not inside an `.app`) gives the folder it
+/// sits in, on every platform. `None` under `ray run`, `ray dev` and `ray test` (nothing to
+/// replace).
 pub fn install_root() -> Option<string> {
     let c = process.self_command();
     if (c.len() != 1 || current() == "dev") {
@@ -863,8 +864,13 @@ pub fn apply(p: Package) -> Result<string, string> {
     }
 }
 
-/// Removes what a previous `apply` left behind (`<root>.old`, `*.old` files). Call it at
-/// startup: right after an update the old files may still be in use by the exiting process.
+/// Removes what a previous `apply` left behind and returns how many things it removed. Call it
+/// at startup: right after an update the old files may still be in use by the exiting process.
+/// On macOS and Linux that is `<root>.old` (the previous bundle, next to the installed one) and
+/// nothing else: it never looks inside the root. On Windows it also removes each `<file>.old`
+/// that sits next to its `<file>` under the root. It never follows a symbolic link, so nothing
+/// outside the root is read or removed. `<root>` is `install_root()`: for a bare binary, the
+/// folder it sits in.
 pub fn cleanup() -> int {
     var removed = 0;
     match (install_root()) {
@@ -877,27 +883,41 @@ pub fn cleanup() -> int {
                     Result.Err(_) => { },
                 }
             }
-            removed = removed + remove_old_files(root);
+            // ray-daw #590: los `*.old` sueltos solo los deja `replace_tree`, que es de Windows.
+            // En macOS y Linux no hay nada que buscar dentro de la raíz, y recorrerla al arrancar
+            // costó 100 s con el binario en una carpeta de trabajo.
+            if (platform() == "windows") {
+                removed = removed + remove_old_files(root);
+            }
         },
         Option.None => { },
     }
     removed
 }
 
+// `stat` no sigue enlaces: un enlace (o una unión de Windows) a otro árbol no se recorre, así que
+// nada fuera de la raíz se lee ni se borra. Un `X.old` solo es de `replace_tree` si `X` está a su
+// lado (lo renombró y copió el nuevo encima); cualquier otro `.old` es del usuario.
 fn remove_old_files(dir: string) -> int {
     var removed = 0;
     match (fs.list_dir(dir)) {
         Result.Ok(names) => {
             for name in names {
                 let p = dir + "/" + name;
-                if (fs.is_dir(p)) {
+                let kind = match (fs.stat(p)) {
+                    Result.Ok(st) => st.kind,
+                    Result.Err(_) => "",
+                };
+                if (kind == "dir") {
                     removed = removed + remove_old_files(p);
-                } else if (name.ends_with(".old")) {
-                    match (fs.remove_file(p)) {
-                        Result.Ok(_) => {
-                            removed = removed + 1;
-                        },
-                        Result.Err(_) => { },
+                } else if (kind == "file" && name.ends_with(".old")) {
+                    if (fs.exists(p.substring(0, p.len() - 4))) {
+                        match (fs.remove_file(p)) {
+                            Result.Ok(_) => {
+                                removed = removed + 1;
+                            },
+                            Result.Err(_) => { },
+                        }
                     }
                 }
             }

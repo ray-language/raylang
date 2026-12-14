@@ -184,6 +184,13 @@ fn digit_separators() {
     compare("let a = 1_000_000; let b = 3_600_000 + 1; let c = 1_000.250_5; let d = 1e1_0;", "sh_sep.ray");
 }
 
+/// ray-minutauro #588: tras el `.` de un campo, los dígitos son un índice de tupla (`r.0.1` son
+/// dos accesos). El lexer auto-alojado no tokeniza `..`, así que ese caso queda en el de Rust.
+#[test]
+fn tuple_index_after_a_field_dot() {
+    compare("let a = r.0.1; let b = t.0.1.0 + t.1; let c = r.0e1; let d = 0.5;", "sh_tuple_index.ray");
+}
+
 #[test]
 fn flotantes_con_exponente() {
     // M80: exponente con y sin punto/signo, y las degradaciones de la guarda

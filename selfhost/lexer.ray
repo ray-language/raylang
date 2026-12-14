@@ -188,8 +188,14 @@ fn substr(lx: Lexer, start: int, end: int) -> string {
 // '.' seguido de dígito.
 fn number(lx: Lexer) -> Result<TokKind, LexError> {
     let start = lx.pos - 1;
+    // #588: tras el `.` de un acceso a campo, los dígitos son un índice de tupla (`r.0.1` son dos
+    // accesos, no el flotante `0.1`); tras `..` sí empieza un número. Espejo del lexer de Rust.
+    let after_dot = start >= 1
+        && lx.chars[start - 1] == '.'
+        && !(start >= 2 && lx.chars[start - 2] == '.');
     digit_run(lx, true)?;
-    let has_dot = !at_end(lx)
+    let has_dot = !after_dot
+        && !at_end(lx)
         && cur(lx) == '.'
         && lx.pos + 1 < lx.chars.len()
         && is_digit(lx.chars[lx.pos + 1]);
@@ -199,7 +205,7 @@ fn number(lx: Lexer) -> Result<TokKind, LexError> {
     }
     // M80: exponente opcional `e|E [+|-] dígitos`, espejo del lexer de Rust. Guarda
     // conservadora: el e/E solo se consume si le sigue un dígito, o un signo Y un dígito.
-    let has_exp = !at_end(lx) && (cur(lx) == 'e' || cur(lx) == 'E') && exp_guard(lx);
+    let has_exp = !after_dot && !at_end(lx) && (cur(lx) == 'e' || cur(lx) == 'E') && exp_guard(lx);
     if (has_exp) {
         advance(lx);  // el e/E
         if (!at_end(lx) && (cur(lx) == '+' || cur(lx) == '-')) {

@@ -18,7 +18,8 @@ checker le da un `Type::Tuple` (para chequear la aridad y los tipos posición a 
 un `ArrayLit`; `t.0` baja a `t[0]`. Erasure total: los motores solo ven arreglos.
 
 El gotcha que aflora: `t.0.1` no se puede escribir, porque el lexer lee `0.1` como un **flotante**. La
-salida es un binding intermedio. Y una tupla justo tras un `while {}` se parsea como *llamar* al unit del
+salida es un binding intermedio (desde la 1.27.135 sí se puede: tras el `.` de un campo, los dígitos
+son un índice de tupla). Y una tupla justo tras un `while {}` se parsea como *llamar* al unit del
 while — el mismo compromiso sintáctico que arrastran los literales de struct.
 
 ## `for`: iterar sin contadores a mano

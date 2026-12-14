@@ -14,6 +14,15 @@ Todas las versiones notables de raylang. El formato sigue el espíritu de
   borrando los `<archivo>.old` de la raíz, pero solo los que están junto a su `<archivo>`, y
   nunca cruza un enlace ni una unión. La documentación dice qué es `<root>` para un binario
   suelto: la carpeta donde está.
+- **`std/time`: los instantes anteriores a 1970 dan fechas anteriores a 1970** (ray-minutauro
+  #587): `from_epoch_millis` con un instante negativo devolvía el 1 de enero de 1970 con campos
+  negativos, y `to_local(0)` en una zona al oeste de Greenwich decía «hora −3». La división
+  va ahora hacia −∞: `from_epoch_millis(-1)` es 1969-12-31 23:59:59, con su día de la semana, y
+  `to_epoch_millis` la devuelve al mismo instante. `parse_iso8601` sigue rechazando fechas
+  anteriores a 1970.
+- **`r.0.1` sobre una tupla anidada compila** (ray-minutauro #588): era un error de sintaxis
+  porque el lexer leía `0.1` como un flotante. Tras el `.` de un acceso a campo, los dígitos
+  son un índice de tupla; `t.0.1.0` y `"${t.0.1}"` también valen.
 
 ## 1.27.134 — 2026-12-11
 

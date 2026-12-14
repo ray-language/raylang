@@ -6,6 +6,8 @@ Todas las versiones notables de raylang. El formato sigue el espíritu de
 
 ## Sin publicar
 
+## 1.27.135 — 2026-12-14
+
 - **`std/update`: `cleanup()` ya no recorre la carpeta del binario ni sale de ella** (ray-daw
   #590): buscaba `*.old` por todo el árbol bajo la raíz y seguía los enlaces simbólicos. Con el
   binario en una carpeta de trabajo que tenía un enlace a `/Applications` tardó 100 s en

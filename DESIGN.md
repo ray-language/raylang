@@ -25377,6 +25377,7 @@ se toca aquí.
 Comprobado en macOS con un binario nativo (prueba `cleanup_never_leaves_the_install_root`: falla
 antes del cambio porque borra el `.old` de fuera) y en la VM de Windows con la función sobre un
 árbol con una unión a otra carpeta.
+
 ## 542. Fechas antes de 1970 y `r.0.1` (ray-minutauro #587, #588)
 
 **#587.** `std/time` declaraba que solo valía para `epoch >= 0` y dividía truncando. Pero el

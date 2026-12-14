@@ -25377,3 +25377,20 @@ se toca aquí.
 Comprobado en macOS con un binario nativo (prueba `cleanup_never_leaves_the_install_root`: falla
 antes del cambio porque borra el `.old` de fuera) y en la VM de Windows con la función sobre un
 árbol con una unión a otra carpeta.
+## 542. Fechas antes de 1970 y `r.0.1` (ray-minutauro #587, #588)
+
+**#587.** `std/time` declaraba que solo valía para `epoch >= 0` y dividía truncando. Pero el
+límite no lo respeta ni la propia librería: `to_local(0)` en UTC−3 suma un offset negativo y
+pide el instante −10 800 000, que salía como «1970-01-01, hora −3». Un `DateTime` con campos
+fuera de rango no es un error que el programa pueda ver. Se pasa a división hacia −∞
+(`floor_div`) en los cuatro sitios del cálculo civil: segundos, días, la era de
+`civil_from_days` y la de `days_from_civil` (años ≤ 0), y el día de la semana. No se toca
+`parse_iso8601`, que rechaza con un `Err` explícito lo anterior a 1970: aceptar esas fechas es
+ampliar superficie y nadie lo ha pedido.
+
+**#588.** `r.0.1` era un gotcha documentado en el MANUAL desde que hay tuplas. La regla nueva
+es léxica y sin estado: si el carácter anterior al primer dígito es un `.` que no forma parte
+de `..`, el número es un índice de tupla y se lee solo la tira de dígitos (sin punto,
+exponente ni prefijo de base). Es lo que hace Rust. Lo que cambia de significado: nada que
+antes compilara, porque `x.0.1` era error de sintaxis y `x.0e1` un índice flotante inválido.
+El espejo selfhost lleva la misma regla (corpus `tuple_index_after_a_field_dot`).

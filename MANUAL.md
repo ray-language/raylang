@@ -3773,7 +3773,6 @@ Cosas que sorprenden viniendo de otros lenguajes:
 - **Sin aritmética de `char`.** `'a' + 1` es error; usa `char_code`/`char_from_code`.
 - **Los strings se indexan por carácter y son inmutables.** `s[i]` da `char` (no byte); `s[i] = c` es
   error. Para bytes crudos: `s.to_bytes()`.
-- **`t.0.1` confunde al lexer** (parece el float `0.1`): con tuplas anidadas usa un binding intermedio.
 - **En una ruta calificada de módulo se usa el nombre del archivo (leaf)**, no la ruta completa: importas
   `geo/formas/circulo` y lo usas como `circulo.area(...)`. Con colisión de leafs, `import … as otro;`.
 - **La interpolación es `"${expr}"` en strings normales** (no hay prefijo `f"…"`). Un `$` sin `{` es

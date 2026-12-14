@@ -58,6 +58,9 @@ longitud en caracteres. **Ningún token cruza líneas.**
   - *Flotante*: siempre decimal (los prefijos de base son solo para enteros).
   - *Flotante*: `dígitos '.' dígitos` (`3.14`), con **exponente** opcional `e|E [+|-] dígitos`
     (`1e21`, `1.5e-3`, `2E+10`); un exponente hace el literal flotante aunque no lleve punto.
+    Justo tras el `.` de un acceso a campo, una tira de dígitos es siempre un **índice de
+    tupla** (entero decimal, sin punto, exponente ni prefijo de base): `r.0.1` son dos
+    accesos, no `r` seguido del flotante `0.1`. Tras `..` sí empieza un número (`0..1.5`).
     Un `.` sin dígito decimal no es flotante; un `e` sin dígito (o sin dígito tras el signo) no
     es exponente (`1eabc` = entero `1` + identificador).
   - *Cadena*: `"…"` con escapes `\n \t \r \0 \\ \" \` \$`, más `\xNN` (dos dígitos hex → el code
@@ -184,7 +187,7 @@ nombre_trait = IDENT [ '.' IDENT ] ;                (* trait local o calificado 
   **estructurales** (campo a campo en orden de declaración; una tupla, elemento a elemento;
   las variantes de un enum, en su orden de declaración; en `Option`, `None` antes que `Some`) y la clave se **copia** al usarla: mutar después el valor, o el que
   devuelve `keys()`, no cambia el mapa), **structs** y **enums**: **semántica de referencia** (§8). Tuplas
-  `(A, B, …)`: acceso posicional `t.0` y desestructuración; las posiciones son de **solo
+  `(A, B, …)`: acceso posicional `t.0` (encadenable en tuplas anidadas: `t.0.1`) y desestructuración; las posiciones son de **solo
   lectura** (`t.0 = v` es error de tipos: la tupla es un agregado inmutable — para mutar,
   desestructura o usa un arreglo), así que la tupla se comporta como **valor**.
 - **Funciones de primera clase** `fn(T…) -> R`; los closures capturan **por referencia**.

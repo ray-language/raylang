@@ -25549,3 +25549,70 @@ aparte: un solo camino, y leer `columns`/`rows` no cambia (solo rompe a quien co
 Comprobado contra PostgreSQL 16 y MySQL 8.4 reales (escalares, fechas, arreglos, un enum del
 usuario, las 19 columnas de una tabla de MySQL por los dos caminos) y en las pruebas con
 servidores guionizados.
+
+## 541. `std/update`: `cleanup()` no sale de la raíz ni la recorre (ray-daw #590)
+
+`cleanup()` borraba `<root>.old` y luego recorría TODO el árbol bajo la raíz borrando `*.old`,
+con `fs.is_dir`, que sigue los enlaces. ray-daw llama a `cleanup()` al arrancar y su binario
+estaba en `build/`, junto a `release/dmg/Applications`, un enlace a `/Applications`: 100 s de
+arranque (92 s de sistema), y cualquier `*.old` de `/Applications` se habría borrado. El fallo
+de fondo no es la lentitud sino que una función de arranque borrara archivos fuera de la
+instalación.
+
+- **Los `*.old` sueltos son solo de Windows.** Los deja `replace_tree`, que renombra el archivo
+  en uso y copia el nuevo encima. macOS y Linux cambian el directorio entero con `rename` y lo
+  único que queda es `<root>.old`: ahí ya no se mira dentro de la raíz.
+- **En Windows el recorrido sigue, acotado.** Usa `fs.stat` (que no sigue enlaces; una unión
+  sale como `symlink`) y solo borra `X.old` si `X` está a su lado, que es lo que deja
+  `replace_tree`. Un `.old` sin su archivo es del usuario.
+- **Descartado: una lista de lo renombrado escrita por `apply`.** Quitaría el recorrido también
+  en Windows, pero una app actualizada por la versión anterior de `std/update` no tendría
+  lista y sus `.old` (el `.exe` viejo, las DLL) quedarían para siempre.
+
+Para un binario suelto, `install_root()` sigue siendo la carpeta donde está, en las tres
+plataformas; ahora lo dicen su documentación y la de `cleanup()`. `apply` sobre un binario
+suelto en macOS/Linux sustituye esa carpeta entera: es el contrato del bundle-directorio y no
+se toca aquí.
+
+Comprobado en macOS con un binario nativo (prueba `cleanup_never_leaves_the_install_root`: falla
+antes del cambio porque borra el `.old` de fuera) y en la VM de Windows con la función sobre un
+árbol con una unión a otra carpeta.
+
+## 542. Fechas antes de 1970 y `r.0.1` (ray-minutauro #587, #588)
+
+**#587.** `std/time` declaraba que solo valía para `epoch >= 0` y dividía truncando. Pero el
+límite no lo respeta ni la propia librería: `to_local(0)` en UTC−3 suma un offset negativo y
+pide el instante −10 800 000, que salía como «1970-01-01, hora −3». Un `DateTime` con campos
+fuera de rango no es un error que el programa pueda ver. Se pasa a división hacia −∞
+(`floor_div`) en los cuatro sitios del cálculo civil: segundos, días, la era de
+`civil_from_days` y la de `days_from_civil` (años ≤ 0), y el día de la semana. No se toca
+`parse_iso8601`, que rechaza con un `Err` explícito lo anterior a 1970: aceptar esas fechas es
+ampliar superficie y nadie lo ha pedido.
+
+**#588.** `r.0.1` era un gotcha documentado en el MANUAL desde que hay tuplas. La regla nueva
+es léxica y sin estado: si el carácter anterior al primer dígito es un `.` que no forma parte
+de `..`, el número es un índice de tupla y se lee solo la tira de dígitos (sin punto,
+exponente ni prefijo de base). Es lo que hace Rust. Lo que cambia de significado: nada que
+antes compilara, porque `x.0.1` era error de sintaxis y `x.0e1` un índice flotante inválido.
+El espejo selfhost lleva la misma regla (corpus `tuple_index_after_a_field_dot`).
+
+## 543. Tres asperezas de diagnóstico y documentación (ray-sublime #586, #592; ray-daw #591)
+
+**#586, el receptor.** En `recv.f(args)` el receptor ocupa el primer parámetro, y el error de
+tipo lo llamaba «argument 1»: quien lee mira el primer argumento que escribió, que está bien.
+`arg_role` lo llama `receiver` cuando la llamada llega con receptor; `f(recv, args)` no cambia.
+El espejo selfhost no distingue las dos formas al comprobar argumentos, así que reescribe el
+prefijo en `check_ufcs` cuando el error cae en la posición del receptor. El hallazgo pedía
+además `index_of` para arreglos: es superficie nueva y queda en IDEAS.
+
+**#591, las pruebas que no corren.** `ray test` carga la entrada y lo que importa. Se descartó
+cargar todo `src/`: un módulo a medio escribir que no compila rompería la corrida de quien hoy
+pasa, y un archivo suelto con `main` propio no es un módulo del programa. Se avisa, que es lo
+que el hallazgo pide «en cualquier caso»: por cada `.ray` de `src/` que ninguna suite alcanzó
+y que tiene una línea `@test`, un `warning:` por stderr con la orden para correrlo. Solo en el
+modo de proyecto con entrada (un paquete-librería ya corre todos sus módulos; con un archivo
+explícito no se mira el resto). No cambia el código de salida: convertirlo en fallo es una
+decisión que nadie ha pedido. La referencia se corrige a lo que pasa.
+
+**#592.** `Proc.child` es el identificador interno del hijo; se documentan los campos y se
+remite a `pid()`. No se hace privado: rompería a quien lo lea hoy.

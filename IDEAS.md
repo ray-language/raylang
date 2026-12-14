@@ -8,6 +8,54 @@
 > Las features ya comprometidas (tipos suma, genéricos, `Result`/`?`, UFCS,
 > pipelines, stdlib) viven en [DESIGN.md](DESIGN.md) §2 y §10, no aquí.
 
+## `index_of` para arreglos (ray-sublime #586, dic 2026) — sin decidir
+
+El hallazgo era del diagnóstico (arreglado, DESIGN §543) y de paso pedía la función: hoy un
+arreglo tiene `contains` pero la posición de un elemento hay que buscarla con un bucle.
+`index_of` ya existe para `string`, como función del prelude con un solo tipo de receptor;
+darla también a `[T]` pide decidir cómo conviven las dos (una función por tipo de receptor,
+como `contains`, o un nombre distinto: `position`). Impacto: aditivo.
+
+## Apple Intelligence desde un programa raylang (macOS e iOS) — ARCO CANDIDATO, sin caso que lo pida
+
+Pregunta del usuario (12 dic 2026): si se pueden usar desde raylang las capacidades que Apple
+expone con Siri y Apple Intelligence. Anotado como candidato; no se abre sin un issue o un
+hallazgo de una app. Lo de abajo sale de lo que se sabe de las API de Apple y de leer el repo:
+NADA está probado en un equipo.
+
+**Las cuatro piezas, de menor a mayor trabajo.**
+- **Writing Tools** (reescribir, resumir, corregir). El sistema las ofrece en los campos de
+  texto de un `WKWebView`, y `std/ui` usa `WKWebView`: probablemente ya funcionan. Falta
+  comprobarlo en una ventana real y decidir si hace falta una opción para apagarlas o
+  limitarlas (`writingToolsBehavior`).
+- **Siri y Atajos por el rodeo de la URL.** Ya posible: el usuario crea un atajo que abre una
+  URL de la app y esta la recibe por el evento `open` (`[app] opens`). En macOS, `shortcuts
+  run` desde `std/process` ejecuta un atajo, incluida la acción «Usar modelo». Solo pide
+  documentación (una receta en el MANUAL).
+- **El modelo en el dispositivo** (framework Foundation Models, iOS/macOS 26). La API es solo
+  Swift. En macOS vale hoy una librería puente (Swift con funciones C) llamada por `ffi`, que
+  es el camino que fija el límite de la FFI. En iOS no hay `ffi`: tendría que ser un módulo
+  `std/` cuya fuente Swift entra al proyecto Xcode generado solo si el programa lo importa,
+  como `RayAlarm.swift` con `std/alarm` (`src/bundle_ios.rs`); macOS necesitaría el
+  equivalente en su bundle. Superficie mínima a decidir: disponibilidad, una respuesta
+  completa, una respuesta por trozos, y salida con forma (JSON).
+- **App Intents** (acciones que Siri, Spotlight y Atajos ven de forma nativa). Cada intent es
+  un tipo Swift conocido al compilar y Xcode extrae sus metadatos en el build: no se registran
+  en tiempo de ejecución. raylang tendría que GENERAR Swift a partir de una declaración (en
+  `ray.toml` o en el programa) y despachar la llamada al programa. Es diseño propio, no un
+  añadido al punto anterior.
+
+**Restricciones que no dependen de raylang.** El modelo solo existe en equipos con Apple
+Intelligence activado: toda superficie devuelve la disponibilidad como valor y el programa
+lleva su alternativa. Es un modelo pequeño (resumir, extraer, clasificar), no un sustituto del
+paquete `llm`. Sin equivalente en Linux, Windows ni Android: sería superficie de una sola
+familia de plataformas, como `std/alarm`.
+
+**Sin mirar todavía.** Generación de imágenes (Image Playground), Genmoji, inteligencia visual,
+traducción.
+
+**Impacto.** Aditivo en los cuatro puntos. No fija nada hoy.
+
 ## Materiales del sistema (Liquid Glass) en la WebView de `std/ui` (ray-elements #517) — INVESTIGAR en un arco propio
 
 Decisión del usuario (11 dic 2026): no se implementa ahora; queda para una investigación

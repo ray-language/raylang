@@ -366,3 +366,56 @@ fn under_ray_test_update_sees_a_dev_program() {
     assert!(ok, "{out}{err}");
     assert!(out.contains("current=dev root=none"), "{out}");
 }
+
+/// ray-daw #590: `cleanup()` recorría TODO el árbol bajo la raíz buscando `*.old`, siguiendo los
+/// enlaces simbólicos: con el binario en una carpeta que tenía un enlace a `/Applications` tardó
+/// 100 s, y habría borrado cualquier `*.old` de allí. Los `*.old` sueltos solo los deja `apply` en
+/// Windows; en macOS y Linux lo único que queda es `<root>.old`. Y un enlace nunca se sigue.
+#[test]
+fn cleanup_never_leaves_the_install_root() {
+    let base = std::env::temp_dir().join(format!("ray_update_cleanup_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base);
+    let app = base.join("app");
+    std::fs::create_dir_all(app.join("src")).unwrap();
+    std::fs::write(app.join("ray.toml"), "[package]\nname = \"clean\"\nversion = \"1.0.0\"\nentry = \"src/main.ray\"\n").unwrap();
+    std::fs::write(
+        app.join("src/main.ray"),
+        "import std/update;\nfn main() -> int {\n    print(\"removed=\" + to_string(update.cleanup()));\n    0\n}\n",
+    )
+    .unwrap();
+    // La instalación: el binario pelado en `root/`, con un subdirectorio.
+    let root = base.join("root");
+    std::fs::create_dir_all(root.join("sub")).unwrap();
+    let bin = root.join(if cfg!(windows) { "clean.exe" } else { "clean" });
+    let (_, err, ok) = ray(&app, &["build", "--native", "src/main.ray", "-o", bin.to_str().unwrap(), "--without", "mimalloc,ahash,fibers"]);
+    assert!(ok, "build --native: {err}");
+    // Lo que deja un `apply` en macOS/Linux: el bundle anterior entero.
+    std::fs::create_dir_all(base.join("root.old/inner")).unwrap();
+    std::fs::write(base.join("root.old/inner/file"), "x").unwrap();
+    // Lo que deja un `apply` en Windows: el archivo en uso, renombrado junto al nuevo.
+    std::fs::write(root.join("sub/lib.dll"), "new").unwrap();
+    std::fs::write(root.join("sub/lib.dll.old"), "old").unwrap();
+    // Un `.old` del usuario, sin el archivo al que habría sustituido: no es de `apply`.
+    std::fs::write(root.join("notes.old"), "mine").unwrap();
+    // Fuera de la instalación, alcanzable solo por un enlace.
+    let outside = base.join("outside");
+    std::fs::create_dir_all(&outside).unwrap();
+    std::fs::write(outside.join("data"), "x").unwrap();
+    std::fs::write(outside.join("data.old"), "theirs").unwrap();
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(&outside, root.join("link")).unwrap();
+
+    let out = Command::new(&bin).current_dir(&base).output().unwrap();
+    let stdout = String::from_utf8_lossy(&out.stdout).to_string();
+    assert!(out.status.success(), "{stdout}{}", String::from_utf8_lossy(&out.stderr));
+    assert!(!base.join("root.old").exists(), "el bundle anterior se borra");
+    assert!(outside.join("data.old").exists(), "nada fuera de la raíz se toca");
+    assert!(root.join("notes.old").exists(), "un .old sin su archivo no es de apply");
+    if cfg!(windows) {
+        assert!(!root.join("sub/lib.dll.old").exists(), "el archivo renombrado por apply se borra");
+        assert_eq!(stdout.trim(), "removed=2");
+    } else {
+        assert!(root.join("sub/lib.dll.old").exists(), "fuera de Windows no se buscan *.old");
+        assert_eq!(stdout.trim(), "removed=1");
+    }
+}

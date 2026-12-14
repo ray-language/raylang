@@ -232,9 +232,13 @@ impl Lexer {
     /// entero y flotante según haya un '.' seguido de dígito.
     fn number(&mut self) -> Result<TokenKind, LexError> {
         let start = self.pos - 1; // el primer dígito ya fue consumido por next_token
+        // ray-minutauro #588: tras el `.` de un acceso a campo, los dígitos son un ÍNDICE de tupla
+        // y nada más — en `r.0.1` el `0.1` no es un flotante, son dos accesos. (Tras `..` sí
+        // empieza un número: `0..1.5`.)
+        let after_dot = start >= 1 && self.chars[start - 1] == '.' && !(start >= 2 && self.chars[start - 2] == '.');
         // M118: literal con prefijo de base — `0x`/`0X` hex, `0o`/`0O` octal, `0b`/`0B` binario. El
         // '0' ya se consumió; si le sigue el prefijo, se lee en esa base (solo enteros, sin `.`).
-        if self.chars[start] == '0' {
+        if self.chars[start] == '0' && !after_dot {
             if let Some((radix, base)) = self.peek().and_then(|p| match p {
                 'x' | 'X' => Some((16, Radix::HEX)),
                 'o' | 'O' => Some((8, Radix::OCT)),
@@ -261,8 +265,9 @@ impl Lexer {
 
         // Es flotante solo si hay '.' Y un dígito tras el punto. Así "1." o
         // "1.metodo()" (futuro UFCS) no se confunden con un flotante.
-        let has_dot =
-            self.peek() == Some('.') && matches!(self.peek_next(), Some(c) if c.is_ascii_digit());
+        let has_dot = !after_dot
+            && self.peek() == Some('.')
+            && matches!(self.peek_next(), Some(c) if c.is_ascii_digit());
         if has_dot {
             self.advance(); // consume el '.'
             text.push('.');
@@ -273,7 +278,8 @@ impl Lexer {
         // literal flotante aunque no lleve punto. Guarda conservadora (espeja la del '.'):
         // el e/E solo se consume si le sigue un dígito, o un signo Y un dígito → `1eabc`
         // sigue siendo `1` + identificador, y `1e+x` sigue siendo `1` + `e` + `+` + `x`.
-        let has_exp = matches!(self.peek(), Some('e') | Some('E'))
+        let has_exp = !after_dot
+            && matches!(self.peek(), Some('e') | Some('E'))
             && match self.peek_next() {
                 Some(c) if c.is_ascii_digit() => true,
                 Some('+') | Some('-') => {
@@ -937,6 +943,12 @@ mod tests {
         );
         // Y que "12.5" sí es flotante.
         assert_eq!(kinds("12.5"), vec![TokenKind::Float(12.5), TokenKind::Eof]);
+        // #588: tras el `.` de un campo, `0.1` son dos índices de tupla, no un flotante.
+        let plain: Vec<String> = kinds("r.0.1").iter().map(|k| format!("{k:?}")).collect();
+        assert_eq!(plain.iter().filter(|k| k.starts_with("Int")).count(), 2, "{plain:?}");
+        assert!(!plain.iter().any(|k| k.starts_with("Float")), "{plain:?}");
+        // Tras `..` sí empieza un número.
+        assert!(kinds("0..1.5").contains(&TokenKind::Float(1.5)));
     }
 
     #[test]

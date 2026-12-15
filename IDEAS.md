@@ -4800,6 +4800,36 @@ y también serviría a `notify`). `status()` da `"unsupported"` en iOS < 26, esc
 equivalente de sistema; una ventana + `std/audio` del propio programa), `pause`/`resume`
 de AlarmKit, varias alarmas simultáneas sonando en Android (el servicio atiende una).
 
+## Live Activity en iOS: la sesión en curso en la Dynamic Island y la pantalla de bloqueo, de rayround #609 (dic 2026) — arco candidato, sin hacer
+
+rayround (cronómetro de rounds, iPhone 17 Pro, 1.27.135) publica la fase, el round y el tiempo
+con `std/media`. Con `audio_session = "playback_mix"` y otra app sonando, la pantalla de bloqueo
+enseña los controles de esa otra app (rayround #610, documentado): quien entrena con música no
+ve ni el round ni el tiempo sin desbloquear. `std/notify` da avisos sueltos y `std/alarm` avisa
+al final de un plazo; ninguno enseña una sesión que avanza. Ya estaba apuntado como «fuera de la
+primera versión» en §122.
+
+**Lo que pide la app:** un `std/activity` con plantilla fija, para no escribir SwiftUI:
+
+- `start(a: Activity) -> Result<string, string>`, `update(id, a)`, `end(id)` y `status()`
+  (`"unsupported"` donde no exista, como `std/alarm`).
+- `Activity { title, subtitle, symbol, tint, starts_at, ends_at, paused, remaining_ms, progress }`.
+  Con `starts_at`/`ends_at` el sistema mueve la cuenta atrás solo; el programa actualiza al
+  cambiar de fase, en pausa o al saltar.
+- Opcional: botones (pausar, saltar; iOS 17+) que lleguen como eventos de `std/ui`, como los de
+  `"media"`.
+- Android: notificación continua con cronómetro (y las Live Updates de Android 16). Escritorio:
+  `"unsupported"`.
+
+**Por qué es un arco propio:** ActivityKit exige un target de **extensión** (WidgetKit +
+SwiftUI) en el proyecto de Xcode. `ray bundle --ios` genera hoy un solo target; `std/alarm`
+inyecta Swift dentro de la app (`RayAlarm.swift`), no una extensión. Hace falta generar el
+segundo target con su identificador, su firma y su perfil, `NSSupportsLiveActivities` solo si
+el programa importa el módulo, y decidir cómo comparten estado la app y la extensión. También
+le serviría a rayfocus (pomodoro y temporizadores).
+
+**Impacto: aditivo** en la superficie (módulo nuevo); grande en `ray bundle --ios`.
+
 ## 123. Dos huecos del binario nativo vistos en el arco de rendimiento (nov 2026) — PENDIENTE
 
 Aparecieron al escribir el banco de sondeo (`PERFORMANCE.md` §26). Ya estaban en 1.27.94; no son

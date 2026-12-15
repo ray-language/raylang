@@ -4,7 +4,10 @@
 //! commands (headphone buttons, keyboard media keys, the watch, CarPlay) as `"media"` events on
 //! the `std/ui` event queue: `tag` is `"play"`, `"pause"`, `"toggle"`, `"next"`, `"previous"`,
 //! `"stop"` or `"seek:<ms>"`, `window` is 0. Backends: MediaPlayer (macOS and iOS; on iOS the app
-//! needs `[ios] background_audio = true` so its audio session is `playback`), `MediaSession` plus a
+//! needs `[ios] background_audio = true` so its audio session is `playback`; with
+//! `audio_session = "playback_mix"` iOS leaves Now Playing to whichever other app is playing —
+//! a session that mixes does not take the lock screen controls, so choose between letting the
+//! user's music play on and owning those controls), `MediaSession` plus a
 //! media notification in the Android shell (regenerate it with `ray bundle --android`), and MPRIS
 //! over D-Bus on Linux (needs GLib and a session bus), and the System Media Transport Controls on
 //! Windows (which filters Play/Pause by the published state: keep `playing` accurate). Headless: `Ok` + trace

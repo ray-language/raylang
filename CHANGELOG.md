@@ -6,6 +6,11 @@ Todas las versiones notables de raylang. El formato sigue el espíritu de
 
 ## Sin publicar
 
+- **Binario nativo en macOS: arranca como antes de la 1.27.99**: desde esa versión todo
+  programa compilado con `ray build --native` cargaba CoreFoundation al arrancar, usara o no
+  `std/locale`. Un programa vacío pasaba de 1.75 ms y 3.3 MB a 2.57 ms y 7.6 MB; vuelve a
+  1.75 ms y 3.3 MB. El programa que usa `std/locale` sigue enlazando el framework.
+
 ## 1.27.135 — 2026-12-14
 
 - **`std/update`: `cleanup()` ya no recorre la carpeta del binario ni sale de ella** (ray-daw

@@ -3137,3 +3137,71 @@ no es una regresión demostrada.
 **Lección.** Un tipo grande que se devuelve por valor en el camino caliente no admite envoltorios
 gratis: la comprobación que puede fallar va antes y aparte.
 
+## 31. La VM se frenó en la 1.27.112, y solo en los binarios oficiales (dic 2026)
+
+**El síntoma.** El banco políglota con la 1.27.135 daba `fibrec` 733 ms y `wordcount` 159 ms en
+la VM, contra 644 y 141 archivados para la 1.27.85.
+
+**Primero, igual con igual.** El 644 de octubre salió de un build local; el binario oficial de la
+1.27.85 da 720. Medidos hoy los binarios oficiales de 32 releases en la misma máquina (M3 Pro,
+tiempo que cronometra el propio programa, mediana de 5–7 pasadas):
+
+| Release | `fibrec` | `wordcount` |
+|---|---:|---:|
+| 1.14.0 | 735 ms | 210 ms |
+| 1.20.0 | 715 ms | 185 ms |
+| 1.27.0 – 1.27.84 | 658–703 ms | 171–177 ms |
+| 1.27.85 – 1.27.96 | 696–720 ms | 147–150 ms |
+| 1.27.97 – 1.27.111 | 647–684 ms | 137–145 ms |
+| 1.27.112 – 1.27.119 | 727–771 ms | 156–161 ms |
+| 1.27.120 – 1.27.135 | 766–786 ms | 156–163 ms |
+
+El salto es de la 1.27.111 a la 1.27.112, la de los callbacks de la FFI (#684, el mismo commit
+de §30), y no es de dos programas: es toda la VM.
+
+**El compilador decide cuánto.** El CI instala el Rust estable del día: las 1.27.98–112 salieron
+con uno intermedio y las 1.27.120+ con el 1.100.1; esta máquina tiene el 1.96.0. Las mismas
+fuentes, con los dos:
+
+| Fuentes | Rust 1.96.0 | Rust 1.100.1 |
+|---|---:|---:|
+| 1.27.111, `fibrec` | 662 ms | 640 ms |
+| 1.27.112, `fibrec` | 696 ms | 730 ms |
+| main, `fibrec` | 657 ms | 731 ms |
+| main, `loopsum` | 316 ms | 378 ms |
+| main, `sortnums` | 96 ms | 111 ms |
+
+Con el 1.96.0 el cambio de #684 cuesta un 5 % y main ya lo había recuperado. Con el 1.100.1
+cuesta un 13 % y se queda. Las fuentes de la 1.27.111 con el 1.100.1 dan lo mismo que su binario
+oficial, así que el compilador nuevo no es más lento por sí solo: es cómo ordena `exec_instr`
+(el `match` de todo el despacho, en una sola función) cuando lleva dentro el brazo de
+`CallExtern` con los callbacks.
+
+**Qué se probó**, cada cosa sola, con el 1.100.1 (`fibrec` / `loopsum` / `sortnums` /
+`treealloc`; referencia 640 / 330 / 100 / 443, main 731 / 378 / 111 / 481):
+
+| Variante | Resultado |
+|---|---|
+| El brazo `CallExtern` fuera de línea (`call_extern`, `#[inline(never)]`) | 692 / 339 / 102 / 459 |
+| + una sola rama de error en el bucle (el fatal, dentro de `dispatch_error`) | sin cambio |
+| + `Return` sin la comprobación del suelo del callback | sin cambio |
+| + `RuntimeError` con el tamaño anterior (sin `fatal`) | sin cambio |
+| + `Fiber` con el orden de campos fijado (`repr(C)`) | sin cambio |
+| + una copia del bucle para el callback (`run_loop` genérico en una constante) | 675 / 348 / 105 / 452: mezcla, dentro del ruido |
+
+Se queda solo la primera. Los diez programas de cómputo, con el 1.100.1, antes y después:
+`loopsum` 378 → 339 ms, `sortnums` 111 → 102, `fibrec` 736 → 692, `treealloc` 481 → 459,
+`matrixmul` 17.9 → 17.0, `regex` 252 → 243, `jsondeserialize` 290 → 281, `wordcount` 161 → 156;
+`logparse` y `jsonserialize`, igual. Con el 1.96.0 no cambia nada (±1 %).
+
+**Lo que queda.** Con el 1.100.1 la VM sigue entre un 3 % y un 13 % por detrás de la 1.27.111
+según el programa, y con el 1.96.0 no. Dos salidas, sin decidir: fijar en `release.yml` la
+versión de Rust con que se compilan las releases (hoy cambia sola de una release a otra, y con
+ella el rendimiento), o compilarlas con PGO, que ordena el despacho con datos y no por
+heurística (§1: entre un 10 % y un 26 % en cómputo puro).
+
+**Lección.** Un binario oficial y un build local no son comparables si no salen del mismo
+compilador: la primera pregunta ante una regresión de la VM es con qué `rustc` se hizo cada uno
+(`strings ray | grep -o '/rustc/[0-9a-f]*'`). Y `exec_instr` no admite brazos fríos y grandes
+dentro: van fuera de línea.
+

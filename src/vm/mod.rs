@@ -1205,123 +1205,9 @@ impl<'a> Vm<'a> {
 
                 // --- FFI (M41): llamada a una función C ---
                 OpCode::CallExtern(idx, argc) => {
-                    let desc = &program.externs[*idx];
-                    let mut fargs = Vec::with_capacity(*argc);
-                    for _ in 0..*argc {
-                        fargs.push(self.pop());
-                    }
-                    fargs.reverse(); // se sacaron en orden inverso
-                    // Los `HeapValue` retenidos en `fargs` viven durante la llamada; los `FfiVal` de
-                    // string/bytes toman prestado su buffer inline (M41.2).
-                    // IDEAS §131: cada argumento función se instala en un trampolín C mientras
-                    // dura la llamada. Su valor queda además en la pila de operandos: es la raíz
-                    // que lo mantiene vivo si el GC corre dentro del callback.
-                    // Una `extern` sin callbacks (casi todas) no paga nada de esto.
-                    let root_base = self.cur.stack.len();
-                    let has_callbacks = desc.has_callbacks();
-                    let mut live: Vec<Option<crate::ffi::callback_pool::Callback>> = Vec::new();
-                    if has_callbacks {
-                        for (i, v) in fargs.iter().enumerate() {
-                            live.push(match desc.callbacks.get(i).and_then(|c| c.as_ref()) {
-                                Some(sig) => {
-                                    self.cur.stack.push(v.clone());
-                                    match self.install_callback(sig, v.clone(), pos!().0, pos!().1) {
-                                        Ok(cb) => Some(cb),
-                                        Err(m) => {
-                                            self.cur.stack.truncate(root_base);
-                                            return Err(runtime_error(pos!().0, pos!().1, &m));
-                                        }
-                                    }
-                                }
-                                None => None,
-                            });
-                        }
-                    }
-                    let mut cargs = Vec::with_capacity(*argc);
-                    for (i, v) in fargs.iter().enumerate() {
-                        if let Some(Some(cb)) = live.get(i) {
-                            cargs.push(crate::ffi::FfiVal::Int(cb.ptr()));
-                            continue;
-                        }
-                        cargs.push(match v {
-                            HeapValue::Int(n) => crate::ffi::FfiVal::Int(*n),
-                            HeapValue::UInt(v, _) => crate::ffi::FfiVal::Int(*v as i64), // M41.4: u64 → 64 bits
-                            HeapValue::Float(f) => crate::ffi::FfiVal::Float(*f),
-                            HeapValue::Bool(b) => crate::ffi::FfiVal::Int(*b as i64),
-                            HeapValue::Str(s) => crate::ffi::FfiVal::Str(s),
-                            HeapValue::Bytes(b) => crate::ffi::FfiVal::Bytes(&b[..]),
-                            HeapValue::Ptr(p) => crate::ffi::FfiVal::Int(*p), // M41.4b
-                            // rayserial #394: `Option<ptr>` → la dirección, o NULL si es `None`.
-                            HeapValue::Obj(h) => match self.cur.heap.get(*h) {
-                                Obj::Enum(e) => match e.payload.first() {
-                                    Some(HeapValue::Ptr(p)) => crate::ffi::FfiVal::Int(*p),
-                                    _ => crate::ffi::FfiVal::Int(0),
-                                },
-                                _ => return Err(runtime_error(pos!().0, pos!().1,
-                                    "non-marshalable argument at the FFI boundary")),
-                            },
-                            _ => return Err(runtime_error(pos!().0, pos!().1,
-                                "non-marshalable argument at the FFI boundary")),
-                        });
-                    }
-                    let outer = if has_callbacks { crate::ffi::begin_callback_errors() } else { None };
-                    // Desde aquí y hasta que C retorne no se usa `self`: lo usa el trampolín.
-                    let prev_engine = if has_callbacks { crate::ffi::set_engine(self as *mut Self as usize) } else { 0 };
-                    let r = crate::ffi::call(desc, &cargs);
-                    if has_callbacks {
-                        crate::ffi::set_engine(prev_engine);
-                    }
-                    drop(live);
-                    self.cur.stack.truncate(root_base);
-                    // Un error dentro de un callback no cruzó los marcos de C: se relanza aquí.
-                    // Conserva su posición y su traza (compuesta con los marcos del callback aún
-                    // vivos): el usuario ve dónde falló, no solo qué `extern` lo recibió.
-                    if has_callbacks && let Some(e) = crate::ffi::end_callback_errors(outer) {
-                        return Err(e);
-                    }
-                    let r = r.map_err(|m| runtime_error(pos!().0, pos!().1, &m))?;
-                    let val = match r {
-                        crate::ffi::FfiRet::Int(n) if desc.ret_kind == crate::ffi::CKind::Bool => HeapValue::Bool(n != 0),
-                        crate::ffi::FfiRet::Int(n) if desc.ret_kind == crate::ffi::CKind::U64 => HeapValue::UInt(n as u64, 64),
-                        crate::ffi::FfiRet::Int(n) => HeapValue::Int(n),
-                        crate::ffi::FfiRet::Float(f) => HeapValue::Float(f),
-                        crate::ffi::FfiRet::Unit => HeapValue::Unit,
-                        // M41.3: char* → Option<bytes>/Option<string> (construido como el enum del prelude).
-                        crate::ffi::FfiRet::OptBytes(opt) => {
-                            let (variant, payload): (&str, Vec<HeapValue>) = match opt {
-                                None => ("None", vec![]),
-                                Some(bytes) => {
-                                    let inner = if desc.ret_kind == crate::ffi::CKind::OptStr {
-                                        match String::from_utf8(bytes) {
-                                            Ok(s) => HeapValue::Str(s.into()),
-                                            Err(_) => return Err(runtime_error(pos!().0, pos!().1,
-                                                "the C function returned bytes that are not valid UTF-8 (declare Option<bytes> to receive them raw)")),
-                                        }
-                                    } else {
-                                        HeapValue::bytes(bytes)
-                                    };
-                                    ("Some", vec![inner])
-                                }
-                            };
-                            let (eid, tag) = option_variant(&program.enums, variant).ok_or_else(||
-                                runtime_error(pos!().0, pos!().1, "the prelude Option enum is not available for the FFI return_val"))?;
-                            let h = self.cur.heap.allocate(Obj::Enum(VmEnum { enum_id: eid as u32, tag: tag as u32, payload }));
-                            HeapValue::Obj(h)
-                        }
-                        // M41.4b: puntero opaco.
-                        crate::ffi::FfiRet::Ptr(p) => HeapValue::Ptr(p),
-                        crate::ffi::FfiRet::OptPtr(opt) => {
-                            let (variant, payload): (&str, Vec<HeapValue>) = match opt {
-                                None => ("None", vec![]),
-                                Some(p) => ("Some", vec![HeapValue::Ptr(p)]),
-                            };
-                            let (eid, tag) = option_variant(&program.enums, variant).ok_or_else(||
-                                runtime_error(pos!().0, pos!().1, "the prelude Option enum is not available for the FFI return_val"))?;
-                            let h = self.cur.heap.allocate(Obj::Enum(VmEnum { enum_id: eid as u32, tag: tag as u32, payload }));
-                            HeapValue::Obj(h)
-                        }
-                    };
-                    self.push(val);
+                    // Fuera de línea: el cuerpo (marshaling, callbacks, retorno) es frío frente al
+                    // despacho, y dentro de `exec_instr` cambia cómo el compilador ordena el bucle.
+                    self.call_extern(*idx, *argc, func, ip)?;
                 }
 
                 // --- Arreglos (M3) ---
@@ -5715,6 +5601,133 @@ impl<'a> Vm<'a> {
                 }
             }
             Ok(None)
+    }
+    /// FFI (M41): la llamada a una función C, con sus callbacks (IDEAS §131). Vive fuera de
+    /// `exec_instr` a propósito: es código frío y grande, y dentro del despacho empeoraba el
+    /// bucle caliente de todos los programas (PERFORMANCE §31).
+    #[inline(never)]
+    fn call_extern(&mut self, idx: usize, argc: usize, func: usize, ip: usize) -> Result<(), RuntimeError> {
+        let program = self.program;
+        macro_rules! pos { () => {{ let p = program.functions[func].chunk.lines[ip]; (p.0, p.1) }} }
+        let (idx, argc) = (&idx, &argc);
+            let desc = &program.externs[*idx];
+            let mut fargs = Vec::with_capacity(*argc);
+            for _ in 0..*argc {
+                fargs.push(self.pop());
+            }
+            fargs.reverse(); // se sacaron en orden inverso
+            // Los `HeapValue` retenidos en `fargs` viven durante la llamada; los `FfiVal` de
+            // string/bytes toman prestado su buffer inline (M41.2).
+            // IDEAS §131: cada argumento función se instala en un trampolín C mientras
+            // dura la llamada. Su valor queda además en la pila de operandos: es la raíz
+            // que lo mantiene vivo si el GC corre dentro del callback.
+            // Una `extern` sin callbacks (casi todas) no paga nada de esto.
+            let root_base = self.cur.stack.len();
+            let has_callbacks = desc.has_callbacks();
+            let mut live: Vec<Option<crate::ffi::callback_pool::Callback>> = Vec::new();
+            if has_callbacks {
+                for (i, v) in fargs.iter().enumerate() {
+                    live.push(match desc.callbacks.get(i).and_then(|c| c.as_ref()) {
+                        Some(sig) => {
+                            self.cur.stack.push(v.clone());
+                            match self.install_callback(sig, v.clone(), pos!().0, pos!().1) {
+                                Ok(cb) => Some(cb),
+                                Err(m) => {
+                                    self.cur.stack.truncate(root_base);
+                                    return Err(runtime_error(pos!().0, pos!().1, &m));
+                                }
+                            }
+                        }
+                        None => None,
+                    });
+                }
+            }
+            let mut cargs = Vec::with_capacity(*argc);
+            for (i, v) in fargs.iter().enumerate() {
+                if let Some(Some(cb)) = live.get(i) {
+                    cargs.push(crate::ffi::FfiVal::Int(cb.ptr()));
+                    continue;
+                }
+                cargs.push(match v {
+                    HeapValue::Int(n) => crate::ffi::FfiVal::Int(*n),
+                    HeapValue::UInt(v, _) => crate::ffi::FfiVal::Int(*v as i64), // M41.4: u64 → 64 bits
+                    HeapValue::Float(f) => crate::ffi::FfiVal::Float(*f),
+                    HeapValue::Bool(b) => crate::ffi::FfiVal::Int(*b as i64),
+                    HeapValue::Str(s) => crate::ffi::FfiVal::Str(s),
+                    HeapValue::Bytes(b) => crate::ffi::FfiVal::Bytes(&b[..]),
+                    HeapValue::Ptr(p) => crate::ffi::FfiVal::Int(*p), // M41.4b
+                    // rayserial #394: `Option<ptr>` → la dirección, o NULL si es `None`.
+                    HeapValue::Obj(h) => match self.cur.heap.get(*h) {
+                        Obj::Enum(e) => match e.payload.first() {
+                            Some(HeapValue::Ptr(p)) => crate::ffi::FfiVal::Int(*p),
+                            _ => crate::ffi::FfiVal::Int(0),
+                        },
+                        _ => return Err(runtime_error(pos!().0, pos!().1,
+                            "non-marshalable argument at the FFI boundary")),
+                    },
+                    _ => return Err(runtime_error(pos!().0, pos!().1,
+                        "non-marshalable argument at the FFI boundary")),
+                });
+            }
+            let outer = if has_callbacks { crate::ffi::begin_callback_errors() } else { None };
+            // Desde aquí y hasta que C retorne no se usa `self`: lo usa el trampolín.
+            let prev_engine = if has_callbacks { crate::ffi::set_engine(self as *mut Self as usize) } else { 0 };
+            let r = crate::ffi::call(desc, &cargs);
+            if has_callbacks {
+                crate::ffi::set_engine(prev_engine);
+            }
+            drop(live);
+            self.cur.stack.truncate(root_base);
+            // Un error dentro de un callback no cruzó los marcos de C: se relanza aquí.
+            // Conserva su posición y su traza (compuesta con los marcos del callback aún
+            // vivos): el usuario ve dónde falló, no solo qué `extern` lo recibió.
+            if has_callbacks && let Some(e) = crate::ffi::end_callback_errors(outer) {
+                return Err(e);
+            }
+            let r = r.map_err(|m| runtime_error(pos!().0, pos!().1, &m))?;
+            let val = match r {
+                crate::ffi::FfiRet::Int(n) if desc.ret_kind == crate::ffi::CKind::Bool => HeapValue::Bool(n != 0),
+                crate::ffi::FfiRet::Int(n) if desc.ret_kind == crate::ffi::CKind::U64 => HeapValue::UInt(n as u64, 64),
+                crate::ffi::FfiRet::Int(n) => HeapValue::Int(n),
+                crate::ffi::FfiRet::Float(f) => HeapValue::Float(f),
+                crate::ffi::FfiRet::Unit => HeapValue::Unit,
+                // M41.3: char* → Option<bytes>/Option<string> (construido como el enum del prelude).
+                crate::ffi::FfiRet::OptBytes(opt) => {
+                    let (variant, payload): (&str, Vec<HeapValue>) = match opt {
+                        None => ("None", vec![]),
+                        Some(bytes) => {
+                            let inner = if desc.ret_kind == crate::ffi::CKind::OptStr {
+                                match String::from_utf8(bytes) {
+                                    Ok(s) => HeapValue::Str(s.into()),
+                                    Err(_) => return Err(runtime_error(pos!().0, pos!().1,
+                                        "the C function returned bytes that are not valid UTF-8 (declare Option<bytes> to receive them raw)")),
+                                }
+                            } else {
+                                HeapValue::bytes(bytes)
+                            };
+                            ("Some", vec![inner])
+                        }
+                    };
+                    let (eid, tag) = option_variant(&program.enums, variant).ok_or_else(||
+                        runtime_error(pos!().0, pos!().1, "the prelude Option enum is not available for the FFI return_val"))?;
+                    let h = self.cur.heap.allocate(Obj::Enum(VmEnum { enum_id: eid as u32, tag: tag as u32, payload }));
+                    HeapValue::Obj(h)
+                }
+                // M41.4b: puntero opaco.
+                crate::ffi::FfiRet::Ptr(p) => HeapValue::Ptr(p),
+                crate::ffi::FfiRet::OptPtr(opt) => {
+                    let (variant, payload): (&str, Vec<HeapValue>) = match opt {
+                        None => ("None", vec![]),
+                        Some(p) => ("Some", vec![HeapValue::Ptr(p)]),
+                    };
+                    let (eid, tag) = option_variant(&program.enums, variant).ok_or_else(||
+                        runtime_error(pos!().0, pos!().1, "the prelude Option enum is not available for the FFI return_val"))?;
+                    let h = self.cur.heap.allocate(Obj::Enum(VmEnum { enum_id: eid as u32, tag: tag as u32, payload }));
+                    HeapValue::Obj(h)
+                }
+            };
+            self.push(val);
+        Ok(())
     }
     /// El cierre de un marco con su valor ya en mano (`Return`, `ReturnLocal`).
     #[inline(always)]

@@ -5453,3 +5453,25 @@ por el cable, con vuelta atrás por variable de entorno.
 - **Formatos propios versionados**: sesiones, tokens y cualquier sobre cifrado que definan
   los paquetes (`web`, `oidc`, `db`) llevan un identificador de versión o de algoritmo, para
   poder rotar sin romper lo ya emitido.
+
+## Banco políglota con 1.27.135: memoria base y arranque del nativo, y dos retrocesos de la VM (dic 2026) — EN INVESTIGACIÓN
+
+Corrida completa del 14 dic 2026 (M3 Pro sin carga y enchufado, binario oficial de la release;
+archivada en `benchmarks/poly/results/2026-12-14-v1.27.135.md`), comparada con la de 1.27.85 del
+27 oct. Go, Rust y node quedan entre −2 % y +5 % de octubre: ese es el ruido entre las dos
+corridas. El cómputo del nativo se mueve lo mismo que ellos. Lo que no es ruido:
+
+- **Memoria base del nativo**: `empty` pasa de 3.0 a 7.2 MB de RSS pico, y los mismos ~4.2 MB de
+  más aparecen en los 14 programas (Go 3.0 MB y Rust 1.4 MB no se mueven).
+- **Arranque del nativo**: `empty` 2.07 → 3.28 ms (+58 %; Go y Rust suben un 10 %). Frente a
+  `rustc -O` pasa de 1.19× a 1.72×.
+- **Memoria base y arranque de la VM**: 16.6 → 17.5 MB y 6.7 → 8.6 ms en `empty`.
+- **VM, `fibrec` y `wordcount`**: 644 → 729 ms (+13 %) y 141 → 157 ms (+12 %), mientras
+  `treealloc`, `sortnums`, `regex` y `loopsum` mejoran entre un 16 % y un 20 %.
+- **Nativo, `jsonserialize`**: 25.6 → 27.4 ms; sigue por delante de Go y queda detrás de Rust.
+
+Salvedad: octubre se midió con un build local del árbol y diciembre con el binario de la release.
+
+Falta saber qué versión introdujo cada cosa (bisección por binarios de release) y si es un coste
+aceptado de algo entregado entre medias o un descuido. **Impacto: ninguno en la superficie**; es
+rendimiento.

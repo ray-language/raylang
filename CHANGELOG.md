@@ -26,6 +26,12 @@ Todas las versiones notables de raylang. El formato sigue el espíritu de
   certificado se verifica siempre y `net.tls_peer_cert` / `tls_peer_chain` devuelven el que el
   servidor presenta en ese momento. Cambia `net.tls_connect` en la VM, que reanudaba; el nativo
   y las conexiones HTTP/2 ya hacían el handshake entero.
+- **VM: recupera parte de lo que perdió en la 1.27.112**: los callbacks de la FFI dejaron
+  dentro del bucle de despacho un código que, con las versiones recientes de Rust con que se
+  compilan las releases, frenaba todos los programas entre un 7 % y un 14 %. Fuera de línea,
+  `loopsum` baja de 378 a 339 ms, `sortnums` de 111 a 102 y `fibrec` de 736 a 692 (medido con
+  Rust 1.100.1). No cambia ningún comportamiento.
+
 - **Documentación de `std/media` y `[ios] audio_session`** (rayround #610): con
   `audio_session = "playback_mix"` iOS deja «Now Playing» y los controles de la pantalla de
   bloqueo a la otra app que esté sonando; hay que elegir entre mezclar con su música y tener

@@ -5571,8 +5571,10 @@ Descartadas por ahora, con su medición:
 
 ### Sin investigar todavía
 
-- **VM, `fibrec` y `wordcount`**: 644 → 729 ms (+13 %) y 141 → 157 ms (+12 %), mientras
-  `treealloc`, `sortnums`, `regex` y `loopsum` mejoran entre un 16 % y un 20 %.
+- **VM, `fibrec` y `wordcount`**: investigado (PERFORMANCE §31). No era de esos dos programas
+  ni de la 1.27.135: la 1.27.112 frenó toda la VM entre un 7 % y un 14 % en los binarios
+  oficiales. Recuperada una parte sacando la llamada a C del bucle de despacho; queda decidir
+  si las releases fijan la versión de Rust o se compilan con PGO.
 - **Nativo, `jsonserialize`**: 25.6 → 27.4 ms; sigue por delante de Go y queda detrás de Rust.
 - **`ray check empty.ray`** tarda 22 ms y 31.8 MB, más que ejecutarlo (ya en 1.27.85).
 

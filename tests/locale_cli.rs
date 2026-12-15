@@ -48,3 +48,32 @@ fn the_system_answer_never_fails() {
     assert!(first.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == ','), "{first:?}");
     let _ = std::fs::remove_dir_all(&d);
 }
+
+/// Banco políglota de 1.27.135: desde 1.27.99 todo binario nativo de macOS cargaba
+/// CoreFoundation al arrancar (+4 MB de RSS y +0,8 ms en un programa vacío), porque el crate del
+/// runtime compilaba siempre `locale` y su `#[link]` viaja con él. El programa que no usa
+/// `std/locale` no nombra el framework; el que lo usa sí, y da lo mismo que la VM.
+#[cfg(target_os = "macos")]
+#[test]
+fn a_native_binary_only_loads_corefoundation_when_it_uses_locale() {
+    if Command::new("rustc").arg("--version").output().is_err() {
+        return;
+    }
+    let d = std::env::temp_dir().join(format!("ray_locale_native_{}", std::process::id()));
+    std::fs::create_dir_all(&d).unwrap();
+    std::fs::write(d.join("plain.ray"), "fn main() {\n    print(\"hi\");\n}\n").unwrap();
+    std::fs::write(d.join("prog.ray"), PROG).unwrap();
+    for (src, uses_locale) in [("plain", false), ("prog", true)] {
+        let file = format!("{src}.ray");
+        let o = Command::new(env!("CARGO_BIN_EXE_ray")).args(["build", "--native", &file, "-o", src]).current_dir(&d).output().unwrap();
+        assert!(o.status.success(), "{src}: {}", String::from_utf8_lossy(&o.stderr));
+        // La ruta del framework va en los comandos de carga del Mach-O, como texto.
+        let bytes = std::fs::read(d.join(src)).unwrap();
+        let needle = b"CoreFoundation.framework";
+        let linked = bytes.windows(needle.len()).any(|w| w == needle);
+        assert_eq!(linked, uses_locale, "{src}");
+    }
+    let o = Command::new(d.join("prog")).env("RAY_LANGUAGES", "es_CL.UTF-8,en").output().unwrap();
+    assert_eq!(String::from_utf8_lossy(&o.stdout), "es-CL,en\nes\nES-cl\nen\n");
+    let _ = std::fs::remove_dir_all(&d);
+}

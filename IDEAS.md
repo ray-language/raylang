@@ -4800,6 +4800,36 @@ y también serviría a `notify`). `status()` da `"unsupported"` en iOS < 26, esc
 equivalente de sistema; una ventana + `std/audio` del propio programa), `pause`/`resume`
 de AlarmKit, varias alarmas simultáneas sonando en Android (el servicio atiende una).
 
+## Live Activity en iOS: la sesión en curso en la Dynamic Island y la pantalla de bloqueo, de rayround #609 (dic 2026) — arco candidato, sin hacer
+
+rayround (cronómetro de rounds, iPhone 17 Pro, 1.27.135) publica la fase, el round y el tiempo
+con `std/media`. Con `audio_session = "playback_mix"` y otra app sonando, la pantalla de bloqueo
+enseña los controles de esa otra app (rayround #610, documentado): quien entrena con música no
+ve ni el round ni el tiempo sin desbloquear. `std/notify` da avisos sueltos y `std/alarm` avisa
+al final de un plazo; ninguno enseña una sesión que avanza. Ya estaba apuntado como «fuera de la
+primera versión» en §122.
+
+**Lo que pide la app:** un `std/activity` con plantilla fija, para no escribir SwiftUI:
+
+- `start(a: Activity) -> Result<string, string>`, `update(id, a)`, `end(id)` y `status()`
+  (`"unsupported"` donde no exista, como `std/alarm`).
+- `Activity { title, subtitle, symbol, tint, starts_at, ends_at, paused, remaining_ms, progress }`.
+  Con `starts_at`/`ends_at` el sistema mueve la cuenta atrás solo; el programa actualiza al
+  cambiar de fase, en pausa o al saltar.
+- Opcional: botones (pausar, saltar; iOS 17+) que lleguen como eventos de `std/ui`, como los de
+  `"media"`.
+- Android: notificación continua con cronómetro (y las Live Updates de Android 16). Escritorio:
+  `"unsupported"`.
+
+**Por qué es un arco propio:** ActivityKit exige un target de **extensión** (WidgetKit +
+SwiftUI) en el proyecto de Xcode. `ray bundle --ios` genera hoy un solo target; `std/alarm`
+inyecta Swift dentro de la app (`RayAlarm.swift`), no una extensión. Hace falta generar el
+segundo target con su identificador, su firma y su perfil, `NSSupportsLiveActivities` solo si
+el programa importa el módulo, y decidir cómo comparten estado la app y la extensión. También
+le serviría a rayfocus (pomodoro y temporizadores).
+
+**Impacto: aditivo** en la superficie (módulo nuevo); grande en `ray bundle --ios`.
+
 ## 123. Dos huecos del binario nativo vistos en el arco de rendimiento (nov 2026) — PENDIENTE
 
 Aparecieron al escribir el banco de sondeo (`PERFORMANCE.md` §26). Ya estaban en 1.27.94; no son
@@ -5463,3 +5493,87 @@ ese lock en cada bump de dependencias.
 - **Formatos propios versionados**: sesiones, tokens y cualquier sobre cifrado que definan
   los paquetes (`web`, `oidc`, `db`) llevan un identificador de versión o de algoritmo, para
   poder rotar sin romper lo ya emitido.
+
+## Banco políglota con 1.27.135: memoria base y arranque (dic 2026) — nativo ARREGLADO (DESIGN §545); para la VM, caché en disco del bytecode como mejora elegida, sin hacer
+
+Corrida completa del 14 dic 2026 (M3 Pro sin carga y enchufado, binario oficial de la release;
+archivada en `benchmarks/poly/results/2026-12-14-v1.27.135.md`), comparada con la de 1.27.85 del
+27 oct. Go, Rust y node quedan entre −2 % y +5 % de octubre: ese es el ruido entre las dos
+corridas, y el cómputo del nativo se mueve lo mismo que ellos.
+
+### El binario nativo: CoreFoundation en todo programa — ARREGLADO
+
+`empty` nativo por release (mediana de 200 arranques, RSS pico):
+
+| Release | Arranque | RSS pico |
+|---|---|---|
+| 1.27.85 – 1.27.98 | 1.73–1.76 ms | 3.26 MB |
+| 1.27.99 – 1.27.135 | 2.55–2.59 ms | 7.62 MB |
+| con el arreglo | 1.75 ms | 3.26 MB |
+
+La 1.27.99 trajo `std/locale`, cuyo `#[link]` a CoreFoundation viajaba con el crate del runtime:
+todo binario nativo de macOS cargaba el framework al arrancar, usara o no `std/locale`. Detalle
+en DESIGN §545.
+
+### La VM: dónde se van los 6.7 ms y los 18.3 MB de `ray empty.ray`
+
+Medido con el binario de la release (mediana de 100 arranques) y una sonda temporal por fases:
+
+| Tramo | Tiempo | RSS pico |
+|---|---|---|
+| Proceso vacío de Rust, sin frameworks | 1.4 ms | 1.5 MB |
+| + los frameworks que `ray` enlaza (AppKit, WebKit, MediaPlayer, Foundation, Security, audio…) | +1.6 ms | +8.3 MB |
+| + lo propio de `ray` hasta `ray version` | +0.9 ms | +1.9 MB |
+| + lexer y parser del prelude (1683 líneas, 155 funciones) | +0.8 ms | |
+| + checker (casi todo, el prelude) | +1.1 ms | |
+| + bajada a bytecode | +0.4 ms | |
+| + carga del programa y ejecución | +0.15 ms | |
+| **`ray empty.ray`** | **6.7 ms** | **18.3 MB** (+6.6 MB sobre `ray version`) |
+
+Cada framework por separado, sobre el proceso vacío: CoreFoundation solo, +0.7 ms y +4.3 MB;
+AppKit, +1.2 ms y +7.0 MB; WebKit, +1.3 ms y +7.6 MB; MediaPlayer, +1.4 ms y +7.9 MB.
+
+Entre 1.27.85 y 1.27.135 la VM se movió poco: 6.2 → 6.7 ms y 17.6 → 18.3 MB (el prelude y la
+stdlib crecieron). Los 8.6 ms de `empty` en la corrida completa del banco fueron ruido de esa
+pasada; con el mismo arnés y alternando binarios da 6.9–7.2 frente a 7.3 ms.
+
+Medido después, la parte del prelude: con un prelude mínimo el chequeo del programa vacío baja
+de 820 µs a 4 µs y el bytecode de 262 µs a 1 µs, así que los 2.3 ms son prelude puro. En
+caliente (2000 pasadas en el mismo proceso) suman 1.7 ms: lexer 0.22, parser 0.35, checker 0.82
+y bytecode 0.27; los otros 0.6 ms son arranque en frío. El perfil sale plano, sin un punto
+caliente: lo más gordo es el SipHash de las tablas del checker, cerca del 9 %.
+
+**La opción elegida para mejorar la VM, sin hacer: caché en disco del programa ya compilado**
+(decisión del usuario, 14 dic 2026). Guardar el bytecode por huella de la versión de `ray` y de
+las fuentes de todos los módulos, y en la siguiente ejecución leerlo en vez de rehacer lexer,
+parser, checker y bajada. Es la única vía que se acerca al techo (hasta ~2 ms de 6.7 en la
+segunda ejecución) y la única que también ayuda a los programas grandes, donde pesa más el
+chequeo del código propio que el prelude. Lo que hay que diseñar: serializar `CompiledProgram`
+(no existe), la huella y la invalidación, dónde vive la caché (`fs.cache_dir`), qué pasa con
+una caché corrupta o de otra versión (se ignora y se recompila), y que `ray check`, `ray test`
+y los errores sigan viendo las fuentes. **Impacto: ninguno en la superficie; mecanismo nuevo en
+la toolchain.**
+
+Descartadas por ahora, con su medición:
+
+- **Podar del prelude lo que el programa no usa**: quitando las funciones de librería y los
+  métodos por defecto de los traits de librería, el chequeo baja de 0.82 a 0.45 ms y el bytecode
+  de 0.27 a 0.13 ms en el programa vacío, y menos en uno real. Toca el núcleo del checker: las
+  bajadas referencian funciones del prelude de forma implícita (operadores, `for`,
+  interpolación, `@derive`, diccionarios de bounds), y una referencia que se escape es un
+  programa que deja de compilar.
+- **Hasher rápido en checker, compilador y loader**: entre 0.15 y 0.4 ms, a cambio de un cambio
+  mecánico en unos 120 sitios.
+- **Cargar los frameworks al primer uso** (`dlopen` + `dlsym` en `std/ui`, `std/audio`,
+  `std/keychain`, `std/locale` del runtime): techo de 1.6 ms y 8.3 MB, la única que baja la
+  memoria. El enlazador actual acepta `-lazy_framework` pero carga igual al arrancar (medido),
+  así que es trabajo a mano, módulo por módulo. Sin decidir.
+
+### Sin investigar todavía
+
+- **VM, `fibrec` y `wordcount`**: 644 → 729 ms (+13 %) y 141 → 157 ms (+12 %), mientras
+  `treealloc`, `sortnums`, `regex` y `loopsum` mejoran entre un 16 % y un 20 %.
+- **Nativo, `jsonserialize`**: 25.6 → 27.4 ms; sigue por delante de Go y queda detrás de Rust.
+- **`ray check empty.ray`** tarda 22 ms y 31.8 MB, más que ejecutarlo (ya en 1.27.85).
+
+Salvedad de la comparación con octubre: aquella corrida usó un build local del árbol.

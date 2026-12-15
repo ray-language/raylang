@@ -26,6 +26,15 @@ Todas las versiones notables de raylang. El formato sigue el espíritu de
   certificado se verifica siempre y `net.tls_peer_cert` / `tls_peer_chain` devuelven el que el
   servidor presenta en ese momento. Cambia `net.tls_connect` en la VM, que reanudaba; el nativo
   y las conexiones HTTP/2 ya hacían el handshake entero.
+- **Documentación de `std/media` y `[ios] audio_session`** (rayround #610): con
+  `audio_session = "playback_mix"` iOS deja «Now Playing» y los controles de la pantalla de
+  bloqueo a la otra app que esté sonando; hay que elegir entre mezclar con su música y tener
+  los controles. Lo dicen ahora `std/media`, `audio.duck_others`, REFERENCE, MANUAL y el handbook.
+
+- **Binario nativo en macOS: arranca como antes de la 1.27.99**: desde esa versión todo
+  programa compilado con `ray build --native` cargaba CoreFoundation al arrancar, usara o no
+  `std/locale`. Un programa vacío pasaba de 1.75 ms y 3.3 MB a 2.57 ms y 7.6 MB; vuelve a
+  1.75 ms y 3.3 MB. El programa que usa `std/locale` sigue enlazando el framework.
 
 ## 1.27.135 — 2026-12-14
 

@@ -5454,7 +5454,7 @@ por el cable, con vuelta atrás por variable de entorno.
   los paquetes (`web`, `oidc`, `db`) llevan un identificador de versión o de algoritmo, para
   poder rotar sin romper lo ya emitido.
 
-## Banco políglota con 1.27.135: memoria base y arranque (dic 2026) — nativo ARREGLADO (DESIGN §545); la VM, medida y sin decidir
+## Banco políglota con 1.27.135: memoria base y arranque (dic 2026) — nativo ARREGLADO (DESIGN §545); para la VM, caché en disco del bytecode como mejora elegida, sin hacer
 
 Corrida completa del 14 dic 2026 (M3 Pro sin carga y enchufado, binario oficial de la release;
 archivada en `benchmarks/poly/results/2026-12-14-v1.27.135.md`), comparada con la de 1.27.85 del
@@ -5497,16 +5497,37 @@ Entre 1.27.85 y 1.27.135 la VM se movió poco: 6.2 → 6.7 ms y 17.6 → 18.3 MB
 stdlib crecieron). Los 8.6 ms de `empty` en la corrida completa del banco fueron ruido de esa
 pasada; con el mismo arnés y alternando binarios da 6.9–7.2 frente a 7.3 ms.
 
-Dos palancas, ninguna hecha:
+Medido después, la parte del prelude: con un prelude mínimo el chequeo del programa vacío baja
+de 820 µs a 4 µs y el bytecode de 262 µs a 1 µs, así que los 2.3 ms son prelude puro. En
+caliente (2000 pasadas en el mismo proceso) suman 1.7 ms: lexer 0.22, parser 0.35, checker 0.82
+y bytecode 0.27; los otros 0.6 ms son arranque en frío. El perfil sale plano, sin un punto
+caliente: lo más gordo es el SipHash de las tablas del checker, cerca del 9 %.
 
+**La opción elegida para mejorar la VM, sin hacer: caché en disco del programa ya compilado**
+(decisión del usuario, 14 dic 2026). Guardar el bytecode por huella de la versión de `ray` y de
+las fuentes de todos los módulos, y en la siguiente ejecución leerlo en vez de rehacer lexer,
+parser, checker y bajada. Es la única vía que se acerca al techo (hasta ~2 ms de 6.7 en la
+segunda ejecución) y la única que también ayuda a los programas grandes, donde pesa más el
+chequeo del código propio que el prelude. Lo que hay que diseñar: serializar `CompiledProgram`
+(no existe), la huella y la invalidación, dónde vive la caché (`fs.cache_dir`), qué pasa con
+una caché corrupta o de otra versión (se ignora y se recompila), y que `ray check`, `ray test`
+y los errores sigan viendo las fuentes. **Impacto: ninguno en la superficie; mecanismo nuevo en
+la toolchain.**
+
+Descartadas por ahora, con su medición:
+
+- **Podar del prelude lo que el programa no usa**: quitando las funciones de librería y los
+  métodos por defecto de los traits de librería, el chequeo baja de 0.82 a 0.45 ms y el bytecode
+  de 0.27 a 0.13 ms en el programa vacío, y menos en uno real. Toca el núcleo del checker: las
+  bajadas referencian funciones del prelude de forma implícita (operadores, `for`,
+  interpolación, `@derive`, diccionarios de bounds), y una referencia que se escape es un
+  programa que deja de compilar.
+- **Hasher rápido en checker, compilador y loader**: entre 0.15 y 0.4 ms, a cambio de un cambio
+  mecánico en unos 120 sitios.
 - **Cargar los frameworks al primer uso** (`dlopen` + `dlsym` en `std/ui`, `std/audio`,
-  `std/keychain`, `std/locale` del runtime). Techo: 1.6 ms de 6.7 y 8.3 MB de 18.3. El enlazador
-  actual acepta `-lazy_framework` pero carga igual al arrancar (medido), así que es trabajo a
-  mano, módulo por módulo. **Impacto: ninguno en la superficie; grande en el runtime de macOS.**
-- **No rehacer el prelude en cada arranque**: 2.3 ms (lexer, parser, checker y bytecode) son los
-  mismos en todo programa. Opciones: prelude ya parseado dentro del binario, chequear solo lo
-  alcanzable, o caché en disco del prelude chequeado. **Impacto: ninguno en la superficie;
-  toca el orden de las lowerings por posición del checker.**
+  `std/keychain`, `std/locale` del runtime): techo de 1.6 ms y 8.3 MB, la única que baja la
+  memoria. El enlazador actual acepta `-lazy_framework` pero carga igual al arrancar (medido),
+  así que es trabajo a mano, módulo por módulo. Sin decidir.
 
 ### Sin investigar todavía
 

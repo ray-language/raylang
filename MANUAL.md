@@ -1597,7 +1597,9 @@ match (ui.next_event()) {
 
 El sistema extrapola la posición mientras `playing` es `true`: no hace falta publicar cada
 segundo, solo cuando algo cambia. Funciona en macOS e iOS (en iOS con
-`[ios] background_audio = true`, que activa la sesión `playback`), en Android (una `MediaSession`
+`[ios] background_audio = true`, que activa la sesión `playback`; con
+`audio_session = "playback_mix"` iOS deja los controles de la pantalla de bloqueo a la otra app
+que esté sonando), en Android (una `MediaSession`
 y la notificación de reproducción del shell de `ray bundle --android`; regenera el shell si es de
 antes de 1.27.59) y en Linux (MPRIS por D-Bus: `playerctl`, los applets del escritorio y las
 teclas multimedia; hace falta GLib y un bus de sesión) y en Windows (los System Media Transport

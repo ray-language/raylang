@@ -570,7 +570,7 @@ And what is declared in `ray.toml`:
 | `[ios] privacy_manifest` | your own `PrivacyInfo.xcprivacy`, instead of the one the shell generates (an app that collects data provides its own) |
 | `[ios] development_team` | the development team, to install on a real iPhone |
 | `[ios] background_audio` | audio keeps playing with the app in the background (`playback` session: opening the app stops other apps' music) |
-| `[ios] audio_session` | `"playback"`, `"playback_mix"` (the app sounds with the silent switch on WITHOUT stopping other apps' music) or `"play_and_record"` (allows recording with `audio.open_input` and adds the microphone permission text), without the background mode |
+| `[ios] audio_session` | `"playback"`, `"playback_mix"` (the app sounds with the silent switch on WITHOUT stopping other apps' music; while that music plays, the lock screen controls belong to the other app, not to `std/media`) or `"play_and_record"` (allows recording with `audio.open_input` and adds the microphone permission text), without the background mode |
 | `[ios] background` / `background_dark` | the color (`#rrggbb`) of the launch screen and of the view under the page: no white flash; `background_dark` for dark mode |
 | `[app] accent` / `accent_dark` | the brand color (`#rrggbb`) of the native pieces, and its dark variant: the selected tab of the tab bar on both systems, and on iOS also the buttons of alerts and the alert of `std/alarm`. On iOS it also tints the caret of the page (`caret-color` in CSS keeps your own). Without the key, the system's blue. `ui.set_accent` changes it at run time |
 | `[ios] sounds` | files (caf/aiff/wav, ≤ 30 s) copied into the bundle for `std/notify`'s `Notification.sound_name` |
@@ -601,5 +601,5 @@ And what is declared in `ray.toml`:
 The same Notes, now also on the **desktop**: macOS, Linux and Windows with native menus, dialogs
 and SQLite, in the [cross-platform app](cross-platform.en.md).
 
-<!-- sync: sha256:0e31c52eebe4 -->
-<!-- sync: sha256:0e31c52eebe4 -->
+<!-- sync: sha256:81753b26419f -->
+<!-- sync: sha256:81753b26419f -->

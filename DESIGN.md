@@ -25453,3 +25453,28 @@ manejador crudo, queda en IDEAS.
 
 **#601, no se toca.** `ray mcp` declara `readOnlyHint` en `ray_fmt` y `ray_doc` desde la
 1.27.100; `ray_check` no la lleva a propósito (con una ruta puede descargar dependencias).
+
+## 545. El binario nativo no carga CoreFoundation si no usa `std/locale` (banco políglota de 1.27.135)
+
+El banco políglota con la 1.27.135 dio 7.2 MB de RSS pico y 3.3 ms en el `empty` nativo, contra
+3.0 MB y 2.1 ms en la 1.27.85, y los mismos ~4.2 MB de más en los 14 programas. La bisección por
+binarios de release lo fija en la 1.27.99: `otool -L` del `empty` de la 1.27.98 lista libSystem y
+libiconv; el de la 1.27.99 añade CoreFoundation.
+
+La 1.27.99 trajo `std/locale` (M458). Su implementación vive en `ray-runtime/src/locale.rs` con
+un `#[link(name = "CoreFoundation", kind = "framework")]`, y el crate compilaba el módulo
+siempre. Un `#[link]` no depende de que alguien llame a la función: el enlazador anota el
+framework en el binario y dyld lo carga al arrancar. Como el build nativo por defecto enlaza
+`ray-runtime` (mimalloc, aHash, fibras), todo programa heredaba la carga.
+
+El transpilador ya pegaba `locale.rs` dentro del programa que usa `std/locale`
+(`needs_locale`), así que el módulo del crate solo le servía a la toolchain. Queda tras la
+feature `locale` de `ray-runtime`, que activa el `Cargo.toml` de la toolchain y no el proyecto
+generado por `ray build --native`.
+
+Medido (mediana de 200 arranques de `empty`, M3 Pro): 1.27.98, 1.75 ms y 3.26 MB; 1.27.135,
+2.59 ms y 7.63 MB; con el cambio, 1.75 ms y 3.26 MB.
+
+La prueba (`tests/locale_cli.rs`, solo macOS) compila dos programas en nativo y busca la ruta
+del framework en el binario: el que no usa `std/locale` no la lleva; el que lo usa sí, y da la
+misma salida que la VM.

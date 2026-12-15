@@ -18,6 +18,10 @@ pub mod md5;
 pub mod midi;
 pub mod ffi_callback;
 pub mod float_fmt;
+// Tras feature: su `#[link]` a CoreFoundation carga el framework al arrancar CUALQUIER binario que
+// enlace este crate (+4 MB de RSS y +0,8 ms medidos en `empty`, 1.27.99–1.27.135). La toolchain la
+// activa; el binario nativo pega `locale.rs` solo si el programa usa `std/locale`.
+#[cfg(feature = "locale")]
 pub mod locale;
 pub mod media;
 #[cfg(all(feature = "ui", any(unix, windows)))]

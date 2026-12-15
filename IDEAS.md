@@ -5453,3 +5453,66 @@ por el cable, con vuelta atrás por variable de entorno.
 - **Formatos propios versionados**: sesiones, tokens y cualquier sobre cifrado que definan
   los paquetes (`web`, `oidc`, `db`) llevan un identificador de versión o de algoritmo, para
   poder rotar sin romper lo ya emitido.
+
+## Banco políglota con 1.27.135: memoria base y arranque (dic 2026) — nativo ARREGLADO (DESIGN §545); la VM, medida y sin decidir
+
+Corrida completa del 14 dic 2026 (M3 Pro sin carga y enchufado, binario oficial de la release;
+archivada en `benchmarks/poly/results/2026-12-14-v1.27.135.md`), comparada con la de 1.27.85 del
+27 oct. Go, Rust y node quedan entre −2 % y +5 % de octubre: ese es el ruido entre las dos
+corridas, y el cómputo del nativo se mueve lo mismo que ellos.
+
+### El binario nativo: CoreFoundation en todo programa — ARREGLADO
+
+`empty` nativo por release (mediana de 200 arranques, RSS pico):
+
+| Release | Arranque | RSS pico |
+|---|---|---|
+| 1.27.85 – 1.27.98 | 1.73–1.76 ms | 3.26 MB |
+| 1.27.99 – 1.27.135 | 2.55–2.59 ms | 7.62 MB |
+| con el arreglo | 1.75 ms | 3.26 MB |
+
+La 1.27.99 trajo `std/locale`, cuyo `#[link]` a CoreFoundation viajaba con el crate del runtime:
+todo binario nativo de macOS cargaba el framework al arrancar, usara o no `std/locale`. Detalle
+en DESIGN §545.
+
+### La VM: dónde se van los 6.7 ms y los 18.3 MB de `ray empty.ray`
+
+Medido con el binario de la release (mediana de 100 arranques) y una sonda temporal por fases:
+
+| Tramo | Tiempo | RSS pico |
+|---|---|---|
+| Proceso vacío de Rust, sin frameworks | 1.4 ms | 1.5 MB |
+| + los frameworks que `ray` enlaza (AppKit, WebKit, MediaPlayer, Foundation, Security, audio…) | +1.6 ms | +8.3 MB |
+| + lo propio de `ray` hasta `ray version` | +0.9 ms | +1.9 MB |
+| + lexer y parser del prelude (1683 líneas, 155 funciones) | +0.8 ms | |
+| + checker (casi todo, el prelude) | +1.1 ms | |
+| + bajada a bytecode | +0.4 ms | |
+| + carga del programa y ejecución | +0.15 ms | |
+| **`ray empty.ray`** | **6.7 ms** | **18.3 MB** (+6.6 MB sobre `ray version`) |
+
+Cada framework por separado, sobre el proceso vacío: CoreFoundation solo, +0.7 ms y +4.3 MB;
+AppKit, +1.2 ms y +7.0 MB; WebKit, +1.3 ms y +7.6 MB; MediaPlayer, +1.4 ms y +7.9 MB.
+
+Entre 1.27.85 y 1.27.135 la VM se movió poco: 6.2 → 6.7 ms y 17.6 → 18.3 MB (el prelude y la
+stdlib crecieron). Los 8.6 ms de `empty` en la corrida completa del banco fueron ruido de esa
+pasada; con el mismo arnés y alternando binarios da 6.9–7.2 frente a 7.3 ms.
+
+Dos palancas, ninguna hecha:
+
+- **Cargar los frameworks al primer uso** (`dlopen` + `dlsym` en `std/ui`, `std/audio`,
+  `std/keychain`, `std/locale` del runtime). Techo: 1.6 ms de 6.7 y 8.3 MB de 18.3. El enlazador
+  actual acepta `-lazy_framework` pero carga igual al arrancar (medido), así que es trabajo a
+  mano, módulo por módulo. **Impacto: ninguno en la superficie; grande en el runtime de macOS.**
+- **No rehacer el prelude en cada arranque**: 2.3 ms (lexer, parser, checker y bytecode) son los
+  mismos en todo programa. Opciones: prelude ya parseado dentro del binario, chequear solo lo
+  alcanzable, o caché en disco del prelude chequeado. **Impacto: ninguno en la superficie;
+  toca el orden de las lowerings por posición del checker.**
+
+### Sin investigar todavía
+
+- **VM, `fibrec` y `wordcount`**: 644 → 729 ms (+13 %) y 141 → 157 ms (+12 %), mientras
+  `treealloc`, `sortnums`, `regex` y `loopsum` mejoran entre un 16 % y un 20 %.
+- **Nativo, `jsonserialize`**: 25.6 → 27.4 ms; sigue por delante de Go y queda detrás de Rust.
+- **`ray check empty.ray`** tarda 22 ms y 31.8 MB, más que ejecutarlo (ya en 1.27.85).
+
+Salvedad de la comparación con octubre: aquella corrida usó un build local del árbol.

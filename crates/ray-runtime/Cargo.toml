@@ -39,6 +39,10 @@ bigint = ["dep:num-bigint", "dep:num-traits", "dep:num-integer"]
 # TextDecoder/TextEncoder; las tablas del WHATWG Encoding Standard). Determinista → oráculo VM↔nativo. Sin feature,
 # `Err` claro.
 charset = ["dep:encoding_rs"]
+# M458 — `std/locale` de la TOOLCHAIN (la VM). El binario nativo NO la activa: el transpilador pega
+# `locale.rs` en el programa que lo usa. Con el módulo siempre compilado, su `#[link]` cargaba
+# CoreFoundation en todo binario nativo de macOS, usara o no `std/locale`.
+locale = []
 # M266 (ray-sublime §96) — secretos en el LLAVERO DEL SISTEMA (`std/keychain`): Keychain Services en macOS
 # (Security.framework), Secret Service por libsecret (dlopen en runtime) en Linux, Credential Manager
 # (advapi32) en Windows. Cero crates, sin headers de build; `RAY_KEYCHAIN_FILE` = archivo plano para tests.

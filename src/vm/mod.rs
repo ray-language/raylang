@@ -213,6 +213,19 @@ fn is_hot(i: &OpCode) -> bool {
         | OpCode::IndexLL(..) | OpCode::IndexLocal(_) | OpCode::Index | OpCode::MakeStruct(_) | OpCode::MakeEnum(..))
 }
 
+/// Copia de un valor para el núcleo caliente: los escalares frecuentes, sin pasar por el
+/// `clone` general (que despacha por tabla sobre la etiqueta).
+#[inline(always)]
+fn hot_dup(v: &HeapValue) -> HeapValue {
+    match v {
+        HeapValue::Int(n) => HeapValue::Int(*n),
+        HeapValue::Float(x) => HeapValue::Float(*x),
+        HeapValue::Bool(b) => HeapValue::Bool(*b),
+        HeapValue::Obj(h) => HeapValue::Obj(*h),
+        other => other.clone(),
+    }
+}
+
 /// El elemento `i` de un arreglo para el núcleo caliente: `None` si no es un arreglo o el
 /// índice cae fuera (el camino general arma el error, e indexa strings y bytes).
 #[inline(always)]
@@ -5702,7 +5715,7 @@ impl<'a> Vm<'a> {
             match instr {
                 OpCode::Constant(idx) => match &consts[*idx] {
                     HeapValue::Bytes(_) => break,
-                    v => cur.stack.push(v.clone()),
+                    v => cur.stack.push(hot_dup(v)),
                 },
                 OpCode::True => cur.stack.push(HeapValue::Bool(true)),
                 OpCode::False => cur.stack.push(HeapValue::Bool(false)),
@@ -5713,19 +5726,19 @@ impl<'a> Vm<'a> {
                     }
                 }
                 OpCode::GetLocal(s) => {
-                    let v = plain!(*s).clone();
+                    let v = hot_dup(plain!(*s));
                     cur.stack.push(v);
                 }
                 OpCode::GetLocalLocal(s, t) => {
-                    let a = plain!(*s).clone();
-                    let b = plain!(*t).clone();
+                    let a = hot_dup(plain!(*s));
+                    let b = hot_dup(plain!(*t));
                     cur.stack.push(a);
                     cur.stack.push(b);
                 }
                 OpCode::GetLocalConst(s, c) => {
-                    let a = plain!(*s).clone();
+                    let a = hot_dup(plain!(*s));
                     cur.stack.push(a);
-                    cur.stack.push(consts[*c].clone());
+                    cur.stack.push(hot_dup(&consts[*c]));
                 }
                 OpCode::SetLocal(s) => {
                     let _ = plain!(*s);
@@ -5743,7 +5756,7 @@ impl<'a> Vm<'a> {
                     if !no_boxing {
                         break;
                     }
-                    let v = plain!(*s).clone();
+                    let v = hot_dup(plain!(*s));
                     cur.locals[base + *d] = Local::Plain(v);
                 }
                 OpCode::Add | OpCode::Sub | OpCode::Mul | OpCode::Div | OpCode::Rem => {

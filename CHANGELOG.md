@@ -6,6 +6,13 @@ Todas las versiones notables de raylang. El formato sigue el espíritu de
 
 ## Sin publicar
 
+- **VM: entre un 7 % y un 50 % más rápida en cómputo**: las instrucciones más frecuentes
+  (locales, aritmética, guardas, llamadas directas y retornos, campos, variantes, índices de
+  arreglo y construcción de structs) corren en un bucle rápido aparte del despacho general.
+  `loopsum` baja de 358 a 180 ms, `fibrec` de 708 a 409, `sortnums` de 103 a 61, `treealloc`
+  de 482 a 334, `regex` de 245 a 208 (PERFORMANCE §32). No cambia ningún comportamiento: los
+  errores salen con el mismo mensaje, posición y traza.
+
 - **TLS — intercambio de claves híbrido post-cuántico por defecto**: en TLS 1.3, cliente y
   servidor negocian `X25519MLKEM768` (X25519 más ML-KEM-768, FIPS 203) cuando el otro lado lo
   habla, y el X25519 de siempre cuando no, sin ida y vuelta extra. Como servidor se sigue el

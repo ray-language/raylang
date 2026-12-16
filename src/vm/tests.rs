@@ -3934,3 +3934,153 @@ fn field_positions_are_resolved_per_struct_only_when_they_differ() {
     "#,
     );
 }
+
+/// PERFORMANCE §32: el núcleo caliente (`run_hot`) ejecuta locales, aritmética y guardas sin
+/// pasar por el bucle general, y se rinde en el caso no común. El resultado debe ser el del
+/// intérprete en los casos que atiende (int, float) y en los que cede (locales capturados,
+/// strings, uint, arreglos), también con el GC en modo estrés (que no entra al núcleo).
+#[test]
+fn hot_core_oracle() {
+    for src in [
+        // Bucle contado entero: IncJump, guardas, ArithStack.
+        "fn main() -> int { var acc = 0; for i in 1..2001 { acc = (acc + i * i) % 1000007; } acc }",
+        // while con guarda local-const, resta y división.
+        "fn main() -> int { var n = 100000; var steps = 0; while (n > 1) { n = n / 2 + n % 2; steps = steps + 1; } steps }",
+        // float: el mismo camino rápido.
+        "fn main() -> int { var x = 0.0; var i = 0; while (i < 1000) { x = x + 0.5 * 2.0; i = i + 1; } x as int }",
+        // Local capturado (boxeado): el núcleo cede en cada lectura y escritura.
+        "fn main() -> int { var total = 0; let add = fn(n: int) { total = total + n; }; for i in 0..500 { add(i); total = total + 1; } total }",
+        // Strings: `+` concatena por el camino general.
+        "fn main() -> int { var s = \"\"; for i in 0..50 { s = s + \"ab\"; } s.len() }",
+        // uint: aritmética con envoltura, fuera del caso común.
+        "fn main() -> int { var x: u8 = 0; for i in 0..300 { x = x + 1; } x as int }",
+        // Anidados con break/continue y comparaciones apiladas.
+        "fn main() -> int { var c = 0; for i in 0..60 { for j in 0..60 { if (j > i) { break; } if ((i + j) % 3 == 0) { continue; } c = c + 1; } } c }",
+        // Bools en la pila: JumpIfFalse sin sacar.
+        "fn main() -> int { var c = 0; for i in 0..200 { if (i % 2 == 0 && i % 3 == 0 || i == 7) { c = c + 1; } } c }",
+    ] {
+        oracle_program(src);
+        oracle_stress(src);
+    }
+}
+
+/// PERFORMANCE §32: un error dentro de un bucle caliente sale del camino general con el mismo
+/// mensaje y la misma posición que sin el núcleo (GC en estrés) y que el intérprete.
+#[test]
+fn hot_core_errors_keep_message_and_position() {
+    for (src, msg) in [
+        ("fn main() -> int {\n  var x = 1;\n  for i in 0..200 {\n    x = x * 3;\n  }\n  x\n}", "arithmetic overflow on int"),
+        ("fn main() -> int {\n  var x = 100;\n  var d = 5;\n  while (d >= 0) {\n    x = x + 10 / d;\n    d = d - 1;\n  }\n  x\n}", "integer division by zero"),
+        ("fn main() -> int {\n  var x = 100;\n  var d = 5;\n  while (d >= 0) {\n    x = x + 10 % d;\n    d = d - 1;\n  }\n  x\n}", "modulo by zero"),
+        ("fn main() -> int {\n  var i = 9223372036854775800;\n  while (true) {\n    i = i + 1;\n  }\n  i\n}", "arithmetic overflow on int"),
+    ] {
+        let tokens = crate::lexer::lex(src).expect("lex ok");
+        let mut prog = crate::parser::parse(tokens).expect("parse ok");
+        crate::checker::check(&mut prog).expect("check ok");
+        let interp = crate::interpreter::run(&prog).expect_err("el intérprete debe errar");
+        let compiled = compile_program(&prog).expect("compila");
+        let hot = run_program(&compiled).expect_err("la VM debe errar");
+        let mut vm = Vm::new(&compiled);
+        vm.cur.heap.stress = true;
+        let general = match vm.run() {
+            Err(e) => e,
+            Ok(_) => panic!("la VM en estrés debe errar: {src}"),
+        };
+        assert_eq!(hot.msg, msg, "{src}");
+        assert_eq!((hot.msg.as_str(), hot.line, hot.col), (general.msg.as_str(), general.line, general.col), "núcleo vs camino general: {src}");
+        assert_eq!((hot.msg.as_str(), hot.line), (interp.msg.as_str(), interp.line), "VM vs intérprete: {src}");
+    }
+}
+
+/// PERFORMANCE §32: las llamadas directas y los retornos dentro del núcleo caliente — recursión,
+/// llamadas con varios argumentos, retorno temprano con operandos pendientes, funciones con
+/// locales capturados (que el núcleo cede) y `?` atravesando marcos.
+#[test]
+fn hot_core_calls_oracle() {
+    for src in [
+        "fn fib(n: int) -> int { if (n < 2) { n } else { fib(n - 1) + fib(n - 2) } } fn main() -> int { fib(20) }",
+        "fn mix(a: int, b: int, c: int) -> int { let t = a * b; t - c } fn main() -> int { var s = 0; for i in 0..300 { s = s + mix(i, i + 1, 3); } s }",
+        "fn pick(n: int) -> int { if (n % 3 == 0) { return n * 2; } if (n % 5 == 0) { return 1 + pick(n - 1); } n } fn main() -> int { var s = 0; for i in 0..200 { s = s + 1 + pick(i); } s }",
+        "fn counter(n: int) -> int { var c = 0; let bump = fn() { c = c + 1; }; for i in 0..n { bump(); } c } fn main() -> int { var s = 0; for i in 0..40 { s = s + counter(i); } s }",
+        "fn half(n: int) -> Result<int, string> { if (n % 2 == 0) { Result.Ok(n / 2) } else { Result.Err(\"odd\") } } fn quarter(n: int) -> Result<int, string> { let h = half(n)?; half(h) } fn main() -> int { var s = 0; for i in 0..100 { s = s + 1 + match (quarter(i)) { Result.Ok(v) => v, Result.Err(_) => 0 - 1 }; } s }",
+        "fn even(n: int) -> bool { if (n == 0) { true } else { odd(n - 1) } } fn odd(n: int) -> bool { if (n == 0) { false } else { even(n - 1) } } fn main() -> int { var c = 0; for i in 0..60 { if (even(i)) { c = c + 1; } } c }",
+    ] {
+        oracle_program(src);
+        oracle_stress(src);
+    }
+}
+
+/// PERFORMANCE §32: un error dentro de una función llamada desde el núcleo caliente conserva la
+/// traza de llamadas (cada marco con la posición de su llamada en vuelo), y el desborde de la
+/// pila de marcos se ve a la misma profundidad.
+#[test]
+fn hot_core_calls_keep_trace_and_depth_limit() {
+    let run_both = |src: &str| {
+        let tokens = crate::lexer::lex(src).expect("lex ok");
+        let mut prog = crate::parser::parse(tokens).expect("parse ok");
+        crate::checker::check(&mut prog).expect("check ok");
+        let compiled = compile_program(&prog).expect("compila");
+        let hot = run_program(&compiled).expect_err("la VM debe errar");
+        let mut vm = Vm::new(&compiled);
+        vm.cur.heap.stress = true;
+        let general = match vm.run() {
+            Err(e) => e,
+            Ok(_) => panic!("la VM en estrés debe errar: {src}"),
+        };
+        (hot, general)
+    };
+    let (hot, general) = run_both("fn inv(n: int) -> int {\n  100 / n\n}\nfn walk(n: int) -> int {\n  if (n < 0) { 0 } else { inv(n) + walk(n - 1) }\n}\nfn main() -> int {\n  walk(5)\n}");
+    assert_eq!(hot.msg, "integer division by zero");
+    assert_eq!((hot.line, hot.col), (general.line, general.col));
+    let shape = |e: &RuntimeError| e.trace.iter().map(|t| (t.name.clone(), t.line, t.col)).collect::<Vec<_>>();
+    assert_eq!(shape(&hot), shape(&general));
+    assert!(hot.trace.len() >= 7, "traza: {:?}", shape(&hot));
+
+    let (hot, general) = run_both("fn down(n: int) -> int {\n  1 + down(n + 1)\n}\nfn main() -> int {\n  down(0)\n}");
+    assert_eq!(hot.msg, general.msg);
+    assert_eq!(hot.trace.len(), general.trace.len());
+}
+
+/// PERFORMANCE §32: las lecturas del heap y la construcción de structs y variantes dentro del
+/// núcleo caliente — campos, `match` sobre variantes, índices de arreglos de int, float y
+/// genéricos, y árboles que reservan en un bucle (el GC se dispara desde la cabecera).
+#[test]
+fn hot_core_heap_oracle() {
+    for src in [
+        "struct P { x: int, y: int } fn main() -> int { var s = 0; for i in 0..400 { let p = P { x: i, y: i * 2 }; s = s + p.x + p.y; } s }",
+        "enum Shape { Dot, Sq(int), Rect(int, int) } fn area(s: Shape) -> int { match (s) { Shape.Dot => 0, Shape.Sq(n) => n * n, Shape.Rect(w, h) => w * h } } fn main() -> int { var t = 0; for i in 0..300 { t = t + area(Shape.Sq(i)) + area(Shape.Rect(i, 2)) + area(Shape.Dot); } t }",
+        "struct Node { left: Option<Node>, right: Option<Node> } fn make(d: int) -> Option<Node> { if (d == 0) { Option.None } else { Option.Some(Node { left: make(d - 1), right: make(d - 1) }) } } fn count(n: Option<Node>) -> int { match (n) { Option.None => 0, Option.Some(node) => 1 + count(node.left) + count(node.right) } } fn main() -> int { var t = 0; for i in 0..20 { t = t + count(make(8)); } t }",
+        "fn main() -> int { let a = [5, 3, 8, 1, 9, 2]; var s = 0; for i in 0..6 { for j in 0..6 { if (a[i] < a[j]) { s = s + a[i] * a[j]; } } } s }",
+        "fn main() -> int { let a = [1.5, 2.5, 3.0]; var s = 0.0; for k in 0..300 { s = s + a[k % 3]; } s as int }",
+        "fn main() -> int { let words = [\"a\", \"bb\", \"ccc\"]; var s = 0; for k in 0..90 { s = s + words[k % 3].len(); } s }",
+        "struct Acc { total: int } fn main() -> int { var all: [Acc] = []; for i in 0..200 { all.push(Acc { total: i }); } var s = 0; for i in 0..200 { s = s + all[i].total; } s }",
+    ] {
+        oracle_program(src);
+        oracle_stress(src);
+    }
+}
+
+/// PERFORMANCE §32: un índice fuera de rango dentro de un bucle caliente sale del camino
+/// general con el mismo mensaje y posición.
+#[test]
+fn hot_core_index_out_of_range_keeps_message_and_position() {
+    for src in [
+        "fn main() -> int {\n  let a = [1, 2, 3];\n  var s = 0;\n  for i in 0..5 {\n    s = s + a[i];\n  }\n  s\n}",
+        "fn main() -> int {\n  let a = [1, 2, 3];\n  var s = 0;\n  var i = 2;\n  while (true) {\n    s = s + a[i];\n    i = i - 1;\n  }\n  s\n}",
+    ] {
+        let tokens = crate::lexer::lex(src).expect("lex ok");
+        let mut prog = crate::parser::parse(tokens).expect("parse ok");
+        crate::checker::check(&mut prog).expect("check ok");
+        let interp = crate::interpreter::run(&prog).expect_err("el intérprete debe errar");
+        let compiled = compile_program(&prog).expect("compila");
+        let hot = run_program(&compiled).expect_err("la VM debe errar");
+        let mut vm = Vm::new(&compiled);
+        vm.cur.heap.stress = true;
+        let general = match vm.run() {
+            Err(e) => e,
+            Ok(_) => panic!("la VM en estrés debe errar: {src}"),
+        };
+        assert_eq!((hot.msg.as_str(), hot.line, hot.col), (general.msg.as_str(), general.line, general.col), "{src}");
+        assert_eq!((hot.msg.as_str(), hot.line), (interp.msg.as_str(), interp.line), "{src}");
+    }
+}

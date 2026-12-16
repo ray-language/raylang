@@ -119,6 +119,10 @@ fn program_uses_spawn(program: &CompiledProgram) -> bool {
 /// M330 D1: saltos hacia atrás entre consultas de la parada cooperativa (ver `Vm::backedges`).
 const STOP_CHECK_BACKEDGES: u32 = 4096;
 
+/// Llamadas que el núcleo caliente (`Vm::run_hot`) encadena antes de volver a la cabecera del
+/// bucle general, que es donde se ve la parada pedida por otro worker.
+const HOT_CALL_BUDGET: u32 = 4096;
+
 #[derive(Clone, Copy)]
 struct ProgRef<'a>(&'a CompiledProgram);
 // SAFETY: el programa es inmutable durante la ejecución y sus constantes sólo se leen (sin tocar refcounts
@@ -189,6 +193,50 @@ pub fn run(chunk: &Chunk) -> Result<Value, RuntimeError> {
         field_pos: Vec::new(),
     };
     run_program(&program)
+}
+
+/// El conjunto caliente del núcleo (`Vm::run_hot`): las instrucciones que mueven valores entre
+/// locales y pila, la aritmética y las guardas. Ninguna reserva en el heap del GC, llama ni
+/// conmuta de fibra.
+#[inline(always)]
+fn is_hot(i: &OpCode) -> bool {
+    matches!(i, OpCode::Constant(_) | OpCode::True | OpCode::False | OpCode::Unit | OpCode::Pop
+        | OpCode::GetLocal(_) | OpCode::GetLocalLocal(..) | OpCode::GetLocalConst(..) | OpCode::SetLocal(_)
+        | OpCode::InitLocal(_) | OpCode::CopyLocal(..)
+        | OpCode::Add | OpCode::Sub | OpCode::Mul | OpCode::Div | OpCode::Rem
+        | OpCode::Arith(..) | OpCode::ArithSet(..) | OpCode::ArithStack(..)
+        | OpCode::AddLocalConst(..) | OpCode::SubLocalConst(..) | OpCode::IncLocalConst(..) | OpCode::IncJump(..)
+        | OpCode::Jump(_) | OpCode::JumpIfFalse(_) | OpCode::CmpJump(..) | OpCode::CmpJumpSrc(..)
+        | OpCode::GetLocalConstCmpJump(..) | OpCode::LocalLocalCmpJump(..)
+        | OpCode::Call(..) | OpCode::Return | OpCode::ReturnLocal(_)
+        | OpCode::LocalTagJump(..) | OpCode::LocalField(..) | OpCode::EnumFieldToLocal(..) | OpCode::GetEnumField(_)
+        | OpCode::IndexLL(..) | OpCode::IndexLocal(_) | OpCode::Index | OpCode::MakeStruct(_) | OpCode::MakeEnum(..))
+}
+
+/// Copia de un valor para el núcleo caliente: los escalares frecuentes, sin pasar por el
+/// `clone` general (que despacha por tabla sobre la etiqueta).
+#[inline(always)]
+fn hot_dup(v: &HeapValue) -> HeapValue {
+    match v {
+        HeapValue::Int(n) => HeapValue::Int(*n),
+        HeapValue::Float(x) => HeapValue::Float(*x),
+        HeapValue::Bool(b) => HeapValue::Bool(*b),
+        HeapValue::Obj(h) => HeapValue::Obj(*h),
+        other => other.clone(),
+    }
+}
+
+/// El elemento `i` de un arreglo para el núcleo caliente: `None` si no es un arreglo o el
+/// índice cae fuera (el camino general arma el error, e indexa strings y bytes).
+#[inline(always)]
+fn hot_element(obj: &Obj, i: i64) -> Option<HeapValue> {
+    let i = usize::try_from(i).ok()?;
+    match obj {
+        Obj::IntArray(v) => v.get(i).map(|n| HeapValue::Int(*n)),
+        Obj::FloatArray(v) => v.get(i).map(|x| HeapValue::Float(*x)),
+        Obj::Array(v) => v.get(i).cloned(),
+        _ => None,
+    }
 }
 
 /// El caso común de una comparación: dos `int` o dos `float` (IEEE, como el camino general).
@@ -540,6 +588,13 @@ impl<'a> Vm<'a> {
             // La instrucción se toma PRESTADA del programa (Opt.1: sin clonar). `instr` vive lo que
             // `program` (toda la VM), así que no estorba a las mutaciones de `self` del cuerpo.
             let instr = &code[ip];
+            // Núcleo caliente (PERFORMANCE §32): una instrucción del conjunto caliente entra al
+            // bucle rápido, que sigue mientras el caso sea el común. Si no avanzó, la ejecuta el
+            // camino general. Con fuel o con el GC en modo estrés no se entra: ambos cuentan
+            // instrucción a instrucción.
+            if is_hot(instr) && self.fuel == u64::MAX && !self.cur.heap.stress && self.run_hot(fi, base, func, ip) {
+                continue;
+            }
             self.cur.frames[fi].ip = ip + 1; // avance por defecto; los saltos lo cambian
 
             // M12.3: ejecutamos la instrucción dentro de un cierre que devuelve `Ok(Some(v))` (fin del
@@ -5605,6 +5660,410 @@ impl<'a> Vm<'a> {
     /// FFI (M41): la llamada a una función C, con sus callbacks (IDEAS §131). Vive fuera de
     /// `exec_instr` a propósito: es código frío y grande, y dentro del despacho empeoraba el
     /// bucle caliente de todos los programas (PERFORMANCE §31).
+    /// Núcleo caliente: ejecuta instrucciones del conjunto caliente desde `ip` mientras el caso
+    /// sea el común (locales sin boxear, int/float) y devuelve el `ip` donde se rinde. Una
+    /// instrucción que se rinde NO ha tocado nada: el camino general la ejecuta entera (y arma
+    /// el error con su posición si lo hay).
+    #[inline(never)]
+    fn run_hot(&mut self, mut fi: usize, base: usize, mut func: usize, mut ip: usize) -> bool {
+        use crate::bytecode::Src;
+        let program = self.program;
+        let entry_ip = ip;
+        // ¿Cambió el marco en curso (llamada o retorno)? Entonces lo que el bucle general leyó
+        // antes de entrar ya no vale, aunque el `ip` coincida.
+        let mut switched = false;
+        // Llamadas que quedan antes de volver a la cabecera del bucle general (parada entre
+        // workers, GC): una recursión sin saltos atrás no pasa por `backedges`.
+        let mut calls = HOT_CALL_BUDGET;
+        let cur = &mut self.cur;
+        let mut next_base = base;
+        // Un giro del bucle exterior por marco: lo que depende de la función en curso queda
+        // fijo dentro del interior (que es el caliente), y `Call`/`Return` vuelven aquí.
+        'frame: loop {
+            let f = &program.functions[func];
+            let code = &f.chunk.code[..];
+            let consts = &f.consts[..];
+            let no_boxing = !f.has_captured;
+            let base = next_base;
+        macro_rules! plain {
+            ($slot:expr) => {
+                match &cur.locals[base + $slot] {
+                    Local::Plain(v) => v,
+                    Local::Boxed(_) => break,
+                }
+            };
+        }
+        macro_rules! src {
+            ($s:expr) => {
+                match $s {
+                    Src::Local(slot) => plain!(*slot),
+                    Src::Const(c) => &consts[*c],
+                }
+            };
+        }
+        macro_rules! back {
+            () => {
+                // El salto atrás que toca consultar la parada lo hace el camino general.
+                if self.backedges == 1 {
+                    break;
+                }
+                self.backedges -= 1;
+            };
+        }
+        loop {
+            let Some(instr) = code.get(ip) else { break };
+            match instr {
+                OpCode::Constant(idx) => match &consts[*idx] {
+                    HeapValue::Bytes(_) => break,
+                    v => cur.stack.push(hot_dup(v)),
+                },
+                OpCode::True => cur.stack.push(HeapValue::Bool(true)),
+                OpCode::False => cur.stack.push(HeapValue::Bool(false)),
+                OpCode::Unit => cur.stack.push(HeapValue::Unit),
+                OpCode::Pop => {
+                    if cur.stack.pop().is_none() {
+                        break;
+                    }
+                }
+                OpCode::GetLocal(s) => {
+                    let v = hot_dup(plain!(*s));
+                    cur.stack.push(v);
+                }
+                OpCode::GetLocalLocal(s, t) => {
+                    let a = hot_dup(plain!(*s));
+                    let b = hot_dup(plain!(*t));
+                    cur.stack.push(a);
+                    cur.stack.push(b);
+                }
+                OpCode::GetLocalConst(s, c) => {
+                    let a = hot_dup(plain!(*s));
+                    cur.stack.push(a);
+                    cur.stack.push(hot_dup(&consts[*c]));
+                }
+                OpCode::SetLocal(s) => {
+                    let _ = plain!(*s);
+                    let Some(v) = cur.stack.pop() else { break };
+                    cur.locals[base + *s] = Local::Plain(v);
+                }
+                OpCode::InitLocal(s) => {
+                    if !no_boxing {
+                        break;
+                    }
+                    let Some(v) = cur.stack.pop() else { break };
+                    cur.locals[base + *s] = Local::Plain(v);
+                }
+                OpCode::CopyLocal(s, d) => {
+                    if !no_boxing {
+                        break;
+                    }
+                    let v = hot_dup(plain!(*s));
+                    cur.locals[base + *d] = Local::Plain(v);
+                }
+                OpCode::Add | OpCode::Sub | OpCode::Mul | OpCode::Div | OpCode::Rem => {
+                    let op = match instr {
+                        OpCode::Add => crate::bytecode::ArithOp::Add,
+                        OpCode::Sub => crate::bytecode::ArithOp::Sub,
+                        OpCode::Mul => crate::bytecode::ArithOp::Mul,
+                        OpCode::Div => crate::bytecode::ArithOp::Div,
+                        _ => crate::bytecode::ArithOp::Rem,
+                    };
+                    let n = cur.stack.len();
+                    if n < 2 {
+                        break;
+                    }
+                    match arith_fast(op, &cur.stack[n - 2], &cur.stack[n - 1]) {
+                        Some(Ok(v)) => {
+                            cur.stack.truncate(n - 1);
+                            cur.stack[n - 2] = v;
+                        }
+                        _ => break,
+                    }
+                }
+                OpCode::Arith(op, a, b) => match arith_fast(*op, src!(a), src!(b)) {
+                    Some(Ok(v)) => cur.stack.push(v),
+                    _ => break,
+                },
+                OpCode::ArithSet(op, a, b, dst) => {
+                    let _ = plain!(*dst);
+                    match arith_fast(*op, src!(a), src!(b)) {
+                        Some(Ok(v)) => cur.locals[base + *dst] = Local::Plain(v),
+                        _ => break,
+                    }
+                }
+                OpCode::ArithStack(op, b) => {
+                    let r = src!(b);
+                    let Some(l) = cur.stack.last_mut() else { break };
+                    match arith_fast(*op, l, r) {
+                        Some(Ok(v)) => *l = v,
+                        _ => break,
+                    }
+                }
+                OpCode::AddLocalConst(s, c) => match (plain!(*s), &consts[*c]) {
+                    (HeapValue::Int(a), HeapValue::Int(b)) => match a.checked_add(*b) {
+                        Some(r) => cur.stack.push(HeapValue::Int(r)),
+                        None => break,
+                    },
+                    _ => break,
+                },
+                OpCode::SubLocalConst(s, c) => match (plain!(*s), &consts[*c]) {
+                    (HeapValue::Int(a), HeapValue::Int(b)) => match a.checked_sub(*b) {
+                        Some(r) => cur.stack.push(HeapValue::Int(r)),
+                        None => break,
+                    },
+                    _ => break,
+                },
+                OpCode::IncLocalConst(s, c) => match (plain!(*s), &consts[*c]) {
+                    (HeapValue::Int(a), HeapValue::Int(b)) => match a.checked_add(*b) {
+                        Some(r) => cur.locals[base + *s] = Local::Plain(HeapValue::Int(r)),
+                        None => break,
+                    },
+                    _ => break,
+                },
+                OpCode::IncJump(s, c, target) => match (plain!(*s), &consts[*c]) {
+                    (HeapValue::Int(a), HeapValue::Int(b)) => match a.checked_add(*b) {
+                        Some(r) => {
+                            back!();
+                            cur.locals[base + *s] = Local::Plain(HeapValue::Int(r));
+                            ip = *target;
+                            continue;
+                        }
+                        None => break,
+                    },
+                    _ => break,
+                },
+                OpCode::Jump(target) => {
+                    if *target < ip {
+                        back!();
+                    }
+                    ip = *target;
+                    continue;
+                }
+                OpCode::JumpIfFalse(target) => match cur.stack.last() {
+                    Some(HeapValue::Bool(false)) => {
+                        ip = *target;
+                        continue;
+                    }
+                    Some(_) => {}
+                    None => break,
+                },
+                OpCode::CmpJump(op, target) => {
+                    let n = cur.stack.len();
+                    if n < 2 {
+                        break;
+                    }
+                    match cmp_fast(*op, &cur.stack[n - 2], &cur.stack[n - 1]) {
+                        Some(res) => {
+                            cur.stack.truncate(n - 2);
+                            if !res {
+                                ip = *target;
+                                continue;
+                            }
+                        }
+                        None => break,
+                    }
+                }
+                OpCode::CmpJumpSrc(op, b, target) => {
+                    let r = src!(b);
+                    let Some(l) = cur.stack.last() else { break };
+                    match cmp_fast(*op, l, r) {
+                        Some(res) => {
+                            cur.stack.pop();
+                            if !res {
+                                ip = *target;
+                                continue;
+                            }
+                        }
+                        None => break,
+                    }
+                }
+                OpCode::GetLocalConstCmpJump(s, c, op, target) => match cmp_fast(*op, plain!(*s), &consts[*c]) {
+                    Some(true) => {}
+                    Some(false) => {
+                        ip = *target;
+                        continue;
+                    }
+                    None => break,
+                },
+                OpCode::LocalLocalCmpJump(a, b, op, target) => match cmp_fast(*op, plain!(*a), plain!(*b)) {
+                    Some(true) => {}
+                    Some(false) => {
+                        ip = *target;
+                        continue;
+                    }
+                    None => break,
+                },
+                // Lecturas del heap del GC (no reservan): la variante de un enum, un campo de
+                // struct, el payload de una variante y el elemento de un arreglo dentro de rango.
+                OpCode::LocalTagJump(slot, tag, target) => match plain!(*slot) {
+                    HeapValue::Obj(h) => match cur.heap.get(*h) {
+                        Obj::Enum(e) => {
+                            if e.tag as usize != *tag {
+                                ip = *target;
+                                continue;
+                            }
+                        }
+                        _ => break,
+                    },
+                    _ => break,
+                },
+                OpCode::LocalField(slot, id) => match plain!(*slot) {
+                    HeapValue::Obj(h) => match cur.heap.get(*h) {
+                        Obj::Struct(st) => {
+                            let v = st.fields[program.field_at(*id, st.struct_idx)].clone();
+                            cur.stack.push(v);
+                        }
+                        _ => break,
+                    },
+                    _ => break,
+                },
+                OpCode::EnumFieldToLocal(src, i, dst) => {
+                    if !no_boxing {
+                        break;
+                    }
+                    let v = match plain!(*src) {
+                        HeapValue::Obj(h) => match cur.heap.get(*h) {
+                            Obj::Enum(e) => e.payload[*i].clone(),
+                            _ => break,
+                        },
+                        _ => break,
+                    };
+                    cur.locals[base + *dst] = Local::Plain(v);
+                }
+                OpCode::GetEnumField(i) => {
+                    let v = match cur.stack.last() {
+                        Some(HeapValue::Obj(h)) => match cur.heap.get(*h) {
+                            Obj::Enum(e) => e.payload[*i].clone(),
+                            _ => break,
+                        },
+                        _ => break,
+                    };
+                    let n = cur.stack.len();
+                    cur.stack[n - 1] = v;
+                }
+                OpCode::IndexLL(s, t) => {
+                    let (HeapValue::Obj(h), HeapValue::Int(i)) = (plain!(*s), plain!(*t)) else { break };
+                    let Some(v) = hot_element(cur.heap.get(*h), *i) else { break };
+                    cur.stack.push(v);
+                }
+                OpCode::IndexLocal(t) => {
+                    let (Some(HeapValue::Obj(h)), HeapValue::Int(i)) = (cur.stack.last(), plain!(*t)) else { break };
+                    let Some(v) = hot_element(cur.heap.get(*h), *i) else { break };
+                    let n = cur.stack.len();
+                    cur.stack[n - 1] = v;
+                }
+                OpCode::Index => {
+                    let n = cur.stack.len();
+                    if n < 2 {
+                        break;
+                    }
+                    let (HeapValue::Obj(h), HeapValue::Int(i)) = (&cur.stack[n - 2], &cur.stack[n - 1]) else { break };
+                    let Some(v) = hot_element(cur.heap.get(*h), *i) else { break };
+                    cur.stack.truncate(n - 1);
+                    cur.stack[n - 2] = v;
+                }
+                // Construcción de struct y de variante con payload: reservan, así que al terminar
+                // se consulta el disparo del GC y, si toca, se vuelve a la cabecera (el punto seguro).
+                OpCode::MakeStruct(idx) => {
+                    let arity = program.structs[*idx].fields.len();
+                    let n = cur.stack.len();
+                    if n < arity {
+                        break;
+                    }
+                    let fields: Vec<HeapValue> = cur.stack.drain(n - arity..).collect();
+                    let h = cur.heap.allocate(Obj::Struct(VmStruct { struct_idx: *idx, fields }));
+                    cur.stack.push(HeapValue::Obj(h));
+                    if cur.heap.should_collect() {
+                        ip += 1;
+                        switched = true;
+                        break;
+                    }
+                }
+                OpCode::MakeEnum(enum_id, tag) => {
+                    let arity = program.enums[*enum_id].variants[*tag].arity;
+                    let n = cur.stack.len();
+                    if n < arity {
+                        break;
+                    }
+                    if arity == 0 {
+                        // TA4: la variante sin payload es un objeto canónico por fibra; crearlo
+                        // la primera vez es del camino general.
+                        let Some(&h) = cur.unit_enums.get(&(*enum_id as u32, *tag as u32)) else { break };
+                        cur.stack.push(HeapValue::Obj(h));
+                    } else {
+                        let payload: Vec<HeapValue> = cur.stack.drain(n - arity..).collect();
+                        let h = cur.heap.allocate(Obj::Enum(VmEnum { enum_id: *enum_id as u32, tag: *tag as u32, payload }));
+                        cur.stack.push(HeapValue::Obj(h));
+                        if cur.heap.should_collect() {
+                            ip += 1;
+                            switched = true;
+                            break;
+                        }
+                    }
+                }
+                // Llamada directa a una función sin locales capturados: abre el marco y sigue
+                // en ella sin salir del núcleo.
+                OpCode::Call(idx, argc) => {
+                    let callee = &program.functions[*idx];
+                    let n = cur.stack.len();
+                    if callee.has_captured || calls == 0 || n < *argc || cur.frames.len() >= max_frames() || profile::enabled() {
+                        break;
+                    }
+                    calls -= 1;
+                    let nbase = cur.locals.len();
+                    cur.locals.resize_with(nbase + callee.num_locals, || Local::Plain(HeapValue::Unit));
+                    for i in (0..*argc).rev() {
+                        if let Some(v) = cur.stack.pop() {
+                            cur.locals[nbase + i] = Local::Plain(v);
+                        }
+                    }
+                    cur.frames[fi].ip = ip + 1;
+                    cur.frames.push(CallFrame { function: *idx, ip: 0, locals_base: nbase, upvalues: Vec::new(), stack_base: n - *argc });
+                    fi += 1;
+                    func = *idx;
+                    next_base = nbase;
+                    ip = 0;
+                    switched = true;
+                    continue 'frame;
+                }
+                // Retorno a un llamador de la misma fibra, sin `try_call` en vuelo: cierra el
+                // marco y sigue en el llamador. El fin de la fibra, el de un callback de la FFI
+                // y el cierre de un `try_call` son del camino general.
+                OpCode::Return | OpCode::ReturnLocal(_) => {
+                    if fi == 0 || fi <= cur.floor || !cur.try_markers.is_empty() || profile::enabled() {
+                        break;
+                    }
+                    let result = match instr {
+                        OpCode::ReturnLocal(slot) => match &mut cur.locals[base + *slot] {
+                            Local::Plain(v) => std::mem::replace(v, HeapValue::Unit),
+                            Local::Boxed(_) => break,
+                        },
+                        _ => match cur.stack.pop() {
+                            Some(v) => v,
+                            None => break,
+                        },
+                    };
+                    let Some(frame) = cur.frames.pop() else { break };
+                    cur.stack.truncate(frame.stack_base);
+                    cur.locals.truncate(frame.locals_base);
+                    cur.stack.push(result);
+                    fi -= 1;
+                    let caller = &cur.frames[fi];
+                    ip = caller.ip;
+                    next_base = caller.locals_base;
+                    func = caller.function;
+                    switched = true;
+                    continue 'frame;
+                }
+                _ => break,
+            }
+            ip += 1;
+        }
+        break;
+        }
+        cur.frames[fi].ip = ip;
+        switched || ip != entry_ip
+    }
+
     #[inline(never)]
     fn call_extern(&mut self, idx: usize, argc: usize, func: usize, ip: usize) -> Result<(), RuntimeError> {
         let program = self.program;

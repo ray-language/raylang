@@ -6,6 +6,13 @@ Todas las versiones notables de raylang. El formato sigue el espíritu de
 
 ## Sin publicar
 
+- **VM: entre un 7 % y un 50 % más rápida en cómputo**: las instrucciones más frecuentes
+  (locales, aritmética, guardas, llamadas directas y retornos, campos, variantes, índices de
+  arreglo y construcción de structs) corren en un bucle rápido aparte del despacho general.
+  `loopsum` baja de 358 a 180 ms, `fibrec` de 708 a 409, `sortnums` de 103 a 61, `treealloc`
+  de 482 a 334, `regex` de 245 a 208 (PERFORMANCE §32). No cambia ningún comportamiento: los
+  errores salen con el mismo mensaje, posición y traza.
+
 - **VM: recupera parte de lo que perdió en la 1.27.112**: los callbacks de la FFI dejaron
   dentro del bucle de despacho un código que, con las versiones recientes de Rust con que se
   compilan las releases, frenaba todos los programas entre un 7 % y un 14 %. Fuera de línea,

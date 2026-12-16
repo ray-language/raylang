@@ -3232,3 +3232,96 @@ compilador: la primera pregunta ante una regresión de la VM es con qué `rustc`
 (`strings ray | grep -o '/rustc/[0-9a-f]*'`). Y `exec_instr` no admite brazos fríos y grandes
 dentro: van fuera de línea.
 
+## 32. El núcleo caliente de la VM (dic 2026): un bucle rápido aparte del despacho general
+
+**El punto de partida.** En el banco políglota la VM iba 5× por detrás de Lua en `loopsum` y
+3× en `fibrec`. Antes de tocar nada se contó qué ejecuta el procesador (`/usr/bin/time -l` da
+instrucciones retiradas y ciclos; una traza paso a paso con lldb las atribuye a líneas):
+
+- `loopsum` ejecuta 123 instrucciones de máquina por instrucción de bytecode y `fibrec` 145.
+  Lua hace la vuelta entera de `loopsum` con 140; raylang, con 866.
+- El procesador va a 6,7 instrucciones por ciclo: no hay fallos de caché ni de predicción que
+  arreglar. Solo se gana ejecutando menos instrucciones.
+- Una `Add` son ~135: ~45 de cabecera del bucle (parada, error pendiente, GC, marco, fuel,
+  límites), 7 de despacho y ~60 de cuerpo (operandos que pasan por memoria, un segundo salto
+  por tabla para el operador, comprobaciones de drop). `Call` son 203 y `Return` 197.
+- `exec_instr` es una sola función con ~300 brazos y un marco de pila de más de 8 KB; `OpCode`
+  ocupa 56 bytes, `HeapValue` 24, `CallFrame` 56.
+
+**Lo que no sirvió.** Saltarse la cabecera en las instrucciones puras, dentro de la función
+actual (un bucle interior en `run_loop`): `loopsum` 358 → 375 ms. El compilador devuelve lo
+ahorrado en guardado y recarga de registros alrededor de `exec_instr`. Es la misma conclusión
+de las pasadas anteriores (§29): dentro de la función grande, retocar la forma del bucle no
+rinde.
+
+**Lo que sí.** Un bucle pequeño en una función APARTE (`Vm::run_hot`) para el conjunto
+caliente, elegido con el histograma de opcodes de los diez programas: cargas y escrituras de
+locales, constantes, aritmética, guardas y saltos (~25 instrucciones), más `Call` directa y
+`Return`. Las reglas:
+
+- Entra solo si la instrucción en curso es del conjunto (`is_hot`, una prueba de máscara). Sin
+  esa compuerta el prototipo ganaba en `loopsum` y perdía entre un 7 % y un 40 % en el resto:
+  cada instrucción lenta pagaba una entrada fallida.
+- Atiende el caso común (locales sin boxear, dos `int` o dos `float`) y **se rinde sin haber
+  tocado nada** en cualquier otro: local capturado, strings, uint, desborde, división por cero.
+  El camino general ejecuta esa instrucción entera y arma el error con su posición.
+- Lo que depende de la función en curso es inmutable dentro del bucle interior; `Call` y
+  `Return` dan un giro al exterior. Con todo mutable en un solo bucle, añadir las llamadas
+  empeoraba los bucles simples (`loopsum` 196 → 217 ms).
+- Los argumentos de una llamada se mueven uno a uno (`pop`); con `extend(drain)` `fibrec`
+  quedaba en 480 ms y así en 410.
+- No entra con fuel ni con el GC en modo estrés (ambos cuentan instrucción a instrucción). El
+  salto atrás que toca consultar la parada cooperativa lo hace el camino general, y cada 4096
+  llamadas encadenadas el núcleo vuelve a la cabecera, donde se ve la parada de otro worker.
+- El fin de la fibra, el de un callback de la FFI, el cierre de un `try_call`, el perfilador
+  y el límite de marcos siguen en el camino general.
+
+**Segundo paso: el heap.** Entran también la prueba de variante, el campo de struct, el
+payload de una variante, el índice de un arreglo dentro de rango y la construcción de structs
+y variantes con payload. Tras reservar se consulta el disparo del GC y, si toca, se vuelve a
+la cabecera (el punto seguro). `treealloc` 430 → 341 ms, `sortnums` 74 → 61, `matrixmul`
+15.5 → 13.7, `logparse` 65 → 60, `regex` 228 → 208. `jsonserialize` devuelve parte (77 → 84)
+con las mismas instrucciones retiradas: es colocación del código, no trabajo nuevo.
+
+**Medición final** (mediana de 9 corridas, ms, Rust 1.100.1, máquina con carga ~5):
+
+| Programa | main | llamadas y locales | + heap | Cambio sobre main |
+|---|---|---|---|---|
+| `loopsum` | 357.6 | 189.0 | 179.5 | −50 % |
+| `fibrec` | 707.8 | 424.4 | 408.9 | −42 % |
+| `sortnums` | 103.4 | 75.0 | 61.3 | −41 % |
+| `treealloc` | 482.0 | 447.8 | 334.4 | −31 % |
+| `matrixmul` | 17.9 | 15.9 | 14.0 | −22 % |
+| `logparse` | 76.9 | 66.9 | 61.8 | −20 % |
+| `regex` | 244.9 | 245.2 | 207.8 | −15 % |
+| `jsondeserialize` | 280.5 | 246.1 | 250.3 | −11 % |
+| `wordcount` | 154.7 | 142.1 | 144.3 | −7 % |
+| `jsonserialize` | 91.2 | 77.9 | 85.1 | −7 % |
+
+El arranque no cambia (un programa vacío: 77,5 → 77,8 millones de instrucciones, 18,4 MB), la
+memoria pico de `treealloc` tampoco (55 MB) y el binario crece unos 30 KB.
+
+**Lo que se probó después y no rindió** (dentro del núcleo, sobre lo anterior):
+
+| Variante | Resultado |
+|---|---|
+| Copia rápida de escalares en las cargas (sin el `clone` general, que despacha por tabla) | −1 % a −4 %; se queda |
+| La ventana de locales del marco como rebanada, una vez por giro | sin cambio; fuera |
+| Locales y `push` sin comprobación de límites (`unsafe`, prototipo) | −17 % de instrucciones en `loopsum`, 0 % de tiempo; fuera |
+
+La última es la que orienta lo siguiente: quitando comprobaciones baja el número de
+instrucciones y el tiempo no se mueve. Dentro del núcleo el límite ya no es la cantidad de
+código sino la **latencia**: cada operando pasa por la pila de operandos (escribir y volver a
+leer de memoria), y eso encadena la dependencia de una vuelta con la siguiente. No hace falta
+`unsafe`. Comprobado a mano: el mismo bucle de `loopsum` escrito con temporales
+(`t = i * i; t = acc + t; acc = t % M`), que el compilador ya baja a instrucciones con
+operandos direccionados, tarda 138 ms en vez de 185 con la misma VM.
+
+**Lo que queda** (IDEAS): que el compilador baje las expresiones a instrucciones de tres
+direcciones con temporales en locales, en vez de pasar por la pila (−25 % en el bucle de
+prueba); opcodes tipados desde el checker; bytecode compacto. Lua hace la vuelta de `loopsum`
+en 76 ms.
+
+**Lección.** Contar instrucciones retiradas antes de perfilar por tiempo: decía desde el
+primer minuto que el problema era de cantidad de código y no de latencia. Y una optimización
+del despacho que no rinde dentro de la función grande puede rendir el doble fuera de ella.

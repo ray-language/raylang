@@ -87,14 +87,17 @@ hash y construir respuestas — ejercita la **stdlib**, no la aritmética.
 > variante compite motor contra motor. La Pike VM escrita en raylang (la implementación de
 > referencia) sigue siendo el motor del intérprete (`--interp`) y de los builds slim.
 
-## Resultados (27 oct 2026 — M3 Pro, 1.27.85, mediana de 10 corridas, 5 de calentamiento)
+## Resultados (16 dic 2026 — M3 Pro, 1.27.137, mediana de 10 corridas, 5 de calentamiento)
 
 > Corrida archivada completa (export de `bench.py --export-md`, todas las tablas y el entorno):
-> [`results/2026-10-27-v1.27.85.md`](results/2026-10-27-v1.27.85.md) — las 10 variantes en las
-> mismas corridas, `ray` = **el árbol de 1.27.85 (build plano, `cargo build --release` del commit
-> `b0c0a5d0`, idéntico al de la release salvo el número de versión)**, node 26, go 1.23, rustc 1.96.
-> Referencias anteriores: [`results/2026-10-26-v1.27.84.md`](results/2026-10-26-v1.27.84.md) (la
-> release anterior, misma tarde), [`results/2026-10-26-v1.27.83.md`](results/2026-10-26-v1.27.83.md)
+> [`results/2026-12-16-v1.27.137.md`](results/2026-12-16-v1.27.137.md) — las 10 variantes en las
+> mismas corridas, `ray` = **el binario oficial de la release 1.27.137**, node 26, go 1.23,
+> rustc 1.100 (la corrida de octubre usaba rustc 1.96; los tiempos de las variantes `.rs` no se
+> movieron). Máquina en reposo y enchufada.
+> Referencias anteriores: [`results/2026-12-14-v1.27.135.md`](results/2026-12-14-v1.27.135.md),
+> [`results/2026-10-27-v1.27.85.md`](results/2026-10-27-v1.27.85.md) (la tabla anterior de este
+> README), [`results/2026-10-26-v1.27.84.md`](results/2026-10-26-v1.27.84.md),
+> [`results/2026-10-26-v1.27.83.md`](results/2026-10-26-v1.27.83.md)
 > (la corrida que destapó el coste del contador de profundidad, M430),
 > [`results/2026-09-22-v1.27.5.md`](results/2026-09-22-v1.27.5.md) y
 > [`results/2026-09-22-v1.27.5-pgo.md`](results/2026-09-22-v1.27.5-pgo.md) (VM con build PGO),
@@ -111,60 +114,61 @@ arco F enlaza **fibras M:N** por defecto.
 
 | Programa | native | vs node | vs go | vs rustc -O | VM ÷ native |
 |---|---|---|---|---|---|
-| `loopsum` | **27.3 ms** 🥇 | 8.87× | 1.00× (empate) | 1.00× (empate) | 16.4× |
-| `fibrec` | 28.6 ms | **1.23×** | 0.56× | 0.49× | 22.5× |
-| `wordcount` | **34.7 ms** 🥇 | 3.30× | **1.27×** | **1.74×** | 4.0× |
-| `jsonserialize` | **25.6 ms** 🥇 | **2.03×** | **1.06×** | **1.04×** | 3.4× |
-| `jsondeserialize` | 62.1 ms | **1.36×** | 0.70× | 0.78× | 4.9× |
-| `logparse` | **19.5 ms** 🥇 | 2.29× | **1.15×** | **1.64×** | 3.7× |
-| `treealloc` | 23.9 ms | 0.73× | **1.18×** | **1.15×** | 24.9× |
-| `sortnums` | **17.9 ms** 🥇 | 20.8× | **3.47×** | **1.11×** | 7.6× |
-| `matrixmul` | **5.7 ms** 🥇 | **3.45×** | **1.38×** | 1.03× (empate) | 3.2× |
-| `regex` | 59.4 ms | 0.85× | **1.26×** | 0.43× | 5.0× |
+| `loopsum` | **27.6 ms** 🥇 | 9.42× | 1.00× (empate) | 1.00× (empate) | 4.7× |
+| `fibrec` | 29.6 ms | **1.21×** | 0.56× | 0.48× | 13.9× |
+| `wordcount` | **33.7 ms** 🥇 | 3.46× | **1.36×** | **1.81×** | 4.2× |
+| `jsonserialize` | **13.2 ms** 🥇 | **3.95×** | **2.11×** | **2.07×** | 5.8× |
+| `jsondeserialize` | **41.4 ms** 🥇 | **2.18×** | **1.11×** | **1.21×** | 6.0× |
+| `logparse` | **14.4 ms** 🥇 | 3.12× | **1.64×** | **2.09×** | 4.1× |
+| `treealloc` | 22.8 ms | 0.79× | **1.30×** | **1.24×** | 14.3× |
+| `sortnums` | **18.3 ms** 🥇 | 21.0× | **3.57×** | **1.12×** | 3.3× |
+| `matrixmul` | **5.9 ms** 🥇 | **3.51×** | **1.37×** | 1.03× (empate) | 2.3× |
+| `regex` | 50.6 ms | **1.07×** | **1.54×** | 0.53× | 4.0× |
 
 > **Con qué build se mide la VM.** La columna **VM ÷ native** sale aquí de la **release plana**,
 > la que instala cualquiera. Un build **PGO** de `ray` (`make pgo`; guía en
-> [docs/build.md §3](../../docs/build.md#3-pgo-toolspgosh)) rinde entre un **10 % y un 26 %** más
-> en cómputo puro (medido el 22 sep 2026, mismo commit y misma máquina: `loopsum` 473 → 395 ms,
-> `fibrec` 721 → 532 ms, `sortnums` 157 → 118 ms). El binario **nativo** no depende del build de la
-> toolchain: lo compila `rustc` con su propio LTO.
+> [docs/build.md §3](../../docs/build.md#3-pgo-toolspgosh)) rendía entre un 10 % y un 26 % más en
+> septiembre; con el Rust con que se construyen hoy las releases (1.100) ya no gana nada medible
+> (PERFORMANCE.md §31), así que la release plana es la referencia. El binario **nativo** no
+> depende del build de la toolchain: lo compila `rustc` con su propio LTO.
 
-- **Le gana a node en 8 de los 10** programas de cómputo (de 1.2× a 21×). Los dos restantes:
-  `regex` (0.82×; node corre su motor C++ y la variante `.ray` usa `std/regex` con el crate `regex`,
-  R5 — ojo con el 0.42× de la columna rust: `regex.rs` parsea **a mano**, ver la nota de arriba;
-  con el crate, Rust puro cuesta ~49 ms, no 26) y `treealloc` (0.73×: node 26 bajó de 21.9 a
-  17.4 ms entre las dos corridas y el nativo subió de 19.6 a 23.9 — en parte el contador de
-  profundidad de M295, que `make_tree` paga en cada marco; en septiembre lo ganábamos 1.12×).
-- **Le gana a Go en siete** (`sortnums` 3.47×, `matrixmul` 1.38×, `wordcount` 1.27×, `regex` 1.26×,
-  `treealloc` 1.18×, `logparse` 1.15×, `jsonserialize` 1.06×) **y empata en uno** (`loopsum`); **a
-  `rustc -O` en cinco** (`wordcount` 1.74×, `logparse` 1.64×, `treealloc` 1.15×, `sortnums` 1.11×,
-  `jsonserialize` 1.04×) **y empata en dos** (`loopsum`, `matrixmul`). Donde pierde contra ambos es
-  en `jsondeserialize` y `fibrec`.
-- **Qué movió 1.27.85** (M431–M433, frente a la corrida de 1.27.84 de la víspera, misma máquina):
-  `jsondeserialize` 77.6 → 62.1 ms (de 0.57× a 0.70× de Go) **con una variante `.ray` más exigente**
-  —ahora busca los mismos caracteres sueltos que Go y Rust (`index_of`/`last_index_of`), en vez de
-  dos subcadenas largas; con esa variante 1.27.84 daba 136 ms—, `jsonserialize` 27.0 → 25.6 (el
-  buffer de interpolación: pasa de empatar a ganar a Go y Rust), `logparse` −7 % y `wordcount` −2 %;
-  en la VM, `wordcount` 173 → 141 ms (`for` sobre `split` sin materializar el arreglo). El resto
-  queda dentro del ±3 % de ruido entre corridas. La memoria pico del banco no se mueve (entradas
-  pequeñas; la ganancia de M433 es con archivos grandes, PERFORMANCE.md §25).
-- **`fibrec`** es el único programa que cambió de categoría desde septiembre: 19.5 → 43.6 ms con el
-  contador de marcos de M295 (1.27.11; la tabla de septiembre no lo llevaba) → **28.5 ms** en
-  1.27.84 (M430 sacó el límite del camino caliente, PERFORMANCE.md §23). Los ~9 ms que quedan sobre
-  los 17.6 de `--fast` son el contador en sí (incremento, guardado y decremento por llamada): es lo
-  que cuesta cortar la recursión profunda con el mismo error que la VM en vez de con un SIGBUS.
-- **Arranque** (proceso completo, sin auto-medición): `empty` **2.07 ms, #3 de 10** — tras
-  `rustc -O` (1.73 ms) y Go (1.78 ms) y por delante de lua (2.41 ms), con 3.0 MB de RSS pico (los
-  workers del scheduler de fibras, M329; IDEAS §118); la VM arranca en 6.70 ms con 16.6 MB.
+- **Le gana a node en 9 de los 10** programas de cómputo (de 1.07× a 21×). El restante es
+  `treealloc` (0.79×: en parte el contador de profundidad de M295, que `make_tree` paga en cada
+  marco). `regex` pasó de 0.85× a 1.07×: node corre su motor C++ y la variante `.ray` usa
+  `std/regex` con el crate `regex`.
+- **Le gana a Go en ocho** (`sortnums` 3.57×, `jsonserialize` 2.11×, `logparse` 1.64×, `regex` 1.54×,
+  `matrixmul` 1.37×, `wordcount` 1.36×, `treealloc` 1.30×, `jsondeserialize` 1.11×) **y empata en
+  uno** (`loopsum`); **a `rustc -O` en seis** (`logparse` 2.09×, `jsonserialize` 2.07×, `wordcount`
+  1.81×, `treealloc` 1.24×, `jsondeserialize` 1.21×, `sortnums` 1.12×) **y empata en dos**
+  (`loopsum`, `matrixmul`). Pierde contra ambos solo en `fibrec`, y contra Rust en `regex` — ojo
+  con ese 0.53×: `regex.rs` parsea **a mano**, ver la nota de arriba; con el crate, Rust puro
+  cuesta ~49 ms, no 27.
+- **Qué movieron 1.27.136 y 1.27.137** (frente a la tabla de 1.27.85, misma máquina). En el
+  nativo (PERFORMANCE.md §34–§38): `jsonserialize` 25.6 → 13.2 ms (la interpolación de enteros
+  ya no pasa por `core::fmt`), `jsondeserialize` 62.1 → 41.4 ms (`index_of` sin buscador en textos
+  cortos y cadenas prestadas sin clonar: de perder con Go y Rust, 0.70× y 0.78×, a ganarles),
+  `logparse` 19.5 → 14.4 ms y `regex` 59.4 → 50.6 ms; el resto queda dentro del ±4 % entre
+  corridas. En la VM (§32–§33, el núcleo caliente y la aritmética a tres direcciones): `loopsum`
+  449 → 130 ms, `fibrec` 644 → 410, `treealloc` 597 → 328, `sortnums` 137 → 60, `regex` 298 → 204,
+  `matrixmul` 18.3 → 13.6, `jsondeserialize` 301 → 247, `logparse` 71.7 → 58.8; `wordcount` no se
+  mueve (142 ms).
+- **`fibrec`** sigue donde estaba (29.6 ms, 0.56× de Go): lo que lo separa de los 17.6 ms de
+  `--fast` es el contador de marcos de M295 (incremento, guardado y decremento por llamada), que es
+  lo que cuesta cortar la recursión profunda con el mismo error que la VM en vez de con un SIGBUS
+  (PERFORMANCE.md §23).
+- **Arranque** (proceso completo, sin auto-medición): `empty` **2.15 ms, #3 de 10** — tras Go
+  (1.86 ms) y `rustc -O` (1.89 ms) y por delante de lua (2.41 ms), con 3.0 MB de RSS pico (los
+  workers del scheduler de fibras, M329; IDEAS §118); la VM arranca en 7.53 ms con 17.5 MB.
 
 **Ranking combinado (tiempo × memoria, media geométrica)**: de los 12 programas de cómputo, el
-binario nativo queda **#1 en `jsonserialize`, #2 en ocho** (`loopsum`, `wordcount`,
-`jsondeserialize`, `logparse`, `treealloc`, `sortnums`, `matrixmul`, `regex`) **y #3 en los tres
-recursivos** (`factorial`, `fibonacci`, `fibrec`) — nunca por debajo del tercer puesto, contra 9
-lenguajes; en `empty` y `print` es #4, tras Lua, que arranca con menos memoria. En el global de los 14 programas (media geométrica
-del score): Rust 1.11, **nativo 1.64**, Go 1.97, Lua 2.57, Perl 4.73, Python 7.06, **VM 7.82**,
-PHP 7.93, Ruby 9.13, Node 13.15. Lo que separa al nativo de Rust es la memoria base (2.06× frente a
-1.03×: 3 MB del runtime con fibras contra 1.4), no el tiempo (1.31× frente a 1.20×).
+binario nativo queda **#1 en `jsonserialize` y `logparse`, #2 en siete** (`loopsum`, `wordcount`,
+`jsondeserialize`, `treealloc`, `sortnums`, `matrixmul`, `regex`) y #3 en `fibrec`; en `fibonacci`
+y `factorial` es #4 y #5, pero esos dos duran 20 µs y ahí el orden lo decide el ruido. En `print`
+es #3 y en `empty` #4, tras Lua, que arranca con menos memoria. En el global de los 14 programas
+(media geométrica del score): Rust 1.15, **nativo 1.63**, Go 2.02, Lua 2.62, Perl 4.90,
+**VM 7.02**, Python 7.23, PHP 8.15, Ruby 9.41, Node 13.62 — la VM pasa por primera vez a Python.
+Lo que separa al nativo de Rust es la memoria base (2.04× frente a 1.03×: 3 MB del runtime con
+fibras contra 1.5), no el tiempo (1.30× frente a 1.29×).
 
 ### Lectura
 
@@ -172,20 +176,19 @@ PHP 7.93, Ruby 9.13, Node 13.15. Lo que separa al nativo de Rust es la memoria b
   P0) medía la VM contra intérpretes y celebraba "2.0–2.7× del líder". Hoy la comparación
   relevante es contra **binarios compilados**, y ahí se pelea de tú a tú con Go y Rust.
 - **La VM sigue siendo el motor de desarrollo**, y su distancia al nativo dice para qué es cada
-  uno: 3–5× en los workloads de servicio (donde el coste real está en la stdlib, compartida) y
-  16–25× en los micro de cómputo puro (donde solo se mide el bucle de despacho). El modelo
-  *dev = VM / deploy = nativo* no es un eslogan: es esta tabla.
+  uno: 2–6× en casi toda la suite (bucles, datos de servicio, numérico) y 14× solo donde manda la
+  llamada recursiva o la alocación (`fibrec`, `treealloc`). En octubre los micro de cómputo puro
+  estaban a 16–25×. El modelo *dev = VM / deploy = nativo* no es un eslogan: es esta tabla.
 - **Las fibras M:N salen gratis en cómputo.** A/B del mismo programa con y sin `--without fibers`
   (mediana de 15 corridas, sep 2026): `fibrec` +0.4%, `wordcount` +1.9%, `treealloc` −2.3% — todo
   dentro del ruido — y el arranque de `empty` incluso mejora (1.57 vs 1.97 ms, porque el modelo de
   fibras no levanta el hilo worker que sí crea el de hilo-por-tarea). Su beneficio está en
   concurrencia e I/O, y no se paga en los programas secuenciales.
-- **Dónde queda trabajo**: `jsondeserialize` (0.70× de Go tras M431–M432) sigue siendo el hueco —
-  lo restante es el `Rc<str>` por campo extraído (Go/Rust rebanan sin copiar) y el `Option<int>`
-  por búsqueda; `fibrec` y `treealloc` pagan el contador de profundidad
+- **Dónde queda trabajo**: `fibrec` y `treealloc` pagan el contador de profundidad
   (PERFORMANCE.md §7 y §23: quitarlo del todo exige pasar la profundidad como argumento oculto, un
-  cambio de modelo que hoy no compensa); `matrixmul` lo cerró N6 y `logparse`/`wordcount` las
-  fusiones de split (Fases 67–68). Plan en `raylang/PERFORMANCE.md`.
+  cambio de modelo que hoy no compensa). `jsondeserialize`, el hueco de octubre, lo cerraron las
+  cadenas prestadas y el `index_of` corto (§34–§35); `matrixmul` lo cerró N6 y `logparse`/`wordcount`
+  las fusiones de split (Fases 67–68). Plan en `raylang/PERFORMANCE.md`.
 
 ### Reproducir
 

@@ -4084,3 +4084,60 @@ fn hot_core_index_out_of_range_keeps_message_and_position() {
         assert_eq!((hot.msg.as_str(), hot.line), (interp.msg.as_str(), interp.line), "{src}");
     }
 }
+
+/// PERFORMANCE §33: un árbol aritmético puro (`+ - * / %` sobre locales y literales) se baja a
+/// instrucciones de tres direcciones con temporales. El resultado es el del intérprete con
+/// int, float, uint, strings y arreglos (`+` concatena), con el destino dentro del propio
+/// árbol, con locales capturados y como operando de algo que no es aritmética.
+#[test]
+fn three_address_arithmetic_oracle() {
+    for src in [
+        "fn main() -> int { var acc = 0; for i in 1..500 { acc = (acc + i * i) % 1000007; } acc }",
+        "fn main() -> int { let a = 7; let b = 3; let c = 11; var x = 5; x = (x + a) * (x - b) + (c % b) * (a / b); x }",
+        "fn main() -> int { let a = 2.5; let b = 4.0; var x = 1.0; for i in 0..20 { x = (x * a + b) / (a + b) - x / b; } (x * 1000.0) as int }",
+        "fn main() -> int { let a: u8 = 200; let b: u8 = 100; let c: u8 = 7; let r = (a + b) * c + (a - c); r as int }",
+        "fn main() -> int { let a = \"ab\"; let b = \"cd\"; var s = \"\"; for i in 0..10 { s = s + a + b; } let t = a + b + a + s; t.len() }",
+        "fn main() -> int { let a = [1, 2]; let b = [3]; let c = a + b + a; c.len() * 10 + c[3] }",
+        "fn main() -> int { var total = 0; let k = 3; let add = fn(n: int) { total = total + n * k + 1; }; for i in 0..50 { add(i); total = total * 2 % 1000 + k * i; } total }",
+        "fn pick(n: int) -> int { n } fn main() -> int { let a = 4; let b = 9; var s = 0; for i in 0..30 { if (a * i + b > i * i - a) { s = s + pick(a * b + i * 2); } } s }",
+        "fn main() -> int { let a = 3; let b = 4; let c = 5; ((a + b) * (b + c)) * ((c - a) * (a * a + b * b)) - (a + b + c + a + b + c) }",
+    ] {
+        oracle_program(src);
+        oracle_stress(src);
+    }
+}
+
+/// PERFORMANCE §33: dentro de un árbol las operaciones corren en el orden de siempre (izquierda
+/// antes que derecha), así que el error es el de la misma operación, con su mensaje y posición.
+#[test]
+fn three_address_errors_keep_order_and_position() {
+    for src in [
+        "fn main() -> int {\n  let a = 10;\n  let z = 0;\n  let big = 9223372036854775807;\n  (a / z) + (big + a)\n}",
+        "fn main() -> int {\n  let a = 10;\n  let z = 0;\n  let big = 9223372036854775807;\n  (big + a) + (a % z)\n}",
+        "fn main() -> int {\n  let a = 10;\n  let z = 0;\n  var x = 1;\n  x = (x + a) * (a / z);\n  x\n}",
+        "fn main() -> int {\n  let big = 9223372036854775807;\n  var x = 2;\n  for i in 0..3 {\n    x = (x * big) - (x * big);\n  }\n  x\n}",
+    ] {
+        let tokens = crate::lexer::lex(src).expect("lex ok");
+        let mut prog = crate::parser::parse(tokens).expect("parse ok");
+        crate::checker::check(&mut prog).expect("check ok");
+        let interp = crate::interpreter::run(&prog).expect_err("el intérprete debe errar");
+        let compiled = compile_program(&prog).expect("compila");
+        let vm = run_program(&compiled).expect_err("la VM debe errar");
+        assert_eq!((vm.msg.as_str(), vm.line, vm.col), (interp.msg.as_str(), interp.line, interp.col), "{src}");
+    }
+}
+
+/// PERFORMANCE §33: la forma del bytecode — el bucle de `loopsum` son tres `ArithSet` (dos
+/// temporales encadenados y el destino), sin pasar por la pila.
+#[test]
+fn three_address_lowering_shape() {
+    let src = "fn main() -> int { var acc = 0; for i in 1..10 { acc = (acc + i * i) % 1000007; } acc }";
+    let tokens = crate::lexer::lex(src).expect("lex ok");
+    let mut prog = crate::parser::parse(tokens).expect("parse ok");
+    crate::checker::check(&mut prog).expect("check ok");
+    let compiled = compile_program(&prog).expect("compila");
+    let main = compiled.functions.iter().find(|f| f.name == "main").expect("main");
+    let sets = main.chunk.code.iter().filter(|op| matches!(op, OpCode::ArithSet(..))).count();
+    let stack_ops = main.chunk.code.iter().filter(|op| matches!(op, OpCode::Add | OpCode::Mul | OpCode::Rem | OpCode::ArithStack(..))).count();
+    assert_eq!((sets, stack_ops), (3, 0), "{}", main.chunk.disassemble("main"));
+}

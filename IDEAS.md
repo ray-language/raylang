@@ -4807,11 +4807,23 @@ aritmética, guardas, llamadas, lecturas del heap, construcción de structs y va
 el cómputo entre un 7 % y un 50 %. Dentro del núcleo el límite pasó a ser la latencia de la
 pila de operandos, no la cantidad de código. Caminos siguientes, por orden:
 
-- **Expresiones a tres direcciones con temporales** (el siguiente): que el compilador baje
-  `acc = (acc + i * i) % M` a instrucciones con operandos direccionados y destino en un local
-  (`ArithSet`), con temporales, en vez de apilar y desapilar. Medido a mano con el bucle de
-  `loopsum` reescrito con temporales: 185 → 138 ms con la misma VM. Exige asignar slots
-  temporales en el compilador de bytecode; no toca el lenguaje.
+- **Tres direcciones más allá de la aritmética pura**: HECHO para árboles de `+ - * / %` sobre
+  locales y literales (PERFORMANCE §33, `loopsum` −28 %). Lo que hoy corta el árbol, medido el
+  16 dic 2026 con un bucle de 10 M de vueltas, forma natural frente a la misma escrita a mano
+  con temporales (la cota inferior de lo que daría el compilador); el bucle de solo locales
+  tarda 129 ms:
+
+  | Forma | Natural | A mano | Cambio |
+  |---|---|---|---|
+  | índice: `s = (s + a[k] * b[k]) % m` | 381 ms | 255 ms | −33 % |
+  | campo: `s = (s + p.x * p.y) % m` | 334 ms | 225 ms | −33 % |
+  | guarda: `if (i * x < s + y)` | 188 ms | 178 ms | −5 % |
+  | llamada: `s = (s + id(i) + id(x)) % m` | 440 ms | 435 ms | −1 % |
+
+  Orden: índice y campo primero; la guarda apenas rinde y los operandos de una llamada no son
+  el coste (lo es la llamada). En el caso del campo, parte de la diferencia es que
+  `GetLocalLocal` + `GetField` no está en el conjunto caliente: `GetField` sobre la cima de la
+  pila sale del núcleo en cada vuelta.
 - **Opcodes tipados desde el checker** (`AddInt`, `LessInt`): quitan las pruebas de etiqueta.
   Exige la tabla de tipos checker → compilador que §29 dejó sin construir. Sin medir.
 - **Bytecode compacto**: `OpCode` ocupa 56 bytes (no 24–32, como decían las notas viejas). No

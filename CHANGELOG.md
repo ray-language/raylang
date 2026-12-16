@@ -6,13 +6,6 @@ Todas las versiones notables de raylang. El formato sigue el espíritu de
 
 ## Sin publicar
 
-- **VM: entre un 7 % y un 50 % más rápida en cómputo**: las instrucciones más frecuentes
-  (locales, aritmética, guardas, llamadas directas y retornos, campos, variantes, índices de
-  arreglo y construcción de structs) corren en un bucle rápido aparte del despacho general.
-  `loopsum` baja de 358 a 180 ms, `fibrec` de 708 a 409, `sortnums` de 103 a 61, `treealloc`
-  de 482 a 334, `regex` de 245 a 208 (PERFORMANCE §32). No cambia ningún comportamiento: los
-  errores salen con el mismo mensaje, posición y traza.
-
 - **TLS — intercambio de claves híbrido post-cuántico por defecto**: en TLS 1.3, cliente y
   servidor negocian `X25519MLKEM768` (X25519 más ML-KEM-768, FIPS 203) cuando el otro lado lo
   habla, y el X25519 de siempre cuando no, sin ida y vuelta extra. Como servidor se sigue el
@@ -33,6 +26,21 @@ Todas las versiones notables de raylang. El formato sigue el espíritu de
   certificado se verifica siempre y `net.tls_peer_cert` / `tls_peer_chain` devuelven el que el
   servidor presenta en ese momento. Cambia `net.tls_connect` en la VM, que reanudaba; el nativo
   y las conexiones HTTP/2 ya hacían el handshake entero.
+
+## 1.27.136 — 2026-12-16
+
+- **VM: entre un 7 % y un 50 % más rápida en cómputo**: las instrucciones más frecuentes
+  (locales, aritmética, guardas, llamadas directas y retornos, campos, variantes, índices de
+  arreglo y construcción de structs) corren en un bucle rápido aparte del despacho general.
+  `loopsum` baja de 358 a 180 ms, `fibrec` de 708 a 409, `sortnums` de 103 a 61, `treealloc`
+  de 482 a 334, `regex` de 245 a 208 (PERFORMANCE §32). No cambia ningún comportamiento: los
+  errores salen con el mismo mensaje, posición y traza.
+
+- **VM: las expresiones aritméticas anidadas no pasan por la pila**: `acc = (acc + i * i) % m`
+  se compila a tres instrucciones con temporales en vez de cinco con idas y vueltas a la pila
+  de operandos. `loopsum` baja otro 28 % (184 → 132 ms; 358 antes de los dos cambios). Mismo
+  resultado y mismos errores (PERFORMANCE §33).
+
 - **VM: recupera parte de lo que perdió en la 1.27.112**: los callbacks de la FFI dejaron
   dentro del bucle de despacho un código que, con las versiones recientes de Rust con que se
   compilan las releases, frenaba todos los programas entre un 7 % y un 14 %. Fuera de línea,

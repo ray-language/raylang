@@ -4821,6 +4821,18 @@ Rust que parsea a mano. Pendiente, por orden:
   `index_of`, sin medir (el banco solo lo usa con un carácter).
 - **La VM**: `index_of` y la interpolación tienen su propia implementación en `builtins`; no se
   ha medido si pagan el mismo buscador y el mismo formateador.
+- **Canal entre workers**: 125 ms contra 23 en el mismo worker y 26–30 de Go (un millón de
+  envíos por un canal acotado de 64, PERFORMANCE §36). Es el arco propio que §26 dejó abierto
+  (otra cola, entrega por lotes); sigue sin camino barato.
+- **`spawn` + `join` en ráfagas con UN worker**: 257 ms contra 27 con `RAYLANG_STACK_CACHE=1024`
+  (más fibras vivas que pilas en caché → `mmap`/`munmap` por tanda). Subir el default (256)
+  retiene más memoria tras una ráfaga; sin decidir.
+- **Profundidad de recursión, nativo contra VM** (medido el 16 dic 2026, decisión del usuario:
+  NO perseguir la paridad exacta): el nativo corta en el mismo marco que la VM en recursión
+  directa, métodos, `dyn`, clausuras y `for`, pero no cuando la recursión pasa por una función
+  no recursiva intermedia (un marco de diferencia) ni por funciones del prelude que en el nativo
+  son Rust directo — `map`, `Option.map`, `sort_by`: la VM corta a 340 niveles y el nativo a
+  511; `filter`: 340 contra 1022; `fold`: 511 contra 1022. El nativo nunca corta antes.
 - **Memoria base**: 3,4 MB frente a 1,6 de Rust (workers y mimalloc, IDEAS §118), sin tocar.
 
 ## Núcleo caliente de la VM: lo que queda tras el primer arco (dic 2026) — sin hacer

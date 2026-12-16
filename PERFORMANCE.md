@@ -3325,3 +3325,34 @@ en 76 ms.
 **Lección.** Contar instrucciones retiradas antes de perfilar por tiempo: decía desde el
 primer minuto que el problema era de cantidad de código y no de latencia. Y una optimización
 del despacho que no rinde dentro de la función grande puede rendir el doble fuera de ella.
+
+## 33. Expresiones a tres direcciones (dic 2026): la pila de operandos era la latencia
+
+**El punto de partida** (§32): dentro del núcleo caliente, quitar comprobaciones bajaba las
+instrucciones y no el tiempo. Lo que limita es que cada resultado intermedio se escribe en la
+pila de operandos y se vuelve a leer, y esa cadena une una vuelta del bucle con la siguiente.
+`acc = (acc + i * i) % M` eran cinco instrucciones (`GetLocalLocal`, `ArithStack`, `Add`,
+`ArithStack`, `SetLocal`) con ocho idas y vueltas por memoria.
+
+**Medir antes.** El mismo bucle escrito a mano con temporales (`t = i * i; t = acc + t;
+acc = t % M`), que el compilador ya bajaba a `ArithSet`, tardaba 138 ms en vez de 185 con la
+misma VM. Eso fijó el objetivo sin tocar el compilador.
+
+**El cambio**, en el compilador de bytecode (`emit_arith_tree`): un árbol hecho solo de
+`+ - * / %` sobre locales de la función y literales numéricos, con al menos una operación
+anidada, se baja a tres direcciones. Cada operación interior deja su resultado en un temporal
+(un slot por encima de los locales vivos, reutilizado en cuanto se consume); la raíz escribe
+en el local de la asignación (`ArithSet`) o, si no hay destino, en la pila (`Arith`). Son
+puros, así que leer una hoja en el momento de operar no cambia nada; el orden de las
+operaciones es el mismo postorden, y con él la operación y la posición donde nace un error.
+Vale para cualquier tipo que admita esos operadores (strings y arreglos concatenan con `+`):
+las instrucciones direccionadas ya caían al camino general fuera de int y float. Los árboles
+con llamadas, índices o campos siguen como estaban.
+
+**Medición** (mediana de 7, ms, sobre §32): `loopsum` 183.9 → 132.4 (−28 %). Los otros nueve
+programas no cambian (±2 %): no tienen árboles aritméticos profundos en su camino caliente.
+Desde main, `loopsum` va de 358 a 132 ms; Lua lo hace en 76.
+
+**Lo que queda**: la misma idea para las hojas que hoy cortan el árbol (un índice, un campo,
+el resultado de una llamada) y para las guardas (`i * i < n`), que pide instrucciones
+direccionadas nuevas con destino en un local.

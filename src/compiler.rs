@@ -458,6 +458,90 @@ impl<'a> Compiler<'a> {
         s.next_slot
     }
 
+    /// PERFORMANCE §33: la hoja de un árbol aritmético — un local de ESTA función o un literal
+    /// numérico. Leerla no tiene efectos, así que puede leerse en el momento de operar.
+    fn arith_leaf(&self, e: &Expr) -> bool {
+        match &e.kind {
+            ExprKind::Int(..) | ExprKind::Float(_) => true,
+            ExprKind::Ident(name) => self.resolve_local(name).is_some(),
+            _ => false,
+        }
+    }
+
+    fn arith_node(e: &Expr) -> Option<(crate::bytecode::ArithOp, &Expr, &Expr)> {
+        use crate::bytecode::ArithOp;
+        let ExprKind::Binary { op, left, right } = &e.kind else { return None };
+        let op = match op {
+            BinaryOp::Add => ArithOp::Add,
+            BinaryOp::Sub => ArithOp::Sub,
+            BinaryOp::Mul => ArithOp::Mul,
+            BinaryOp::Div => ArithOp::Div,
+            BinaryOp::Rem => ArithOp::Rem,
+            _ => return None,
+        };
+        Some((op, left, right))
+    }
+
+    /// ¿Un subárbol hecho solo de `+ - * / %` sobre hojas?
+    fn arith_subtree(&self, e: &Expr) -> bool {
+        self.arith_leaf(e) || Self::arith_node(e).is_some_and(|(_, l, r)| self.arith_subtree(l) && self.arith_subtree(r))
+    }
+
+    /// PERFORMANCE §33: ¿`e` es un árbol aritmético puro con al menos un operando que es a su
+    /// vez una operación? Esos se bajan a tres direcciones (`emit_arith_tree`); los de una sola
+    /// operación ya los funden las rondas de superinstrucciones.
+    fn is_arith_tree(&self, e: &Expr) -> bool {
+        match Self::arith_node(e) {
+            Some((_, l, r)) => {
+                self.arith_subtree(l) && self.arith_subtree(r) && (Self::arith_node(l).is_some() || Self::arith_node(r).is_some())
+            }
+            None => false,
+        }
+    }
+
+    /// El operando direccionado de una hoja.
+    fn arith_src(&mut self, e: &Expr) -> crate::bytecode::Src {
+        use crate::bytecode::Src;
+        match &e.kind {
+            ExprKind::Int(v, _) => Src::Const(self.cur().chunk.add_constant(Value::Int(*v))),
+            ExprKind::Float(v) => Src::Const(self.cur().chunk.add_constant(Value::Float(*v))),
+            ExprKind::Ident(name) => Src::Local(self.resolve_local(name).expect("hoja local")),
+            _ => unreachable!("arith_leaf lo garantiza"),
+        }
+    }
+
+    /// PERFORMANCE §33: baja un árbol aritmético puro a instrucciones de tres direcciones. Cada
+    /// operación interior deja su resultado en un temporal (un slot por encima de los locales
+    /// vivos, `temp` = cuántos hay ya ocupados); la raíz lo deja en `dst` o, sin destino, en la
+    /// pila. El orden de las operaciones es el de siempre (postorden, izquierda antes que
+    /// derecha), así que un error nace en la misma operación y posición.
+    fn emit_arith_tree(&mut self, e: &Expr, temp: usize, dst: Option<usize>) {
+        use crate::bytecode::Src;
+        let (op, left, right) = Self::arith_node(e).expect("is_arith_tree lo garantiza");
+        let mut used = temp;
+        let mut operand = |c: &mut Self, side: &Expr| {
+            if Self::arith_node(side).is_some() {
+                let s = c.cur();
+                let slot = s.next_slot + used;
+                if slot + 1 > s.max_slots {
+                    s.max_slots = slot + 1;
+                }
+                let inner_temp = used;
+                used += 1;
+                c.emit_arith_tree(side, inner_temp, Some(slot));
+                Src::Local(slot)
+            } else {
+                c.arith_src(side)
+            }
+        };
+        let l = operand(self, left);
+        let r = operand(self, right);
+        match dst {
+            Some(d) => self.emit(OpCode::ArithSet(op, l, r, d), e.line, e.col),
+            None => self.emit(OpCode::Arith(op, l, r), e.line, e.col),
+        };
+    }
+
     /// Emite un entero constante (para índices/incrementos del `for`).
     fn emit_int(&mut self, n: i64, line: usize, col: usize) {
         let c = self.cur().chunk.add_constant(Value::Int(n));
@@ -1066,6 +1150,14 @@ impl<'a> Compiler<'a> {
             StmtKind::Assign { target, value } => match &target.kind {
                 // x = e  → a un local, a un upvalue, según resuelva el nombre.
                 ExprKind::Ident(name) => {
+                    // PERFORMANCE §33: `x = <árbol aritmético>` escribe el resultado en el local
+                    // sin pasar por la pila.
+                    if let Some(slot) = self.resolve_local(name) {
+                        if self.is_arith_tree(value) && const_fold(value).is_none() {
+                            self.emit_arith_tree(value, 0, Some(slot));
+                            return Ok(());
+                        }
+                    }
                     self.emit_expr(value)?;
                     if let Some(slot) = self.resolve_local(name) {
                         self.emit(OpCode::SetLocal(slot), line, col);
@@ -1216,6 +1308,9 @@ impl<'a> Compiler<'a> {
                 self.patch_jump(to_end);
             }
 
+            ExprKind::Binary { .. } if self.is_arith_tree(expr) => {
+                self.emit_arith_tree(expr, 0, None);
+            }
             ExprKind::Binary { op, left, right } => {
                 self.emit_expr(left)?;
                 self.emit_expr(right)?;

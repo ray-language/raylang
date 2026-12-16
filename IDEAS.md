@@ -4800,6 +4800,24 @@ y también serviría a `notify`). `status()` da `"unsupported"` en iOS < 26, esc
 equivalente de sistema; una ventana + `std/audio` del propio programa), `pause`/`resume`
 de AlarmKit, varias alarmas simultáneas sonando en Android (el servicio atiende una).
 
+## Rendimiento del nativo: lo que queda tras la interpolación y `index_of` (dic 2026) — sin hacer
+
+PERFORMANCE §34 dejó `jsondeserialize` y `jsonserialize` por delante de Rust y Go. De los diez
+programas del banco el nativo solo pierde ya en `fibrec` (1,96× Rust) y en `regex` contra un
+Rust que parsea a mano. Pendiente, por orden:
+
+- **Contador de profundidad** (`fibrec`): el rediseño de PERFORMANCE §27 (profundidad en un
+  registro, guarda con `Drop` en las entradas), con los cuatro casos de divergencia como pruebas
+  antes de escribir código. Techo medido: 26,7 → 17,3 ms.
+- **`clone` de `Rc` redundantes**: un local pasado por referencia a un helper se emite como
+  `&x.clone()`. Quitarlos a mano en `jsondeserialize` dio un 4 %. Es análisis de último uso en
+  el transpilador; medir en `structs`/`sortst` del sondeo antes de decidir.
+- **`last_index_of` con aguja de varios bytes** sigue por `str::rfind`: mismo arreglo que
+  `index_of`, sin medir (el banco solo lo usa con un carácter).
+- **La VM**: `index_of` y la interpolación tienen su propia implementación en `builtins`; no se
+  ha medido si pagan el mismo buscador y el mismo formateador.
+- **Memoria base**: 3,4 MB frente a 1,6 de Rust (workers y mimalloc, IDEAS §118), sin tocar.
+
 ## Núcleo caliente de la VM: lo que queda tras el primer arco (dic 2026) — sin hacer
 
 El primer arco (PERFORMANCE §32) dejó un bucle rápido aparte para ~35 instrucciones (locales,

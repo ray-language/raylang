@@ -6,6 +6,12 @@ Todas las versiones notables de raylang. El formato sigue el espíritu de
 
 ## Sin publicar
 
+- **Binario nativo: interpolar enteros y buscar en textos cortos es más rápido**: una cadena con
+  `${n}` (o `+ to_string(n)`) ya no pasa por el formateador general de Rust, y `index_of` con una
+  aguja de varios caracteres sobre un texto de hasta 256 bytes barre directo. En el banco:
+  `jsonserialize` de 27.7 a 14.0 ms, `jsondeserialize` de 64.1 a 42.2, `logparse` de 18.9 a 14.4,
+  `regex` de 57.6 a 50.7 (PERFORMANCE §34). Mismo texto de salida; no cambia ningún comportamiento.
+
 ## 1.27.136 — 2026-12-16
 
 - **VM: entre un 7 % y un 50 % más rápida en cómputo**: las instrucciones más frecuentes

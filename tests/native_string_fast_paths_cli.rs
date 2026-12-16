@@ -223,3 +223,105 @@ fn native_borrowed_operands_and_sort_by_match_the_vm() {
     assert!(vm_out.starts_with("5\n5\nx,y\n234\nabcdefghij\n7\n3 1\nvalor\n"), "{vm_out}");
     let _ = std::fs::remove_dir_all(&base);
 }
+
+/// PERFORMANCE §38: (5) `for c in s.chars()` itera los caracteres del string sin materializar el
+/// `[char]`: tiene que ver el string TAL COMO ESTABA al entrar aunque el cuerpo lo reasigne, y
+/// portarse igual con texto fuera de ASCII, vacío, y con `break`/`continue`; y (6) `xs.len()` y
+/// `xs.pop()` sobre un arreglo local no clonan su `Rc`.
+const PROGRAM_CHARS: &str = r#"
+fn count(s: string) -> string {
+    var digits = 0;
+    var spaces = 0;
+    var other = 0;
+    for c in s.chars() {
+        if (c >= '0' && c <= '9') {
+            digits = digits + 1;
+        } else if (c == ' ') {
+            spaces = spaces + 1;
+        } else {
+            other = other + 1;
+        }
+    }
+    "${digits} ${spaces} ${other}"
+}
+
+fn main() -> int {
+    print(count("GET /api/v1/users/12345?limit=50 HTTP/1.1"));
+    print(count("año 2026: niño — ñu 7"));
+    print(count(""));
+
+    // El cuerpo reasigna el string: el bucle sigue sobre el de la entrada.
+    var s = "abcdef";
+    var seen = "";
+    for c in s.chars() {
+        s = "zz";
+        seen = seen + to_string(c);
+    }
+    print(seen + " " + s);
+
+    // break, continue y un bucle anidado sobre otro string.
+    var out = "";
+    for c in "héllo wörld".chars() {
+        if (c == ' ') {
+            continue;
+        }
+        if (c == 'r') {
+            break;
+        }
+        for d in "xy".chars() {
+            out = out + to_string(c) + to_string(d) + ".";
+        }
+    }
+    print(out);
+
+    // El arreglo de caracteres guardado en una variable sigue siendo un arreglo normal.
+    let cs = "qué".chars();
+    cs.push('!');
+    var joined = "";
+    for c in cs {
+        joined = joined + to_string(c);
+    }
+    print("${joined} ${cs.len()}");
+
+    // len y pop sobre un arreglo local, también vaciándolo del todo.
+    var stack: [int] = [1, 2, 3];
+    var log = "";
+    while (stack.len() > 0) {
+        let top = stack.pop().unwrap_or(0 - 1);
+        log = log + "${top}/${stack.len()} ";
+        if (top == 2) {
+            stack.push(9);
+            stack.push(8);
+        }
+    }
+    print(log + "${stack.pop().unwrap_or(0 - 1)} ${stack.len()}");
+    0
+}
+"#;
+
+#[test]
+fn native_char_loops_and_array_receivers_match_the_vm() {
+    if !has_rustc() {
+        eprintln!("saltando: rustc no disponible");
+        return;
+    }
+    let base = std::env::temp_dir().join(format!("ray_native_charsfast_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base);
+    std::fs::create_dir_all(&base).unwrap();
+    let src = base.join("charsfast.ray");
+    std::fs::write(&src, PROGRAM_CHARS).unwrap();
+    let bin = base.join(format!("charsfast_native{}", std::env::consts::EXE_SUFFIX));
+    let out = Command::new(BIN).args(["build", "--native", src.to_str().unwrap(), "-o", bin.to_str().unwrap()]).output().unwrap();
+    assert!(out.status.success(), "compila el nativo: {}", String::from_utf8_lossy(&out.stderr));
+
+    let vm = Command::new(BIN).args(["run", src.to_str().unwrap()]).output().expect("corre la VM");
+    let native = Command::new(&bin).output().expect("corre el nativo");
+    assert!(vm.status.success(), "la VM termina bien: {}", String::from_utf8_lossy(&vm.stderr));
+    assert!(native.status.success(), "el nativo termina bien: {}", String::from_utf8_lossy(&native.stderr));
+    let (vm_out, native_out) = (String::from_utf8_lossy(&vm.stdout), String::from_utf8_lossy(&native.stdout));
+    assert_eq!(vm_out, native_out, "la salida del nativo coincide con la de la VM");
+    // El bucle siguió sobre el string de la entrada aunque el cuerpo lo reasignó.
+    assert!(vm_out.contains("abcdef zz\n"), "{vm_out}");
+    let _ = std::fs::remove_dir_all(&base);
+}
+

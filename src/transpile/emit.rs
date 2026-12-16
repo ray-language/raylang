@@ -1313,6 +1313,20 @@ impl Transpiler {
                             self.declare(&var, ety);
                             self.emit_block(out, body)?;
                             self.scopes.pop();
+                        } else if let Some(sub) = self.as_builtin_call(expr, "chars").filter(|sub| sub.len() == 1 && matches!(self.type_of(sub[0]), Ok(Type::String))) {
+                            // PERFORMANCE §38: `for c in s.chars()` itera los caracteres DIRECTO,
+                            // sin materializar el `[char]` (un `Vec<char>` en un `Rc<RefCell>` por
+                            // bucle, y un préstamo por elemento). El arreglo era un temporal fresco
+                            // que nadie más ve, así que es lo mismo: los caracteres del string tal
+                            // como estaba al entrar (se liga a un temporal antes del bucle).
+                            out.push_str("{ let __rt_cs = ");
+                            self.emit_expr(out, sub[0])?;
+                            write!(out, "; {}for {} in __rt_cs.chars() ", lbl, mangle(&var)).unwrap();
+                            self.scopes.push(HashMap::new());
+                            self.declare(&var, Type::Char);
+                            self.emit_block(out, body)?;
+                            self.scopes.pop();
+                            out.push_str(" }");
                         } else if let Some((src, sepv)) = self.split_for_fused_of(expr) {
                             // N-D4c (M433): `for w in f` con `f = s.split(sep)` fusionado por el `let`:
                             // mismo bucle que N-D4a sobre los temporales que dejó el `let`.

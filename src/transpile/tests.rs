@@ -1026,14 +1026,16 @@ fn hoists_the_bounds_of_a_range_loop() {
 }
 
 /// El modo de iteración de un `for … in` lo decide el tipo del CONTENEDOR, no el del elemento:
-/// `for c in s` (string) itera `.chars()`, pero `for c in s.chars()` ya es un `[char]` y debe ir
-/// por la vía de arreglo (antes se emitía `.chars()` sobre el `Rc<RefCell<Vec<char>>>` → no compilaba).
+/// `for c in s` (string) itera `.chars()`, pero un `[char]` va por la vía de arreglo (antes se
+/// emitía `.chars()` sobre el `Rc<RefCell<Vec<char>>>` → no compilaba). PERFORMANCE §38: el caso
+/// `for c in s.chars()`, con la llamada en el propio `for`, itera los caracteres del string sin
+/// materializar el arreglo.
 #[test]
 fn for_over_a_char_array_iterates_the_array_not_chars() {
     let over_string = transpile_src("fn main() { let s = \"ab\"; for c in s { print(c); } }");
     assert!(over_string.contains(".chars() "), "for sobre string itera chars: {}", over_string);
 
-    let over_array = transpile_src("fn main() { let s = \"ab\"; for c in s.chars() { print(c); } }");
+    let over_array = transpile_src("fn main() { let s = \"ab\"; let cs = s.chars(); for c in cs { print(c); } }");
     assert!(
         over_array.contains("let __rt_n = __rt_it.borrow().len();"),
         "for sobre [char] itera el arreglo por indice: {}",
@@ -1044,6 +1046,10 @@ fn for_over_a_char_array_iterates_the_array_not_chars() {
         "no se llama .chars() sobre el Vec<char> resultante: {}",
         over_array
     );
+
+    let fused = transpile_src("fn main() { let s = \"ab\"; for c in s.chars() { print(c); } }");
+    assert!(fused.contains("{ let __rt_cs = s.clone(); for c in __rt_cs.chars() "), "for sobre s.chars() itera el string: {}", fused);
+    assert!(!fused.contains("let __rt_n = __rt_it.borrow().len();"), "sin materializar el [char]: {}", fused);
 }
 
 /// Los huecos que el checklist H11 no cazaba: `reverse`/`pop`/`position` figuraban como soportados

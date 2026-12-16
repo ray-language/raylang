@@ -3232,3 +3232,73 @@ compilador: la primera pregunta ante una regresión de la VM es con qué `rustc`
 (`strings ray | grep -o '/rustc/[0-9a-f]*'`). Y `exec_instr` no admite brazos fríos y grandes
 dentro: van fuera de línea.
 
+## 32. El núcleo caliente de la VM (dic 2026): un bucle rápido aparte del despacho general
+
+**El punto de partida.** En el banco políglota la VM iba 5× por detrás de Lua en `loopsum` y
+3× en `fibrec`. Antes de tocar nada se contó qué ejecuta el procesador (`/usr/bin/time -l` da
+instrucciones retiradas y ciclos; una traza paso a paso con lldb las atribuye a líneas):
+
+- `loopsum` ejecuta 123 instrucciones de máquina por instrucción de bytecode y `fibrec` 145.
+  Lua hace la vuelta entera de `loopsum` con 140; raylang, con 866.
+- El procesador va a 6,7 instrucciones por ciclo: no hay fallos de caché ni de predicción que
+  arreglar. Solo se gana ejecutando menos instrucciones.
+- Una `Add` son ~135: ~45 de cabecera del bucle (parada, error pendiente, GC, marco, fuel,
+  límites), 7 de despacho y ~60 de cuerpo (operandos que pasan por memoria, un segundo salto
+  por tabla para el operador, comprobaciones de drop). `Call` son 203 y `Return` 197.
+- `exec_instr` es una sola función con ~300 brazos y un marco de pila de más de 8 KB; `OpCode`
+  ocupa 56 bytes, `HeapValue` 24, `CallFrame` 56.
+
+**Lo que no sirvió.** Saltarse la cabecera en las instrucciones puras, dentro de la función
+actual (un bucle interior en `run_loop`): `loopsum` 358 → 375 ms. El compilador devuelve lo
+ahorrado en guardado y recarga de registros alrededor de `exec_instr`. Es la misma conclusión
+de las pasadas anteriores (§29): dentro de la función grande, retocar la forma del bucle no
+rinde.
+
+**Lo que sí.** Un bucle pequeño en una función APARTE (`Vm::run_hot`) para el conjunto
+caliente, elegido con el histograma de opcodes de los diez programas: cargas y escrituras de
+locales, constantes, aritmética, guardas y saltos (~25 instrucciones), más `Call` directa y
+`Return`. Las reglas:
+
+- Entra solo si la instrucción en curso es del conjunto (`is_hot`, una prueba de máscara). Sin
+  esa compuerta el prototipo ganaba en `loopsum` y perdía entre un 7 % y un 40 % en el resto:
+  cada instrucción lenta pagaba una entrada fallida.
+- Atiende el caso común (locales sin boxear, dos `int` o dos `float`) y **se rinde sin haber
+  tocado nada** en cualquier otro: local capturado, strings, uint, desborde, división por cero.
+  El camino general ejecuta esa instrucción entera y arma el error con su posición.
+- Lo que depende de la función en curso es inmutable dentro del bucle interior; `Call` y
+  `Return` dan un giro al exterior. Con todo mutable en un solo bucle, añadir las llamadas
+  empeoraba los bucles simples (`loopsum` 196 → 217 ms).
+- Los argumentos de una llamada se mueven uno a uno (`pop`); con `extend(drain)` `fibrec`
+  quedaba en 480 ms y así en 410.
+- No entra con fuel ni con el GC en modo estrés (ambos cuentan instrucción a instrucción). El
+  salto atrás que toca consultar la parada cooperativa lo hace el camino general, y cada 4096
+  llamadas encadenadas el núcleo vuelve a la cabecera, donde se ve la parada de otro worker.
+- El fin de la fibra, el de un callback de la FFI, el cierre de un `try_call`, el perfilador
+  y el límite de marcos siguen en el camino general.
+
+**Medición** (mediana de 9 corridas, ms, Rust 1.100.1, máquina con algo de carga):
+
+| Programa | 1.27.111 oficial | 1.27.135 oficial | main | núcleo caliente | Cambio sobre main |
+|---|---|---|---|---|---|
+| `loopsum` | 343.2 | 431.2 | 368.4 | 194.2 | −47 % |
+| `fibrec` | 684.8 | 765.9 | 773.9 | 416.1 | −46 % |
+| `sortnums` | 108.5 | 117.4 | 105.8 | 74.0 | −30 % |
+| `jsonserialize` | 80.5 | 89.4 | 88.1 | 74.4 | −16 % |
+| `treealloc` | 485.8 | 510.4 | 487.0 | 417.4 | −14 % |
+| `jsondeserialize` | 273.3 | 289.6 | 282.2 | 242.6 | −14 % |
+| `matrixmul` | 16.8 | 18.5 | 17.6 | 15.5 | −12 % |
+| `logparse` | 65.6 | 73.6 | 73.9 | 65.5 | −11 % |
+| `wordcount` | 142.8 | 158.2 | 156.8 | 141.6 | −10 % |
+| `regex` | 236.0 | 252.8 | 246.3 | 229.4 | −7 % |
+
+`loopsum` baja de 866 a ~365 instrucciones de máquina por vuelta. El arranque no cambia (un
+programa vacío: 77,5 → 77,8 millones de instrucciones, 18,4 MB) y el binario crece 16 KB.
+
+**Lo que queda**, sin medir todavía (IDEAS): ampliar el conjunto con las instrucciones que
+leen el heap sin reservar (campo de struct, prueba de variante, índice), opcodes tipados desde
+el checker, un valor escalar copiable y el bytecode compacto. Dentro del núcleo quedan ~52
+instrucciones de máquina por instrucción de bytecode; Lua anda por 30.
+
+**Lección.** Contar instrucciones retiradas antes de perfilar por tiempo: decía desde el
+primer minuto que el problema era de cantidad de código y no de latencia. Y una optimización
+del despacho que no rinde dentro de la función grande puede rendir el doble fuera de ella.

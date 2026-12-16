@@ -4800,6 +4800,26 @@ y también serviría a `notify`). `status()` da `"unsupported"` en iOS < 26, esc
 equivalente de sistema; una ventana + `std/audio` del propio programa), `pause`/`resume`
 de AlarmKit, varias alarmas simultáneas sonando en Android (el servicio atiende una).
 
+## Núcleo caliente de la VM: lo que queda tras el primer arco (dic 2026) — sin hacer
+
+El primer arco (PERFORMANCE §32) dejó un bucle rápido aparte para ~25 instrucciones y bajó el
+cómputo entre un 7 % y un 47 %. Caminos siguientes, por orden de lo que la traza sugiere;
+ninguno medido:
+
+- **Ampliar el conjunto caliente** con lo que lee el heap sin reservar: `LocalField`,
+  `LocalTagJump`, `EnumFieldToLocal`, `IndexLL`/`IndexLocal`, `Len`. Es lo que domina
+  `treealloc` y `regex` tras el primer arco. También `CallValue` de una función sin captura.
+- **Opcodes tipados desde el checker** (`AddInt`, `LessInt`): dentro del núcleo las pruebas de
+  etiqueta son parte visible de las ~52 instrucciones de máquina que quedan por instrucción.
+  Exige la tabla de tipos checker → compilador que §29 dejó sin construir.
+- **Valor escalar copiable** (o `HeapValue` de 16 bytes): quita la comprobación de drop en cada
+  lectura y escritura. Exige `unsafe` o un `Arc` fino propio; anotar en SECURITY si se hace.
+- **Bytecode compacto**: `OpCode` ocupa 56 bytes (no 24–32, como decían las notas viejas). No
+  afecta a bucles pequeños; medir en programas con mucho código.
+- **Despacho por llamadas de cola** (`become`): sin comprobar si está en el Rust estable.
+
+Clasificación de impacto: todo interno a la VM, sin cambio de lenguaje ni de superficie.
+
 ## Live Activity en iOS: la sesión en curso en la Dynamic Island y la pantalla de bloqueo, de rayround #609 (dic 2026) — arco candidato, sin hacer
 
 rayround (cronómetro de rounds, iPhone 17 Pro, 1.27.135) publica la fase, el round y el tiempo

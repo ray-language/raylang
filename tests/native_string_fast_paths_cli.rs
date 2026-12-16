@@ -85,6 +85,87 @@ fn main() -> int {
 }
 "#;
 
+/// PERFORMANCE §35: (3) un local de tipo string que solo se presta a un helper (`index_of`,
+/// `last_index_of`, `substring`, `len`) no se clona — también cuando un operando POSTERIOR lo
+/// reasigna, que es el caso en que hay que seguir clonando; y (4) el `sort_by` del prelude corre
+/// en el nativo como el mismo merge escrito en Rust: mismas comparaciones en el mismo orden,
+/// así que da lo mismo que la VM incluso con un comparador que no es un orden estricto.
+const PROGRAM_SORT: &str = r#"
+struct Row { id: int, score: int, name: string }
+
+fn ints(xs: [int]) -> string {
+    var out = "";
+    for x in xs {
+        out = out + "${x} ";
+    }
+    out
+}
+
+fn floats(xs: [float]) -> string {
+    var out = "";
+    for x in xs {
+        out = out + "${x} ";
+    }
+    out
+}
+
+fn show(rows: [Row]) -> string {
+    var out = "";
+    for r in rows {
+        out = out + "${r.id}:${r.score}:${r.name} ";
+    }
+    out
+}
+
+fn main() -> int {
+    // Préstamos: el texto se reasigna DENTRO de un operando posterior de la misma llamada.
+    var s = "alpha,beta,gamma";
+    let needle = ",";
+    print(to_string(index_of(s, needle).unwrap_or(0 - 1)));
+    print(to_string(index_of(s, { s = "x,y"; needle }).unwrap_or(0 - 1)));
+    print(s);
+    var t = "0123456789";
+    print(t.substring(2, { t = "abcdefghij"; 5 }));
+    print(t);
+    var u = "uno dos tres";
+    print(to_string(last_index_of(u, { u = "a b"; " " }).unwrap_or(0 - 1)));
+    print(to_string(u.len()) + " " + to_string(index_of(u, " ").unwrap_or(0 - 1)));
+    let fixed = "clave=valor=fin";
+    print(fixed.substring(index_of(fixed, "=").unwrap_or(0) + 1, last_index_of(fixed, "=").unwrap_or(0)));
+
+    // Orden: estable, por campo entero y por campo string, con empates.
+    var rows: [Row] = [];
+    var seed = 7;
+    for i in 0..40 {
+        seed = (seed * 1103515245 + 12345) % 2147483648;
+        rows.push(Row { id: i, score: seed % 6, name: "n${seed % 4}" });
+    }
+    print(show(rows.sort_by(fn(a: Row, b: Row) -> bool { a.score < b.score })));
+    print(show(rows.sort_by(fn(a: Row, b: Row) -> bool { a.name < b.name })));
+    print(show(rows.sort_by(fn(a: Row, b: Row) -> bool { a.score > b.score || (a.score == b.score && a.id > b.id) })));
+    // Comparadores que NO son un orden estricto: el resultado depende del orden exacto de las
+    // comparaciones, y tiene que ser el de la VM.
+    print(show(rows.sort_by(fn(a: Row, b: Row) -> bool { a.score <= b.score })));
+    print(show(rows.sort_by(fn(a: Row, b: Row) -> bool { true })));
+    print(show(rows.sort_by(fn(a: Row, b: Row) -> bool { (a.id + b.score) % 3 == 0 })));
+    // El número de comparaciones también coincide.
+    var calls = 0;
+    let counted = rows.sort_by(fn(a: Row, b: Row) -> bool { calls = calls + 1; a.score < b.score });
+    print("${calls} ${counted.len()}");
+    // Bordes: vacío, un elemento, potencias de dos y no, y por clave.
+    let empty: [int] = [];
+    print(to_string(empty.sort_by(fn(a: int, b: int) -> bool { a < b }).len()));
+    print(ints([5].sort_by(fn(a: int, b: int) -> bool { a < b })));
+    print(ints([3, 1, 2].sort_by(fn(a: int, b: int) -> bool { a < b })));
+    print(ints([9, 8, 7, 6, 5, 4, 3, 2].sort_by(fn(a: int, b: int) -> bool { a < b })));
+    print(floats([2.5, 0.0 - 1.0, 9.0, 2.5, 0.5].sort_by(fn(a: float, b: float) -> bool { a < b })));
+    print(["pera", "uva", "kiwi", "higo"].sort_by_key(fn(w: string) -> int { w.len() }).join(","));
+    // El arreglo original no cambia.
+    print("${rows[0].id} ${rows[39].id}");
+    0
+}
+"#;
+
 fn has_rustc() -> bool {
     Command::new("rustc").arg("--version").output().map(|o| o.status.success()).unwrap_or(false)
 }
@@ -114,5 +195,31 @@ fn native_interpolation_and_index_of_match_the_vm() {
     assert!(vm_out.contains("v=-9223372036854775808;"), "{vm_out}");
     assert!(vm_out.contains("[9223372036854775807] <9223372036854775807> {9223372036854775807}"), "{vm_out}");
     assert!(vm_out.contains("user42"), "{vm_out}");
+    let _ = std::fs::remove_dir_all(&base);
+}
+
+#[test]
+fn native_borrowed_operands_and_sort_by_match_the_vm() {
+    if !has_rustc() {
+        eprintln!("saltando: rustc no disponible");
+        return;
+    }
+    let base = std::env::temp_dir().join(format!("ray_native_sortfast_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base);
+    std::fs::create_dir_all(&base).unwrap();
+    let src = base.join("sortfast.ray");
+    std::fs::write(&src, PROGRAM_SORT).unwrap();
+    let bin = base.join(format!("sortfast_native{}", std::env::consts::EXE_SUFFIX));
+    let out = Command::new(BIN).args(["build", "--native", src.to_str().unwrap(), "-o", bin.to_str().unwrap()]).output().unwrap();
+    assert!(out.status.success(), "compila el nativo: {}", String::from_utf8_lossy(&out.stderr));
+
+    let vm = Command::new(BIN).args(["run", src.to_str().unwrap()]).output().expect("corre la VM");
+    let native = Command::new(&bin).output().expect("corre el nativo");
+    assert!(vm.status.success(), "la VM termina bien: {}", String::from_utf8_lossy(&vm.stderr));
+    assert!(native.status.success(), "el nativo termina bien: {}", String::from_utf8_lossy(&native.stderr));
+    let (vm_out, native_out) = (String::from_utf8_lossy(&vm.stdout), String::from_utf8_lossy(&native.stdout));
+    assert_eq!(vm_out, native_out, "la salida del nativo coincide con la de la VM");
+    // El operando posterior reasignó el texto y la búsqueda vio el valor ANTERIOR, como en la VM.
+    assert!(vm_out.starts_with("5\n5\nx,y\n234\nabcdefghij\n7\n3 1\nvalor\n"), "{vm_out}");
     let _ = std::fs::remove_dir_all(&base);
 }

@@ -3593,3 +3593,32 @@ instrucciones (Go: 2.62 ms, 84 M). El resto del sondeo y del banco, sin cambio.
 **Lo que queda.** La misma idea fuera del `for`: el cuerpo de una función que recibe un struct y
 solo toca sus campos, y los `while` con índice (`let p = ps[i]`). Sin medir.
 
+## 38. El nativo: `for c in s.chars()`, y `strscan`, `grid`, `enums` y `queens` contra Go (dic 2026)
+
+Los cuatro programas del sondeo donde Go ganaba por poco, uno por uno. La columna que manda es
+la de instrucciones retiradas: la máquina estaba cargada y los tiempos bailan.
+
+**`strscan`** (recorrer 40 000 veces una línea de 104 caracteres): 178 M de instrucciones contra
+121 de Go. `for c in line.chars()` materializaba el `[char]` en cada vuelta exterior (un
+`Vec<char>` dentro de un `Rc<RefCell>`) y lo recorría por índice con un préstamo por elemento.
+Ahora, con la llamada a `chars()` en el propio `for`, itera los caracteres del string directo;
+el string se liga a un temporal antes, así que el bucle ve el de la entrada aunque el cuerpo lo
+reasigne, igual que antes. 178 → 85 M de instrucciones; 7.40 → 3.35 ms en reposo (Go 5.00).
+
+**`enums`** (un intérprete de pila con `match` sobre un enum): 167 M contra 92. `xs.pop()` y
+`xs.len()` clonaban el `Rc` del arreglo antes de pedir el préstamo. `emit_borrowed` cubre ahora
+también el receptor arreglo: 167 → 151 M (−10 %), unos 0.3 ms. Lo que queda es un préstamo
+de `RefCell` por cada `push`/`pop` de la pila; Go no tiene equivalente.
+
+**`grid`** (criba y programación dinámica sobre `[[int]]`): MISMAS instrucciones que Go (183 M
+contra 181–214 según la corrida) con los préstamos ya izados (M451). La diferencia de tiempo
+(11 contra 9 ms) no está en el código generado; no se encontró palanca.
+
+**`queens`** (vuelta atrás con tres `[bool]`): no clonar el `Rc` del arreglo en cada `x[i] = v`
+baja las instrucciones un 8 % y el tiempo nada (7.0 ms en ambos; Go 5.3). No se implementó. Lo
+que queda es la recursión (el contador de profundidad) y un préstamo por lectura.
+
+**Medición final del sondeo** (instrucciones retiradas, millones; antes → ahora, y Go):
+`strscan` 178 → 85 (121), `structs` 145 → 85 (84), `enums` 167 → 151 (92); el resto, igual. El
+banco políglota no cambia.
+

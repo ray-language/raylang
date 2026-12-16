@@ -27,6 +27,11 @@ Todas las versiones notables de raylang. El formato sigue el espíritu de
   vuelta en vez de una por campo. Actualizar 1000 partículas 3000 veces baja de 4.08 a 2.91 ms
   (PERFORMANCE §37). Mismo resultado que la VM.
 
+- **Binario nativo: `for c in s.chars()` no construye el arreglo de caracteres**: recorre el
+  string directo. Escanear 40 000 veces una línea de 104 caracteres baja de 7.40 a 3.35 ms
+  (PERFORMANCE §38). `xs.len()` y `xs.pop()` sobre un arreglo local tampoco clonan ya su
+  referencia.
+
 ## 1.27.136 — 2026-12-16
 
 - **VM: entre un 7 % y un 50 % más rápida en cómputo**: las instrucciones más frecuentes

@@ -3419,3 +3419,33 @@ La memoria pico no cambia en ninguno. `jsondeserialize` pasa de perder con Rust 
 en este programa); `__ray_last_index_of` con aguja de varios bytes, que sigue por `rfind`; la VM
 tiene sus propios `index_of` e interpolación y no se ha medido si les pasa lo mismo.
 
+**Caminos nunca medidos en el nativo, medidos ahora** (16 dic 2026; mismo arnés, los diez
+programas salvo donde se dice; mediana de 9):
+
+| Camino | Resultado |
+|---|---|
+| `panic = "abort"` (se había descartado por diseño, sin medir) | sin cambio en nueve; `matrixmul` 5.8 → 4.6 ms (137 → 50 M de instrucciones: sin aristas de desenrollado el bucle vectoriza mejor) |
+| `-C target-cpu=native` sobre `--release` | sin cambio o hasta +8 % (`wordcount`) |
+| LTO `thin` con 16 unidades en vez de `fat` con una | entre +3 % y +12 % (peor) |
+| PGO por programa, entrenado con el propio programa (el mejor caso) | `fibrec`, `treealloc`, `sortnums` sin cambio; `wordcount` −11 %, `jsondeserialize` −15 %, `regex` −16 % |
+| Quitar los `clone` de `Rc` redundantes (a mano, `jsondeserialize`) | −4 % |
+
+Ninguno de los perfiles de compilación justifica cambiar el `--release` de hoy. El PGO rinde
+en los programas de cadenas, pero pide un flujo de usuario (compilar, entrenar, recompilar).
+
+**El prólogo de llamada, otra vez** (`fib(34)` en el arnés, mediana de 5, ms):
+
+| Prólogo | ms |
+|---|---|
+| hoy: contador de profundidad en memoria (M295/M430) | 29.0 |
+| ninguno (el techo) | 17.6 |
+| solo lectura: la dirección de un local contra un límite en un `static` | 18.0 |
+| solo lectura: lo mismo con el límite en un `thread_local` | 18.0 |
+
+Comparar la dirección de la pila con un límite no escribe en memoria y cuesta lo que no
+comprobar nada: es el techo de §27 (17,3) sin pasar la profundidad como parámetro ni publicarla
+en cada sitio de llamada, que fue lo que hizo retirar M452. Lo que cambia es el contrato: el
+corte deja de ser a un número exacto de marcos (hoy el nativo corta en el mismo marco que la
+VM, y `tests/native_depth_cli.rs` lo asevera) y pasa a ser por bytes de pila. Pendiente de
+decisión; no se ha implementado.
+

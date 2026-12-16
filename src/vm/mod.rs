@@ -191,6 +191,21 @@ pub fn run(chunk: &Chunk) -> Result<Value, RuntimeError> {
     run_program(&program)
 }
 
+/// El conjunto caliente del núcleo (`Vm::run_hot`): las instrucciones que mueven valores entre
+/// locales y pila, la aritmética y las guardas. Ninguna reserva en el heap del GC, llama ni
+/// conmuta de fibra.
+#[inline(always)]
+fn is_hot(i: &OpCode) -> bool {
+    matches!(i, OpCode::Constant(_) | OpCode::True | OpCode::False | OpCode::Unit | OpCode::Pop
+        | OpCode::GetLocal(_) | OpCode::GetLocalLocal(..) | OpCode::GetLocalConst(..) | OpCode::SetLocal(_)
+        | OpCode::InitLocal(_) | OpCode::CopyLocal(..)
+        | OpCode::Add | OpCode::Sub | OpCode::Mul | OpCode::Div | OpCode::Rem
+        | OpCode::Arith(..) | OpCode::ArithSet(..) | OpCode::ArithStack(..)
+        | OpCode::AddLocalConst(..) | OpCode::SubLocalConst(..) | OpCode::IncLocalConst(..) | OpCode::IncJump(..)
+        | OpCode::Jump(_) | OpCode::JumpIfFalse(_) | OpCode::CmpJump(..) | OpCode::CmpJumpSrc(..)
+        | OpCode::GetLocalConstCmpJump(..) | OpCode::LocalLocalCmpJump(..))
+}
+
 /// El caso común de una comparación: dos `int` o dos `float` (IEEE, como el camino general).
 #[inline(always)]
 fn cmp_fast(op: CmpOp, l: &HeapValue, r: &HeapValue) -> Option<bool> {
@@ -540,6 +555,13 @@ impl<'a> Vm<'a> {
             // La instrucción se toma PRESTADA del programa (Opt.1: sin clonar). `instr` vive lo que
             // `program` (toda la VM), así que no estorba a las mutaciones de `self` del cuerpo.
             let instr = &code[ip];
+            // Núcleo caliente (PERFORMANCE §32): una instrucción del conjunto caliente entra al
+            // bucle rápido, que sigue mientras el caso sea el común. Si no avanzó, la ejecuta el
+            // camino general. Con fuel o con el GC en modo estrés no se entra: ambos cuentan
+            // instrucción a instrucción.
+            if is_hot(instr) && self.fuel == u64::MAX && !self.cur.heap.stress && self.run_hot(fi, base, func, ip) != ip {
+                continue;
+            }
             self.cur.frames[fi].ip = ip + 1; // avance por defecto; los saltos lo cambian
 
             // M12.3: ejecutamos la instrucción dentro de un cierre que devuelve `Ok(Some(v))` (fin del
@@ -5605,6 +5627,233 @@ impl<'a> Vm<'a> {
     /// FFI (M41): la llamada a una función C, con sus callbacks (IDEAS §131). Vive fuera de
     /// `exec_instr` a propósito: es código frío y grande, y dentro del despacho empeoraba el
     /// bucle caliente de todos los programas (PERFORMANCE §31).
+    /// Núcleo caliente: ejecuta instrucciones del conjunto caliente desde `ip` mientras el caso
+    /// sea el común (locales sin boxear, int/float) y devuelve el `ip` donde se rinde. Una
+    /// instrucción que se rinde NO ha tocado nada: el camino general la ejecuta entera (y arma
+    /// el error con su posición si lo hay).
+    #[inline(never)]
+    fn run_hot(&mut self, fi: usize, base: usize, func: usize, mut ip: usize) -> usize {
+        use crate::bytecode::Src;
+        let f = &self.program.functions[func];
+        let code = &f.chunk.code[..];
+        let consts = &f.consts[..];
+        let no_boxing = !f.has_captured;
+        let cur = &mut self.cur;
+        macro_rules! plain {
+            ($slot:expr) => {
+                match &cur.locals[base + $slot] {
+                    Local::Plain(v) => v,
+                    Local::Boxed(_) => break,
+                }
+            };
+        }
+        macro_rules! src {
+            ($s:expr) => {
+                match $s {
+                    Src::Local(slot) => plain!(*slot),
+                    Src::Const(c) => &consts[*c],
+                }
+            };
+        }
+        macro_rules! back {
+            () => {
+                // El salto atrás que toca consultar la parada lo hace el camino general.
+                if self.backedges == 1 {
+                    break;
+                }
+                self.backedges -= 1;
+            };
+        }
+        loop {
+            let Some(instr) = code.get(ip) else { break };
+            match instr {
+                OpCode::Constant(idx) => match &consts[*idx] {
+                    HeapValue::Bytes(_) => break,
+                    v => cur.stack.push(v.clone()),
+                },
+                OpCode::True => cur.stack.push(HeapValue::Bool(true)),
+                OpCode::False => cur.stack.push(HeapValue::Bool(false)),
+                OpCode::Unit => cur.stack.push(HeapValue::Unit),
+                OpCode::Pop => {
+                    if cur.stack.pop().is_none() {
+                        break;
+                    }
+                }
+                OpCode::GetLocal(s) => {
+                    let v = plain!(*s).clone();
+                    cur.stack.push(v);
+                }
+                OpCode::GetLocalLocal(s, t) => {
+                    let a = plain!(*s).clone();
+                    let b = plain!(*t).clone();
+                    cur.stack.push(a);
+                    cur.stack.push(b);
+                }
+                OpCode::GetLocalConst(s, c) => {
+                    let a = plain!(*s).clone();
+                    cur.stack.push(a);
+                    cur.stack.push(consts[*c].clone());
+                }
+                OpCode::SetLocal(s) => {
+                    let _ = plain!(*s);
+                    let Some(v) = cur.stack.pop() else { break };
+                    cur.locals[base + *s] = Local::Plain(v);
+                }
+                OpCode::InitLocal(s) => {
+                    if !no_boxing {
+                        break;
+                    }
+                    let Some(v) = cur.stack.pop() else { break };
+                    cur.locals[base + *s] = Local::Plain(v);
+                }
+                OpCode::CopyLocal(s, d) => {
+                    if !no_boxing {
+                        break;
+                    }
+                    let v = plain!(*s).clone();
+                    cur.locals[base + *d] = Local::Plain(v);
+                }
+                OpCode::Add | OpCode::Sub | OpCode::Mul | OpCode::Div | OpCode::Rem => {
+                    let op = match instr {
+                        OpCode::Add => crate::bytecode::ArithOp::Add,
+                        OpCode::Sub => crate::bytecode::ArithOp::Sub,
+                        OpCode::Mul => crate::bytecode::ArithOp::Mul,
+                        OpCode::Div => crate::bytecode::ArithOp::Div,
+                        _ => crate::bytecode::ArithOp::Rem,
+                    };
+                    let n = cur.stack.len();
+                    if n < 2 {
+                        break;
+                    }
+                    match arith_fast(op, &cur.stack[n - 2], &cur.stack[n - 1]) {
+                        Some(Ok(v)) => {
+                            cur.stack.truncate(n - 1);
+                            cur.stack[n - 2] = v;
+                        }
+                        _ => break,
+                    }
+                }
+                OpCode::Arith(op, a, b) => match arith_fast(*op, src!(a), src!(b)) {
+                    Some(Ok(v)) => cur.stack.push(v),
+                    _ => break,
+                },
+                OpCode::ArithSet(op, a, b, dst) => {
+                    let _ = plain!(*dst);
+                    match arith_fast(*op, src!(a), src!(b)) {
+                        Some(Ok(v)) => cur.locals[base + *dst] = Local::Plain(v),
+                        _ => break,
+                    }
+                }
+                OpCode::ArithStack(op, b) => {
+                    let r = src!(b);
+                    let Some(l) = cur.stack.last_mut() else { break };
+                    match arith_fast(*op, l, r) {
+                        Some(Ok(v)) => *l = v,
+                        _ => break,
+                    }
+                }
+                OpCode::AddLocalConst(s, c) => match (plain!(*s), &consts[*c]) {
+                    (HeapValue::Int(a), HeapValue::Int(b)) => match a.checked_add(*b) {
+                        Some(r) => cur.stack.push(HeapValue::Int(r)),
+                        None => break,
+                    },
+                    _ => break,
+                },
+                OpCode::SubLocalConst(s, c) => match (plain!(*s), &consts[*c]) {
+                    (HeapValue::Int(a), HeapValue::Int(b)) => match a.checked_sub(*b) {
+                        Some(r) => cur.stack.push(HeapValue::Int(r)),
+                        None => break,
+                    },
+                    _ => break,
+                },
+                OpCode::IncLocalConst(s, c) => match (plain!(*s), &consts[*c]) {
+                    (HeapValue::Int(a), HeapValue::Int(b)) => match a.checked_add(*b) {
+                        Some(r) => cur.locals[base + *s] = Local::Plain(HeapValue::Int(r)),
+                        None => break,
+                    },
+                    _ => break,
+                },
+                OpCode::IncJump(s, c, target) => match (plain!(*s), &consts[*c]) {
+                    (HeapValue::Int(a), HeapValue::Int(b)) => match a.checked_add(*b) {
+                        Some(r) => {
+                            back!();
+                            cur.locals[base + *s] = Local::Plain(HeapValue::Int(r));
+                            ip = *target;
+                            continue;
+                        }
+                        None => break,
+                    },
+                    _ => break,
+                },
+                OpCode::Jump(target) => {
+                    if *target < ip {
+                        back!();
+                    }
+                    ip = *target;
+                    continue;
+                }
+                OpCode::JumpIfFalse(target) => match cur.stack.last() {
+                    Some(HeapValue::Bool(false)) => {
+                        ip = *target;
+                        continue;
+                    }
+                    Some(_) => {}
+                    None => break,
+                },
+                OpCode::CmpJump(op, target) => {
+                    let n = cur.stack.len();
+                    if n < 2 {
+                        break;
+                    }
+                    match cmp_fast(*op, &cur.stack[n - 2], &cur.stack[n - 1]) {
+                        Some(res) => {
+                            cur.stack.truncate(n - 2);
+                            if !res {
+                                ip = *target;
+                                continue;
+                            }
+                        }
+                        None => break,
+                    }
+                }
+                OpCode::CmpJumpSrc(op, b, target) => {
+                    let r = src!(b);
+                    let Some(l) = cur.stack.last() else { break };
+                    match cmp_fast(*op, l, r) {
+                        Some(res) => {
+                            cur.stack.pop();
+                            if !res {
+                                ip = *target;
+                                continue;
+                            }
+                        }
+                        None => break,
+                    }
+                }
+                OpCode::GetLocalConstCmpJump(s, c, op, target) => match cmp_fast(*op, plain!(*s), &consts[*c]) {
+                    Some(true) => {}
+                    Some(false) => {
+                        ip = *target;
+                        continue;
+                    }
+                    None => break,
+                },
+                OpCode::LocalLocalCmpJump(a, b, op, target) => match cmp_fast(*op, plain!(*a), plain!(*b)) {
+                    Some(true) => {}
+                    Some(false) => {
+                        ip = *target;
+                        continue;
+                    }
+                    None => break,
+                },
+                _ => break,
+            }
+            ip += 1;
+        }
+        cur.frames[fi].ip = ip;
+        ip
+    }
+
     #[inline(never)]
     fn call_extern(&mut self, idx: usize, argc: usize, func: usize, ip: usize) -> Result<(), RuntimeError> {
         let program = self.program;

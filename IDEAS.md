@@ -4807,11 +4807,11 @@ aritmética, guardas, llamadas, lecturas del heap, construcción de structs y va
 el cómputo entre un 7 % y un 50 %. Dentro del núcleo el límite pasó a ser la latencia de la
 pila de operandos, no la cantidad de código. Caminos siguientes, por orden:
 
-- **Expresiones a tres direcciones con temporales** (el siguiente): que el compilador baje
-  `acc = (acc + i * i) % M` a instrucciones con operandos direccionados y destino en un local
-  (`ArithSet`), con temporales, en vez de apilar y desapilar. Medido a mano con el bucle de
-  `loopsum` reescrito con temporales: 185 → 138 ms con la misma VM. Exige asignar slots
-  temporales en el compilador de bytecode; no toca el lenguaje.
+- **Tres direcciones más allá de la aritmética pura**: HECHO para árboles de `+ - * / %` sobre
+  locales y literales (PERFORMANCE §33, `loopsum` −28 %). Falta lo que hoy corta el árbol: un
+  índice (`a[i] * b[j]`), un campo (`p.x + p.y`), el resultado de una llamada
+  (`fib(n - 1) + fib(n - 2)`) y las guardas (`i * i < n`). Pide instrucciones direccionadas
+  con destino en un local (índice → local, campo → local, llamada → local). Sin medir.
 - **Opcodes tipados desde el checker** (`AddInt`, `LessInt`): quitan las pruebas de etiqueta.
   Exige la tabla de tipos checker → compilador que §29 dejó sin construir. Sin medir.
 - **Bytecode compacto**: `OpCode` ocupa 56 bytes (no 24–32, como decían las notas viejas). No

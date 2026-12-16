@@ -13,6 +13,11 @@ Todas las versiones notables de raylang. El formato sigue el espíritu de
   de 482 a 334, `regex` de 245 a 208 (PERFORMANCE §32). No cambia ningún comportamiento: los
   errores salen con el mismo mensaje, posición y traza.
 
+- **VM: las expresiones aritméticas anidadas no pasan por la pila**: `acc = (acc + i * i) % m`
+  se compila a tres instrucciones con temporales en vez de cinco con idas y vueltas a la pila
+  de operandos. `loopsum` baja otro 28 % (184 → 132 ms; 358 antes de los dos cambios). Mismo
+  resultado y mismos errores (PERFORMANCE §33).
+
 - **VM: recupera parte de lo que perdió en la 1.27.112**: los callbacks de la FFI dejaron
   dentro del bucle de despacho un código que, con las versiones recientes de Rust con que se
   compilan las releases, frenaba todos los programas entre un 7 % y un 14 %. Fuera de línea,

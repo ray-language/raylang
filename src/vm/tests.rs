@@ -3991,3 +3991,52 @@ fn hot_core_errors_keep_message_and_position() {
         assert_eq!((hot.msg.as_str(), hot.line), (interp.msg.as_str(), interp.line), "VM vs intérprete: {src}");
     }
 }
+
+/// PERFORMANCE §32: las llamadas directas y los retornos dentro del núcleo caliente — recursión,
+/// llamadas con varios argumentos, retorno temprano con operandos pendientes, funciones con
+/// locales capturados (que el núcleo cede) y `?` atravesando marcos.
+#[test]
+fn hot_core_calls_oracle() {
+    for src in [
+        "fn fib(n: int) -> int { if (n < 2) { n } else { fib(n - 1) + fib(n - 2) } } fn main() -> int { fib(20) }",
+        "fn mix(a: int, b: int, c: int) -> int { let t = a * b; t - c } fn main() -> int { var s = 0; for i in 0..300 { s = s + mix(i, i + 1, 3); } s }",
+        "fn pick(n: int) -> int { if (n % 3 == 0) { return n * 2; } if (n % 5 == 0) { return 1 + pick(n - 1); } n } fn main() -> int { var s = 0; for i in 0..200 { s = s + 1 + pick(i); } s }",
+        "fn counter(n: int) -> int { var c = 0; let bump = fn() { c = c + 1; }; for i in 0..n { bump(); } c } fn main() -> int { var s = 0; for i in 0..40 { s = s + counter(i); } s }",
+        "fn half(n: int) -> Result<int, string> { if (n % 2 == 0) { Result.Ok(n / 2) } else { Result.Err(\"odd\") } } fn quarter(n: int) -> Result<int, string> { let h = half(n)?; half(h) } fn main() -> int { var s = 0; for i in 0..100 { s = s + 1 + match (quarter(i)) { Result.Ok(v) => v, Result.Err(_) => 0 - 1 }; } s }",
+        "fn even(n: int) -> bool { if (n == 0) { true } else { odd(n - 1) } } fn odd(n: int) -> bool { if (n == 0) { false } else { even(n - 1) } } fn main() -> int { var c = 0; for i in 0..60 { if (even(i)) { c = c + 1; } } c }",
+    ] {
+        oracle_program(src);
+        oracle_stress(src);
+    }
+}
+
+/// PERFORMANCE §32: un error dentro de una función llamada desde el núcleo caliente conserva la
+/// traza de llamadas (cada marco con la posición de su llamada en vuelo), y el desborde de la
+/// pila de marcos se ve a la misma profundidad.
+#[test]
+fn hot_core_calls_keep_trace_and_depth_limit() {
+    let run_both = |src: &str| {
+        let tokens = crate::lexer::lex(src).expect("lex ok");
+        let mut prog = crate::parser::parse(tokens).expect("parse ok");
+        crate::checker::check(&mut prog).expect("check ok");
+        let compiled = compile_program(&prog).expect("compila");
+        let hot = run_program(&compiled).expect_err("la VM debe errar");
+        let mut vm = Vm::new(&compiled);
+        vm.cur.heap.stress = true;
+        let general = match vm.run() {
+            Err(e) => e,
+            Ok(_) => panic!("la VM en estrés debe errar: {src}"),
+        };
+        (hot, general)
+    };
+    let (hot, general) = run_both("fn inv(n: int) -> int {\n  100 / n\n}\nfn walk(n: int) -> int {\n  if (n < 0) { 0 } else { inv(n) + walk(n - 1) }\n}\nfn main() -> int {\n  walk(5)\n}");
+    assert_eq!(hot.msg, "integer division by zero");
+    assert_eq!((hot.line, hot.col), (general.line, general.col));
+    let shape = |e: &RuntimeError| e.trace.iter().map(|t| (t.name.clone(), t.line, t.col)).collect::<Vec<_>>();
+    assert_eq!(shape(&hot), shape(&general));
+    assert!(hot.trace.len() >= 7, "traza: {:?}", shape(&hot));
+
+    let (hot, general) = run_both("fn down(n: int) -> int {\n  1 + down(n + 1)\n}\nfn main() -> int {\n  down(0)\n}");
+    assert_eq!(hot.msg, general.msg);
+    assert_eq!(hot.trace.len(), general.trace.len());
+}

@@ -119,6 +119,10 @@ fn program_uses_spawn(program: &CompiledProgram) -> bool {
 /// M330 D1: saltos hacia atrás entre consultas de la parada cooperativa (ver `Vm::backedges`).
 const STOP_CHECK_BACKEDGES: u32 = 4096;
 
+/// Llamadas que el núcleo caliente (`Vm::run_hot`) encadena antes de volver a la cabecera del
+/// bucle general, que es donde se ve la parada pedida por otro worker.
+const HOT_CALL_BUDGET: u32 = 4096;
+
 #[derive(Clone, Copy)]
 struct ProgRef<'a>(&'a CompiledProgram);
 // SAFETY: el programa es inmutable durante la ejecución y sus constantes sólo se leen (sin tocar refcounts
@@ -203,7 +207,8 @@ fn is_hot(i: &OpCode) -> bool {
         | OpCode::Arith(..) | OpCode::ArithSet(..) | OpCode::ArithStack(..)
         | OpCode::AddLocalConst(..) | OpCode::SubLocalConst(..) | OpCode::IncLocalConst(..) | OpCode::IncJump(..)
         | OpCode::Jump(_) | OpCode::JumpIfFalse(_) | OpCode::CmpJump(..) | OpCode::CmpJumpSrc(..)
-        | OpCode::GetLocalConstCmpJump(..) | OpCode::LocalLocalCmpJump(..))
+        | OpCode::GetLocalConstCmpJump(..) | OpCode::LocalLocalCmpJump(..)
+        | OpCode::Call(..) | OpCode::Return | OpCode::ReturnLocal(_))
 }
 
 /// El caso común de una comparación: dos `int` o dos `float` (IEEE, como el camino general).
@@ -559,7 +564,7 @@ impl<'a> Vm<'a> {
             // bucle rápido, que sigue mientras el caso sea el común. Si no avanzó, la ejecuta el
             // camino general. Con fuel o con el GC en modo estrés no se entra: ambos cuentan
             // instrucción a instrucción.
-            if is_hot(instr) && self.fuel == u64::MAX && !self.cur.heap.stress && self.run_hot(fi, base, func, ip) != ip {
+            if is_hot(instr) && self.fuel == u64::MAX && !self.cur.heap.stress && self.run_hot(fi, base, func, ip) {
                 continue;
             }
             self.cur.frames[fi].ip = ip + 1; // avance por defecto; los saltos lo cambian
@@ -5632,13 +5637,26 @@ impl<'a> Vm<'a> {
     /// instrucción que se rinde NO ha tocado nada: el camino general la ejecuta entera (y arma
     /// el error con su posición si lo hay).
     #[inline(never)]
-    fn run_hot(&mut self, fi: usize, base: usize, func: usize, mut ip: usize) -> usize {
+    fn run_hot(&mut self, mut fi: usize, base: usize, mut func: usize, mut ip: usize) -> bool {
         use crate::bytecode::Src;
-        let f = &self.program.functions[func];
-        let code = &f.chunk.code[..];
-        let consts = &f.consts[..];
-        let no_boxing = !f.has_captured;
+        let program = self.program;
+        let entry_ip = ip;
+        // ¿Cambió el marco en curso (llamada o retorno)? Entonces lo que el bucle general leyó
+        // antes de entrar ya no vale, aunque el `ip` coincida.
+        let mut switched = false;
+        // Llamadas que quedan antes de volver a la cabecera del bucle general (parada entre
+        // workers, GC): una recursión sin saltos atrás no pasa por `backedges`.
+        let mut calls = HOT_CALL_BUDGET;
         let cur = &mut self.cur;
+        let mut next_base = base;
+        // Un giro del bucle exterior por marco: lo que depende de la función en curso queda
+        // fijo dentro del interior (que es el caliente), y `Call`/`Return` vuelven aquí.
+        'frame: loop {
+            let f = &program.functions[func];
+            let code = &f.chunk.code[..];
+            let consts = &f.consts[..];
+            let no_boxing = !f.has_captured;
+            let base = next_base;
         macro_rules! plain {
             ($slot:expr) => {
                 match &cur.locals[base + $slot] {
@@ -5846,12 +5864,68 @@ impl<'a> Vm<'a> {
                     }
                     None => break,
                 },
+                // Llamada directa a una función sin locales capturados: abre el marco y sigue
+                // en ella sin salir del núcleo.
+                OpCode::Call(idx, argc) => {
+                    let callee = &program.functions[*idx];
+                    let n = cur.stack.len();
+                    if callee.has_captured || calls == 0 || n < *argc || cur.frames.len() >= max_frames() || profile::enabled() {
+                        break;
+                    }
+                    calls -= 1;
+                    let nbase = cur.locals.len();
+                    cur.locals.resize_with(nbase + callee.num_locals, || Local::Plain(HeapValue::Unit));
+                    for i in (0..*argc).rev() {
+                        if let Some(v) = cur.stack.pop() {
+                            cur.locals[nbase + i] = Local::Plain(v);
+                        }
+                    }
+                    cur.frames[fi].ip = ip + 1;
+                    cur.frames.push(CallFrame { function: *idx, ip: 0, locals_base: nbase, upvalues: Vec::new(), stack_base: n - *argc });
+                    fi += 1;
+                    func = *idx;
+                    next_base = nbase;
+                    ip = 0;
+                    switched = true;
+                    continue 'frame;
+                }
+                // Retorno a un llamador de la misma fibra, sin `try_call` en vuelo: cierra el
+                // marco y sigue en el llamador. El fin de la fibra, el de un callback de la FFI
+                // y el cierre de un `try_call` son del camino general.
+                OpCode::Return | OpCode::ReturnLocal(_) => {
+                    if fi == 0 || fi <= cur.floor || !cur.try_markers.is_empty() || profile::enabled() {
+                        break;
+                    }
+                    let result = match instr {
+                        OpCode::ReturnLocal(slot) => match &mut cur.locals[base + *slot] {
+                            Local::Plain(v) => std::mem::replace(v, HeapValue::Unit),
+                            Local::Boxed(_) => break,
+                        },
+                        _ => match cur.stack.pop() {
+                            Some(v) => v,
+                            None => break,
+                        },
+                    };
+                    let Some(frame) = cur.frames.pop() else { break };
+                    cur.stack.truncate(frame.stack_base);
+                    cur.locals.truncate(frame.locals_base);
+                    cur.stack.push(result);
+                    fi -= 1;
+                    let caller = &cur.frames[fi];
+                    ip = caller.ip;
+                    next_base = caller.locals_base;
+                    func = caller.function;
+                    switched = true;
+                    continue 'frame;
+                }
                 _ => break,
             }
             ip += 1;
         }
+        break;
+        }
         cur.frames[fi].ip = ip;
-        ip
+        switched || ip != entry_ip
     }
 
     #[inline(never)]

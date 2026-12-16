@@ -4040,3 +4040,47 @@ fn hot_core_calls_keep_trace_and_depth_limit() {
     assert_eq!(hot.msg, general.msg);
     assert_eq!(hot.trace.len(), general.trace.len());
 }
+
+/// PERFORMANCE §32: las lecturas del heap y la construcción de structs y variantes dentro del
+/// núcleo caliente — campos, `match` sobre variantes, índices de arreglos de int, float y
+/// genéricos, y árboles que reservan en un bucle (el GC se dispara desde la cabecera).
+#[test]
+fn hot_core_heap_oracle() {
+    for src in [
+        "struct P { x: int, y: int } fn main() -> int { var s = 0; for i in 0..400 { let p = P { x: i, y: i * 2 }; s = s + p.x + p.y; } s }",
+        "enum Shape { Dot, Sq(int), Rect(int, int) } fn area(s: Shape) -> int { match (s) { Shape.Dot => 0, Shape.Sq(n) => n * n, Shape.Rect(w, h) => w * h } } fn main() -> int { var t = 0; for i in 0..300 { t = t + area(Shape.Sq(i)) + area(Shape.Rect(i, 2)) + area(Shape.Dot); } t }",
+        "struct Node { left: Option<Node>, right: Option<Node> } fn make(d: int) -> Option<Node> { if (d == 0) { Option.None } else { Option.Some(Node { left: make(d - 1), right: make(d - 1) }) } } fn count(n: Option<Node>) -> int { match (n) { Option.None => 0, Option.Some(node) => 1 + count(node.left) + count(node.right) } } fn main() -> int { var t = 0; for i in 0..20 { t = t + count(make(8)); } t }",
+        "fn main() -> int { let a = [5, 3, 8, 1, 9, 2]; var s = 0; for i in 0..6 { for j in 0..6 { if (a[i] < a[j]) { s = s + a[i] * a[j]; } } } s }",
+        "fn main() -> int { let a = [1.5, 2.5, 3.0]; var s = 0.0; for k in 0..300 { s = s + a[k % 3]; } s as int }",
+        "fn main() -> int { let words = [\"a\", \"bb\", \"ccc\"]; var s = 0; for k in 0..90 { s = s + words[k % 3].len(); } s }",
+        "struct Acc { total: int } fn main() -> int { var all: [Acc] = []; for i in 0..200 { all.push(Acc { total: i }); } var s = 0; for i in 0..200 { s = s + all[i].total; } s }",
+    ] {
+        oracle_program(src);
+        oracle_stress(src);
+    }
+}
+
+/// PERFORMANCE §32: un índice fuera de rango dentro de un bucle caliente sale del camino
+/// general con el mismo mensaje y posición.
+#[test]
+fn hot_core_index_out_of_range_keeps_message_and_position() {
+    for src in [
+        "fn main() -> int {\n  let a = [1, 2, 3];\n  var s = 0;\n  for i in 0..5 {\n    s = s + a[i];\n  }\n  s\n}",
+        "fn main() -> int {\n  let a = [1, 2, 3];\n  var s = 0;\n  var i = 2;\n  while (true) {\n    s = s + a[i];\n    i = i - 1;\n  }\n  s\n}",
+    ] {
+        let tokens = crate::lexer::lex(src).expect("lex ok");
+        let mut prog = crate::parser::parse(tokens).expect("parse ok");
+        crate::checker::check(&mut prog).expect("check ok");
+        let interp = crate::interpreter::run(&prog).expect_err("el intérprete debe errar");
+        let compiled = compile_program(&prog).expect("compila");
+        let hot = run_program(&compiled).expect_err("la VM debe errar");
+        let mut vm = Vm::new(&compiled);
+        vm.cur.heap.stress = true;
+        let general = match vm.run() {
+            Err(e) => e,
+            Ok(_) => panic!("la VM en estrés debe errar: {src}"),
+        };
+        assert_eq!((hot.msg.as_str(), hot.line, hot.col), (general.msg.as_str(), general.line, general.col), "{src}");
+        assert_eq!((hot.msg.as_str(), hot.line), (interp.msg.as_str(), interp.line), "{src}");
+    }
+}

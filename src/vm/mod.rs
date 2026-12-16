@@ -208,7 +208,22 @@ fn is_hot(i: &OpCode) -> bool {
         | OpCode::AddLocalConst(..) | OpCode::SubLocalConst(..) | OpCode::IncLocalConst(..) | OpCode::IncJump(..)
         | OpCode::Jump(_) | OpCode::JumpIfFalse(_) | OpCode::CmpJump(..) | OpCode::CmpJumpSrc(..)
         | OpCode::GetLocalConstCmpJump(..) | OpCode::LocalLocalCmpJump(..)
-        | OpCode::Call(..) | OpCode::Return | OpCode::ReturnLocal(_))
+        | OpCode::Call(..) | OpCode::Return | OpCode::ReturnLocal(_)
+        | OpCode::LocalTagJump(..) | OpCode::LocalField(..) | OpCode::EnumFieldToLocal(..) | OpCode::GetEnumField(_)
+        | OpCode::IndexLL(..) | OpCode::IndexLocal(_) | OpCode::Index | OpCode::MakeStruct(_) | OpCode::MakeEnum(..))
+}
+
+/// El elemento `i` de un arreglo para el núcleo caliente: `None` si no es un arreglo o el
+/// índice cae fuera (el camino general arma el error, e indexa strings y bytes).
+#[inline(always)]
+fn hot_element(obj: &Obj, i: i64) -> Option<HeapValue> {
+    let i = usize::try_from(i).ok()?;
+    match obj {
+        Obj::IntArray(v) => v.get(i).map(|n| HeapValue::Int(*n)),
+        Obj::FloatArray(v) => v.get(i).map(|x| HeapValue::Float(*x)),
+        Obj::Array(v) => v.get(i).cloned(),
+        _ => None,
+    }
 }
 
 /// El caso común de una comparación: dos `int` o dos `float` (IEEE, como el camino general).
@@ -5864,6 +5879,114 @@ impl<'a> Vm<'a> {
                     }
                     None => break,
                 },
+                // Lecturas del heap del GC (no reservan): la variante de un enum, un campo de
+                // struct, el payload de una variante y el elemento de un arreglo dentro de rango.
+                OpCode::LocalTagJump(slot, tag, target) => match plain!(*slot) {
+                    HeapValue::Obj(h) => match cur.heap.get(*h) {
+                        Obj::Enum(e) => {
+                            if e.tag as usize != *tag {
+                                ip = *target;
+                                continue;
+                            }
+                        }
+                        _ => break,
+                    },
+                    _ => break,
+                },
+                OpCode::LocalField(slot, id) => match plain!(*slot) {
+                    HeapValue::Obj(h) => match cur.heap.get(*h) {
+                        Obj::Struct(st) => {
+                            let v = st.fields[program.field_at(*id, st.struct_idx)].clone();
+                            cur.stack.push(v);
+                        }
+                        _ => break,
+                    },
+                    _ => break,
+                },
+                OpCode::EnumFieldToLocal(src, i, dst) => {
+                    if !no_boxing {
+                        break;
+                    }
+                    let v = match plain!(*src) {
+                        HeapValue::Obj(h) => match cur.heap.get(*h) {
+                            Obj::Enum(e) => e.payload[*i].clone(),
+                            _ => break,
+                        },
+                        _ => break,
+                    };
+                    cur.locals[base + *dst] = Local::Plain(v);
+                }
+                OpCode::GetEnumField(i) => {
+                    let v = match cur.stack.last() {
+                        Some(HeapValue::Obj(h)) => match cur.heap.get(*h) {
+                            Obj::Enum(e) => e.payload[*i].clone(),
+                            _ => break,
+                        },
+                        _ => break,
+                    };
+                    let n = cur.stack.len();
+                    cur.stack[n - 1] = v;
+                }
+                OpCode::IndexLL(s, t) => {
+                    let (HeapValue::Obj(h), HeapValue::Int(i)) = (plain!(*s), plain!(*t)) else { break };
+                    let Some(v) = hot_element(cur.heap.get(*h), *i) else { break };
+                    cur.stack.push(v);
+                }
+                OpCode::IndexLocal(t) => {
+                    let (Some(HeapValue::Obj(h)), HeapValue::Int(i)) = (cur.stack.last(), plain!(*t)) else { break };
+                    let Some(v) = hot_element(cur.heap.get(*h), *i) else { break };
+                    let n = cur.stack.len();
+                    cur.stack[n - 1] = v;
+                }
+                OpCode::Index => {
+                    let n = cur.stack.len();
+                    if n < 2 {
+                        break;
+                    }
+                    let (HeapValue::Obj(h), HeapValue::Int(i)) = (&cur.stack[n - 2], &cur.stack[n - 1]) else { break };
+                    let Some(v) = hot_element(cur.heap.get(*h), *i) else { break };
+                    cur.stack.truncate(n - 1);
+                    cur.stack[n - 2] = v;
+                }
+                // Construcción de struct y de variante con payload: reservan, así que al terminar
+                // se consulta el disparo del GC y, si toca, se vuelve a la cabecera (el punto seguro).
+                OpCode::MakeStruct(idx) => {
+                    let arity = program.structs[*idx].fields.len();
+                    let n = cur.stack.len();
+                    if n < arity {
+                        break;
+                    }
+                    let fields: Vec<HeapValue> = cur.stack.drain(n - arity..).collect();
+                    let h = cur.heap.allocate(Obj::Struct(VmStruct { struct_idx: *idx, fields }));
+                    cur.stack.push(HeapValue::Obj(h));
+                    if cur.heap.should_collect() {
+                        ip += 1;
+                        switched = true;
+                        break;
+                    }
+                }
+                OpCode::MakeEnum(enum_id, tag) => {
+                    let arity = program.enums[*enum_id].variants[*tag].arity;
+                    let n = cur.stack.len();
+                    if n < arity {
+                        break;
+                    }
+                    if arity == 0 {
+                        // TA4: la variante sin payload es un objeto canónico por fibra; crearlo
+                        // la primera vez es del camino general.
+                        let Some(&h) = cur.unit_enums.get(&(*enum_id as u32, *tag as u32)) else { break };
+                        cur.stack.push(HeapValue::Obj(h));
+                    } else {
+                        let payload: Vec<HeapValue> = cur.stack.drain(n - arity..).collect();
+                        let h = cur.heap.allocate(Obj::Enum(VmEnum { enum_id: *enum_id as u32, tag: *tag as u32, payload }));
+                        cur.stack.push(HeapValue::Obj(h));
+                        if cur.heap.should_collect() {
+                            ip += 1;
+                            switched = true;
+                            break;
+                        }
+                    }
+                }
                 // Llamada directa a una función sin locales capturados: abre el marco y sigue
                 // en ella sin salir del núcleo.
                 OpCode::Call(idx, argc) => {

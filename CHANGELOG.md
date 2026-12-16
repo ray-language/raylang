@@ -6,6 +6,8 @@ Todas las versiones notables de raylang. El formato sigue el espíritu de
 
 ## Sin publicar
 
+## 1.27.137 — 2026-12-16
+
 - **Binario nativo: interpolar enteros y buscar en textos cortos es más rápido**: una cadena con
   `${n}` (o `+ to_string(n)`) ya no pasa por el formateador general de Rust, y `index_of` con una
   aguja de varios caracteres sobre un texto de hasta 256 bytes barre directo. En el banco:

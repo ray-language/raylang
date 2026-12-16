@@ -3454,3 +3454,55 @@ con el corte por bytes la profundidad dependería del tamaño de los marcos de c
 Solo se midió el coste de la comprobación (con un límite que nunca dispara); no se llegó a
 implementar el corte. Para `fibrec` queda el rediseño de §27, que conserva el marco exacto.
 
+## 35. El nativo: clones de `Rc` que solo se prestan, y `sort_by` (dic 2026)
+
+**La pregunta.** Leer un local de heap en el código generado lo clona (`x.clone()`: un
+incremento y un decremento del contador). ¿Cuánto cuesta ese tráfico, y dónde?
+
+**Medir antes.** Un filtro mecánico sobre el Rust emitido quitó los `clone` cuyo resultado solo
+se presta (`&x.clone()`, `&*x.clone()`, `&(x.clone())`) y se compiló en el arnés:
+
+- Banco políglota: solo `jsondeserialize` los tiene en su camino caliente (15 por vuelta):
+  41.9 → 38.5 ms. Los otros nueve, sin cambio.
+- Suite de sondeo (14 programas): ninguno cambia. Ese patrón casi no aparece fuera de los
+  helpers de cadenas.
+
+Lo que sí apareció al mirar el sondeo: `sort_by` en el nativo era el merge del prelude
+TRANSPILADO — cada elemento movido pasa por un `borrow()`, un `clone` y un `borrow_mut().push`.
+Tres variantes sobre `sortst` (300 000 filas, dos ordenaciones; mediana de 5, ms):
+
+| Variante | ms |
+|---|---|
+| el merge del prelude transpilado (hoy) | 158 |
+| el mismo merge escrito en Rust sobre `Vec<T>` | 139 |
+| el merge sobre índices `u32`, armando el resultado una vez | 152 (peor: la indirección) |
+| índices + el comparador comparando los campos string por referencia | 144 |
+
+**Lo que se hizo.**
+
+1. `emit_borrowed`: un local de tipo `string` que se presta a `index_of`, `last_index_of`,
+   `substring` o `len` va como `&x`, sin clonar. Solo si los operandos que se evalúan DESPUÉS en
+   la misma llamada no pueden reasignarlo (literales, identificadores y aritmética sobre ellos):
+   `index_of(s, { s = otro; aguja })` sigue clonando, y la prueba lo cubre.
+2. El `sort_by` del prelude se emite en el nativo como una llamada a `__ray_merge_sort_by`: el
+   MISMO merge ascendente (anchos 1, 2, 4…; en cada mezcla se pregunta `less(derecha,
+   izquierda)`), así que las comparaciones ocurren en el mismo orden y el resultado es el de la
+   VM con cualquier comparador, también uno que no sea un orden estricto (`<=`, o uno
+   inconsistente). No se usó el `sort_by` de Rust: con un comparador así daría otro orden, o
+   abortaría. `sort_by_key` pasa por él.
+
+**Medición** (binarios reales, mediana de 9 y de 7, ms):
+
+| Programa | antes | ahora | Cambio | instr. (M) | Go |
+|---|---|---|---|---|---|
+| `sortst` | 168.8 | 146.6 | −13 % | 2068 → 1563 | 130.0 |
+| `jsondeserialize` | 42.5 | 41.3 | −3 % | 951 → 907 | 45.7 |
+
+`sortst` baja además de 48.4 a 44.0 MB de pico. `regex`, `wordcount`, `logparse` y
+`jsonserialize` no cambian.
+
+**Lo que queda.** En `sortst` el resto es el comparador: llega como `Rc<dyn Fn(T, T)>` con los
+dos elementos por valor (dos `clone` por comparación) y cada lectura de campo string clona el
+`Rc` solo para compararlo (−5 % medido a mano comparando por referencia). El tráfico de
+contadores en general no es un coste repartido: está concentrado en sitios como estos.
+

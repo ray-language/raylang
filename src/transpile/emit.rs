@@ -2984,6 +2984,9 @@ impl Transpiler {
         let mut fmt = String::new();
         let mut args: Vec<&Expr> = Vec::new();
         let mut lit_len = 0usize;
+        // PERFORMANCE §34: los mismos tramos, en orden — texto literal (ya escapado como literal
+        // de string de Rust) u operando `i` —, para la forma sin `Formatter`.
+        let mut segs: Vec<Result<String, usize>> = Vec::new();
         for op in operands {
             match &op.kind {
                 // texto literal: escapado completo para un literal de plantilla `format!` de Rust
@@ -2991,6 +2994,12 @@ impl Transpiler {
                 ExprKind::Str(s) => {
                     lit_len += s.len();
                     push_fmt_literal(&mut fmt, s);
+                    let mut lit = String::new();
+                    push_str_literal(&mut lit, s);
+                    match segs.last_mut() {
+                        Some(Ok(prev)) => prev.push_str(&lit),
+                        _ => segs.push(Ok(lit)),
+                    }
                 }
                 // to_string(x) / x.to_string(): si `x` es un PRIMITIVO Display (int/float/bool/char/string)
                 // se inlina como `{}` sobre `x` (sin Rc intermedio). Si no (bytes/struct/enum/array — no
@@ -2999,6 +3008,7 @@ impl Transpiler {
                     fmt.push_str("{}");
                     let (_, recv) = resolve_callee(callee)?;
                     let arg = recv.unwrap_or(&cargs[0]);
+                    segs.push(Err(args.len()));
                     if is_display_primitive(&self.type_of(arg)?) {
                         args.push(arg);
                     } else {
@@ -3007,16 +3017,19 @@ impl Transpiler {
                 }
                 _ => {
                     fmt.push_str("{}");
+                    segs.push(Err(args.len()));
                     args.push(op);
                 }
             }
         }
         out.push_str("{ ");
         let mut caps: Vec<String> = vec![lit_len.to_string()];
+        let mut arg_types: Vec<Type> = Vec::with_capacity(args.len());
         for (i, a) in args.iter().enumerate() {
             out.push_str(&format!("let __rt_c{i} = "));
             self.emit_expr(out, a)?;
             out.push_str("; ");
+            arg_types.push(self.type_of(a)?);
             caps.push(match self.type_of(a)? {
                 Type::Int | Type::UInt(_) => "20".to_string(),
                 Type::Float => "24".to_string(),
@@ -3028,14 +3041,32 @@ impl Transpiler {
         }
         // M432: buffer por hilo reutilizado; `reserve` con la misma estimación que antes tenía `with_capacity`.
         out.push_str(&format!("__RAY_FMT.with(|__rt_b| {{ let mut __rt_s = __rt_b.borrow_mut(); __rt_s.clear(); __rt_s.reserve({}); ", caps.join(" + ")));
-        out.push_str("{ use std::fmt::Write as _; let _ = write!(__rt_s, \"");
-        out.push_str(&fmt);
-        out.push('"');
-        for i in 0..args.len() {
-            out.push_str(&format!(", __rt_c{i}"));
+        if arg_types.iter().any(|t| matches!(t, Type::Int)) {
+            // PERFORMANCE §34: con algún `int`, tramo a tramo sin pasar por `core::fmt` — el
+            // texto y los strings con `push_str`, los enteros con `__ray_push_int`. Un `write!`
+            // de `{}` sobre un `i64` entra en `Formatter::pad_integral` por cada operando.
+            out.push_str("{ ");
+            for seg in &segs {
+                match seg {
+                    Ok(lit) => out.push_str(&format!("__rt_s.push_str(\"{lit}\"); ")),
+                    Err(i) => match &arg_types[*i] {
+                        Type::Int => out.push_str(&format!("__ray_push_int(&mut __rt_s, __rt_c{i}); ")),
+                        Type::String => out.push_str(&format!("__rt_s.push_str(&__rt_c{i}); ")),
+                        _ => out.push_str(&format!("{{ use std::fmt::Write as _; let _ = write!(__rt_s, \"{{}}\", __rt_c{i}); }} ")),
+                    },
+                }
+            }
+        } else {
+            out.push_str("{ use std::fmt::Write as _; let _ = write!(__rt_s, \"");
+            out.push_str(&fmt);
+            out.push('"');
+            for i in 0..args.len() {
+                out.push_str(&format!(", __rt_c{i}"));
+            }
+            out.push_str("); ");
         }
         // Tope: un template gigante no deja 50 MB de capacidad ociosa por hilo para siempre.
-        out.push_str("); } let __rt_r = Rc::<str>::from(&**__rt_s); if __rt_s.capacity() > (1 << 20) { __rt_s.clear(); __rt_s.shrink_to(1 << 16); } __rt_r }) }");
+        out.push_str("} let __rt_r = Rc::<str>::from(&**__rt_s); if __rt_s.capacity() > (1 << 20) { __rt_s.clear(); __rt_s.shrink_to(1 << 16); } __rt_r }) }");
         Ok(())
     }
 
@@ -3233,6 +3264,21 @@ pub(super) fn push_fmt_literal(fmt: &mut String, s: &str) {
             '\t' => fmt.push_str("\\t"),
             '\r' => fmt.push_str("\\r"),
             _ => fmt.push(c),
+        }
+    }
+}
+
+/// Escapa `s` como el interior de un literal de string de Rust (sin duplicar llaves: no es una
+/// plantilla de `format!`).
+pub(super) fn push_str_literal(out: &mut String, s: &str) {
+    for c in s.chars() {
+        match c {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\t' => out.push_str("\\t"),
+            '\r' => out.push_str("\\r"),
+            _ => out.push(c),
         }
     }
 }

@@ -1,0 +1,118 @@
+//! PERFORMANCE §34: dos caminos rápidos del binario nativo que no pueden cambiar el texto que
+//! produce un programa. (1) Una interpolación o concatenación con algún `int` se arma tramo a
+//! tramo, sin `core::fmt`: los enteros pasan por `__ray_push_int`. (2) `index_of` sobre un texto
+//! corto barre por bytes en vez de montar el buscador de `str::find`. Se compara la salida del
+//! nativo con la de la VM en los bordes: signos, cero, cambios de número de dígitos, los
+//! extremos de `i64`, operandos de otros tipos mezclados, comillas y llaves en el texto, y
+//! búsquedas con texto y aguja fuera de ASCII, vacías, más largas que el texto o en un texto
+//! que supera el umbral del barrido simple.
+
+use std::process::Command;
+
+const BIN: &str = env!("CARGO_BIN_EXE_raylang");
+
+const PROGRAM: &str = r#"
+struct P { x: int, y: int }
+
+fn show(label: string, n: int) {
+    print("${label}=${n};");
+}
+
+fn main() -> int {
+    // Enteros en interpolación: cada cambio de número de dígitos y los extremos.
+    let values = [0, 1, 9, 10, 11, 99, 100, 101, 999, 1000, 12345, 99999, 100000, 1234567,
+                  9223372036854775807, 0 - 1, 0 - 9, 0 - 10, 0 - 99, 0 - 100, 0 - 12345,
+                  0 - 9223372036854775807 - 1];
+    for v in values {
+        show("v", v);
+        print(`[${v}] <${v + 0}> {${v}}`);
+        print("n: " + to_string(v) + " / " + v.to_string());
+    }
+
+    // Mezcla de tipos en la misma cadena: string, float, bool, char, uint y struct mostrado.
+    let name = "ñandú";
+    let ratio = 2.5;
+    let ok = true;
+    let c = 'é';
+    let small: u8 = 200;
+    let i = 42;
+    print("${name} ${i} ${ratio} ${ok} ${c} ${small} ${i}${i}");
+    print(`"quoted" \\ back {brace} ${i} tab\tend\n-- ${i}`);
+    let p = P { x: 3, y: 0 - 4 };
+    print("p=(${p.x}, ${p.y}) sum=${p.x + p.y}");
+    print("solo texto y strings: " + name + " " + name);
+
+    // index_of / last_index_of: texto corto, ASCII y no ASCII.
+    let ascii = "user42 GET /api/7 200 13ms";
+    print(to_string(index_of(ascii, " GET ").unwrap_or(0 - 1)));
+    print(to_string(index_of(ascii, "ms").unwrap_or(0 - 1)));
+    print(to_string(index_of(ascii, "user42 GET /api/7 200 13ms").unwrap_or(0 - 1)));
+    print(to_string(index_of(ascii, "user42 GET /api/7 200 13ms!").unwrap_or(0 - 1)));
+    print(to_string(index_of(ascii, "zz").unwrap_or(0 - 1)));
+    print(to_string(index_of(ascii, "").unwrap_or(0 - 1)));
+    print(to_string(index_of("", "ab").unwrap_or(0 - 1)));
+    print(to_string(index_of("", "").unwrap_or(0 - 1)));
+    print(to_string(index_of("aaab", "aab").unwrap_or(0 - 1)));
+    print(to_string(index_of("abababc", "abc").unwrap_or(0 - 1)));
+
+    let accents = "añó ñandú — niño ñu";
+    print(to_string(index_of(accents, "ñandú").unwrap_or(0 - 1)));
+    print(to_string(index_of(accents, "niño").unwrap_or(0 - 1)));
+    print(to_string(index_of(accents, "ño ñ").unwrap_or(0 - 1)));
+    print(to_string(index_of(accents, "—").unwrap_or(0 - 1)));
+    print(to_string(index_of(accents, "ñx").unwrap_or(0 - 1)));
+    print(to_string(index_of(accents, "ú —").unwrap_or(0 - 1)));
+    print(to_string(last_index_of(accents, "ñ").unwrap_or(0 - 1)));
+    print(to_string(last_index_of(accents, "ño").unwrap_or(0 - 1)));
+
+    // Un texto que supera el umbral del barrido simple: mismo resultado por el camino general.
+    var long = "";
+    for k in 0..40 {
+        long = long + "relleno-ñ-${k} ";
+    }
+    long = long + "AGUJA final";
+    print(to_string(long.len()));
+    print(to_string(index_of(long, "AGUJA").unwrap_or(0 - 1)));
+    print(to_string(index_of(long, "ñ-39").unwrap_or(0 - 1)));
+    print(to_string(index_of(long, "no está").unwrap_or(0 - 1)));
+
+    // El resultado de index_of como límite de substring, que es el uso real.
+    let line = `{"id":${i},"name":"user${i}","score":${i % 100}}`;
+    let start = index_of(line, "\"name\":\"").unwrap_or(0) + 8;
+    let len = index_of(line.substring(start, line.len()), "\"").unwrap_or(0);
+    print(line.substring(start, start + len));
+    0
+}
+"#;
+
+fn has_rustc() -> bool {
+    Command::new("rustc").arg("--version").output().map(|o| o.status.success()).unwrap_or(false)
+}
+
+#[test]
+fn native_interpolation_and_index_of_match_the_vm() {
+    if !has_rustc() {
+        eprintln!("saltando: rustc no disponible");
+        return;
+    }
+    let base = std::env::temp_dir().join(format!("ray_native_strfast_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base);
+    std::fs::create_dir_all(&base).unwrap();
+    let src = base.join("strfast.ray");
+    std::fs::write(&src, PROGRAM).unwrap();
+    let bin = base.join(format!("strfast_native{}", std::env::consts::EXE_SUFFIX));
+    let out = Command::new(BIN).args(["build", "--native", src.to_str().unwrap(), "-o", bin.to_str().unwrap()]).output().unwrap();
+    assert!(out.status.success(), "compila el nativo: {}", String::from_utf8_lossy(&out.stderr));
+
+    let vm = Command::new(BIN).args(["run", src.to_str().unwrap()]).output().expect("corre la VM");
+    let native = Command::new(&bin).output().expect("corre el nativo");
+    assert!(vm.status.success(), "la VM termina bien: {}", String::from_utf8_lossy(&vm.stderr));
+    assert!(native.status.success(), "el nativo termina bien: {}", String::from_utf8_lossy(&native.stderr));
+    let (vm_out, native_out) = (String::from_utf8_lossy(&vm.stdout), String::from_utf8_lossy(&native.stdout));
+    assert_eq!(vm_out, native_out, "la salida del nativo coincide con la de la VM");
+    // Y no es una coincidencia vacía: los extremos de i64 y un índice fuera de ASCII están ahí.
+    assert!(vm_out.contains("v=-9223372036854775808;"), "{vm_out}");
+    assert!(vm_out.contains("[9223372036854775807] <9223372036854775807> {9223372036854775807}"), "{vm_out}");
+    assert!(vm_out.contains("user42"), "{vm_out}");
+    let _ = std::fs::remove_dir_all(&base);
+}

@@ -539,26 +539,59 @@ pub fn on_scratch_stack<R>(f: impl FnOnce() -> R) -> R {
     result
 }
 
-/// Pila para una fibra nueva: de la caché si es del tamaño por defecto y hay alguna; si no, mapeada.
+// PERFORMANCE §36: delante de la caché global, una caché POR HILO. La global sola era el punto de
+// contención de `spawn` + `join` con varios workers: el que lanza saca una pila por fibra y cada
+// worker que termina una devuelve la suya, todos por el mismo `Mutex` (en el perfil de 2 M de
+// `spawn` + `join`, todo el tiempo en `__psynch_mutexwait` venía de aquí). Cada hilo toma y deja
+// en su caché sin cerrojo y solo va a la global por lotes: cuando la suya se vacía, o cuando
+// supera `2 × STACK_BATCH`. La residencia sube como mucho `2 × STACK_BATCH` pilas por worker.
+const STACK_BATCH: usize = 8;
+
+thread_local! {
+    static LOCAL_STACKS: std::cell::RefCell<Vec<DefaultStack>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// Pila para una fibra nueva: de la caché del hilo, o un lote de la global, si es del tamaño por
+/// defecto; si no hay, mapeada.
 fn take_stack(stack_bytes: usize) -> DefaultStack {
     if stack_bytes == fiber_stack_size() && stack_cache_cap() > 0 {
-        if let Some(st) = STACK_CACHE.lock().unwrap().pop() {
+        let cached = LOCAL_STACKS.try_with(|l| {
+            let mut local = l.borrow_mut();
+            if local.is_empty() {
+                let mut global = STACK_CACHE.lock().unwrap();
+                let keep = global.len().saturating_sub(STACK_BATCH);
+                local.extend(global.drain(keep..));
+            }
+            local.pop()
+        });
+        if let Ok(Some(st)) = cached {
             return st;
         }
     }
     DefaultStack::new(stack_bytes.max(32 * 1024)).expect("could not map a fiber stack")
 }
 
-/// Recicla la pila de una fibra TERMINADA (del tamaño por defecto, con hueco en la caché).
+/// Recicla la pila de una fibra TERMINADA (del tamaño por defecto): a la caché del hilo, y de ahí
+/// a la global por lotes mientras tenga hueco.
 fn recycle_stack(task: Task) {
     if task.stack_bytes != fiber_stack_size() || stack_cache_cap() == 0 || !task.co.done() {
         return;
     }
     let stack = task.co.into_stack();
-    let mut cache = STACK_CACHE.lock().unwrap();
-    if cache.len() < stack_cache_cap() {
-        cache.push(stack);
-    }
+    // Si el hilo ya está cerrando (su caché local destruida), la pila se libera sin más.
+    let _ = LOCAL_STACKS.try_with(|l| {
+        let mut local = l.borrow_mut();
+        local.push(stack);
+        if local.len() > 2 * STACK_BATCH {
+            let mut global = STACK_CACHE.lock().unwrap();
+            let room = stack_cache_cap().saturating_sub(global.len());
+            let from = local.len() - STACK_BATCH;
+            let mut batch = local.drain(from..);
+            global.extend(batch.by_ref().take(room));
+            // Lo que no cabe en la global se libera, ya sin el cerrojo (el `Drain` suelta el resto).
+            drop(global);
+        }
+    });
 }
 
 /// Lanza `f` como fibra. Llamable desde cualquier hilo (incluida otra fibra).

@@ -1377,6 +1377,35 @@ impl Transpiler {
             return Ok(());
         }
         out.push_str("&*");
+        self.emit_borrowed(out, e, &[])
+    }
+
+    /// PERFORMANCE §35: `e` como operando PRESTADO de un helper del runtime (el emisor acaba de
+    /// escribir `&`, `&*` o `&(`). Leer un local clona (`x.clone()`, un incremento y un decremento
+    /// del contador del `Rc`), pero para prestarlo durante la llamada basta el propio local. Solo
+    /// vale si los operandos que se evalúan DESPUÉS (`later`) no pueden reasignarlo mientras el
+    /// préstamo sigue vivo: literales, identificadores y aritmética sobre ellos.
+    pub(super) fn emit_borrowed(&mut self, out: &mut String, e: &Expr, later: &[&Expr]) -> Result<(), String> {
+        fn pure(e: &Expr) -> bool {
+            match &e.kind {
+                ExprKind::Int(..) | ExprKind::Float(_) | ExprKind::Bool(_) | ExprKind::Str(_) | ExprKind::Char(_) | ExprKind::Ident(_) => true,
+                ExprKind::Unary { expr, .. } => pure(expr),
+                ExprKind::Binary { left, right, .. } => pure(left) && pure(right),
+                _ => false,
+            }
+        }
+        if let ExprKind::Ident(name) = &e.kind {
+            if !self.is_cell(name) && later.iter().all(|o| pure(o)) {
+                if let Some(ty) = self.lookup(name) {
+                    // Un string se presta a un helper; un arreglo, a su propio `borrow()` /
+                    // `borrow_mut()` (`xs.len()`, `xs.pop()`).
+                    if matches!(normalize_type(ty), Type::String | Type::Array(_)) {
+                        out.push_str(&mangle(name));
+                        return Ok(());
+                    }
+                }
+            }
+        }
         self.emit_expr(out, e)
     }
 
@@ -2020,7 +2049,7 @@ impl Transpiler {
                     });
                 }
                 out.push_str("__ray_index_of(&*");
-                self.emit_expr(out, eff[0])?;
+                self.emit_borrowed(out, eff[0], &[eff[1]])?;
                 out.push_str(", ");
                 self.emit_str_ref(out, eff[1])?;
                 out.push(')');
@@ -2040,7 +2069,7 @@ impl Transpiler {
             // M431: la ÚLTIMA ocurrencia (helper del preámbulo, rfind en ASCII); misma forma que index_of.
             "last_index_of" => {
                 out.push_str("__ray_last_index_of(&*");
-                self.emit_expr(out, eff[0])?;
+                self.emit_borrowed(out, eff[0], &[eff[1]])?;
                 out.push_str(", ");
                 self.emit_str_ref(out, eff[1])?;
                 out.push(')');
@@ -2085,7 +2114,7 @@ impl Transpiler {
             // substring(s, i, j): corte por CARÁCTER con clamp (nunca falla), como la VM.
             "substring" => {
                 out.push_str("__ray_substring(&");
-                self.emit_expr(out, eff[0])?;
+                self.emit_borrowed(out, eff[0], &[eff[1], eff[2]])?;
                 out.push_str(", ");
                 self.emit_expr(out, eff[1])?;
                 out.push_str(", ");
@@ -2109,7 +2138,7 @@ impl Transpiler {
                         out.push_str("({ ");
                         // M391: `C.len()` de un const arreglo de escalares lee el compartido.
                         if !self.emit_shared_const(out, eff[0]) {
-                            self.emit_expr(out, eff[0])?;
+                            self.emit_borrowed(out, eff[0], &[])?;
                         }
                         out.push_str(".borrow().len() as i64 })");
                     }
@@ -2135,7 +2164,7 @@ impl Transpiler {
                             }
                         }
                         out.push_str("__ray_char_len(&(");
-                        self.emit_expr(out, eff[0])?;
+                        self.emit_borrowed(out, eff[0], &[])?;
                         out.push_str("))");
                     }
                     // bytes: `len` es el nº de octetos → `.len()` es correcto.
@@ -2205,7 +2234,7 @@ impl Transpiler {
                     });
                 }
                 out.push_str("__ray_index_of(&");
-                self.emit_expr(out, eff[0])?;
+                self.emit_borrowed(out, eff[0], &[eff[1]])?;
                 out.push_str(", ");
                 self.emit_str_ref(out, eff[1])?;
                 out.push_str(").unwrap_or(");
@@ -2215,7 +2244,7 @@ impl Transpiler {
             // M431: forma fusionada de `last_index_of(…).unwrap_or(d)`.
             "last_index_of_or" => {
                 out.push_str("__ray_last_index_of(&");
-                self.emit_expr(out, eff[0])?;
+                self.emit_borrowed(out, eff[0], &[eff[1]])?;
                 out.push_str(", ");
                 self.emit_str_ref(out, eff[1])?;
                 out.push_str(").unwrap_or(");
@@ -2565,7 +2594,7 @@ impl Transpiler {
             // Option de Rust — igual que `index_of`.
             "pop" => {
                 out.push_str("(");
-                self.emit_expr(out, eff[0])?;
+                self.emit_borrowed(out, eff[0], &[])?;
                 out.push_str(".borrow_mut().pop())");
             }
             // raysql #303: quitar/insertar por índice con los bounds (y el texto) de la indexación. Los

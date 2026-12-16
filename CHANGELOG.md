@@ -6,6 +6,31 @@ Todas las versiones notables de raylang. El formato sigue el espíritu de
 
 ## Sin publicar
 
+- **Binario nativo: interpolar enteros y buscar en textos cortos es más rápido**: una cadena con
+  `${n}` (o `+ to_string(n)`) ya no pasa por el formateador general de Rust, y `index_of` con una
+  aguja de varios caracteres sobre un texto de hasta 256 bytes barre directo. En el banco:
+  `jsonserialize` de 27.7 a 14.0 ms, `jsondeserialize` de 64.1 a 42.2, `logparse` de 18.9 a 14.4,
+  `regex` de 57.6 a 50.7 (PERFORMANCE §34). Mismo texto de salida; no cambia ningún comportamiento.
+
+- **Binario nativo: `sort_by` y `sort_by_key` más rápidos**: el orden por comparador corre como el
+  mismo merge estable de siempre, pero sin un préstamo y un `push` por elemento. Ordenar 300 000
+  structs dos veces baja de 168.8 a 146.6 ms y de 48 a 44 MB (PERFORMANCE §35). Mismas
+  comparaciones en el mismo orden que la VM, también con un comparador que no sea un orden estricto.
+
+- **Binario nativo: `spawn` + `join` con varios workers, la mitad de tiempo**: las pilas de fibra
+  recicladas pasaban todas por un mismo cerrojo; ahora cada worker tiene su caché y va a la común
+  por lotes. 100 000 `spawn` + `join` bajan de 111 a 55 ms, y el sondeo `chan` de 255 a 187, con
+  2,6 MB más de pico (PERFORMANCE §36). `RAYLANG_STACK_CACHE` sigue fijando la caché común.
+
+- **Binario nativo: recorrer un arreglo de structs tocando sus campos es más rápido**: en
+  `for p in xs`, si el cuerpo solo lee y escribe campos de `p`, cada struct se toma una vez por
+  vuelta en vez de una por campo. Actualizar 1000 partículas 3000 veces baja de 4.08 a 2.91 ms
+  (PERFORMANCE §37). Mismo resultado que la VM.
+
+- **Binario nativo: `for c in s.chars()` no construye el arreglo de caracteres**: recorre el
+  string directo. Escanear 40 000 veces una línea de 104 caracteres baja de 7.40 a 3.35 ms
+  (PERFORMANCE §38). `xs.len()` y `xs.pop()` sobre un arreglo local tampoco clonan ya su
+  referencia.
 - **TLS — intercambio de claves híbrido post-cuántico por defecto**: en TLS 1.3, cliente y
   servidor negocian `X25519MLKEM768` (X25519 más ML-KEM-768, FIPS 203) cuando el otro lado lo
   habla, y el X25519 de siempre cuando no, sin ida y vuelta extra. Como servidor se sigue el

@@ -42,6 +42,7 @@ impl Transpiler {
         // cast de closures ni los préstamos izados deben llegar a la siguiente.
         let prev_cast = std::mem::take(&mut self.cast_fn_literals);
         let prev_hoisted = std::mem::take(&mut self.hoisted_borrows);
+        let prev_struct_guard = self.struct_guard.take();
         let prev_ret = self.current_ret.replace(f.return_type.clone());
         let prev_expected = self.expected_ty.take();
         let prev_body = std::mem::replace(&mut self.fn_body, &f.body as *const crate::ast::Block);
@@ -54,6 +55,7 @@ impl Transpiler {
         self.dict_params = prev_dicts;
         self.cast_fn_literals = prev_cast;
         self.hoisted_borrows = prev_hoisted;
+        self.struct_guard = prev_struct_guard;
         self.current_ret = prev_ret;
         self.expected_ty = prev_expected;
         r
@@ -141,6 +143,16 @@ impl Transpiler {
             prologue
         )
         .unwrap();
+        // PERFORMANCE §35: el `sort_by` del PRELUDE (merge ascendente estable) se emite como una
+        // llamada al mismo algoritmo escrito en Rust (`__ray_merge_sort_by`): las mismas
+        // comparaciones en el mismo orden, sin un préstamo de `RefCell` y un `push` por elemento.
+        // Una función de usuario que se llame igual vive fuera de la banda de líneas del prelude.
+        if f.name == "sort_by" && f.line >= crate::prelude::LINE_BASE && f.type_params.len() == 1 && f.params.len() == 2 {
+            write!(out, "{{ __ray_merge_sort_by(&{}, &{}) }} }}\n", mangle(&f.params[0].name), mangle(&f.params[1].name)).unwrap();
+            self.scopes.pop();
+            self.tparams.clear();
+            return Ok(());
+        }
         let added = self.enter_cells(&f.body);
         self.emit_block(out, &f.body)?;
         self.exit_cells(added);
@@ -1104,6 +1116,15 @@ impl Transpiler {
                         // pueda reasignar esa variable entre medias): leerla no tiene efectos, así que
                         // se presta directamente, sin clonar el `Rc` (un sube-y-baja del contador por
                         // cada campo escrito).
+                        // PERFORMANCE §37: el struct ya está prestado para todo el cuerpo del bucle.
+                        if let ExprKind::Ident(obj) = &object.kind
+                            && self.struct_guard.as_deref() == Some(obj.as_str())
+                        {
+                            out.push_str("{ let __rt_rhs = ");
+                            self.emit_expr(out, value)?;
+                            write!(out, "; __rt_sg.{} = __rt_rhs; }}\n", mangle(name)).unwrap();
+                            return Ok(());
+                        }
                         if let ExprKind::Ident(obj) = &object.kind
                             && !self.is_cell(obj)
                             && matches!(self.lookup(obj), Some(Type::Struct(..)))
@@ -1292,6 +1313,20 @@ impl Transpiler {
                             self.declare(&var, ety);
                             self.emit_block(out, body)?;
                             self.scopes.pop();
+                        } else if let Some(sub) = self.as_builtin_call(expr, "chars").filter(|sub| sub.len() == 1 && matches!(self.type_of(sub[0]), Ok(Type::String))) {
+                            // PERFORMANCE §38: `for c in s.chars()` itera los caracteres DIRECTO,
+                            // sin materializar el `[char]` (un `Vec<char>` en un `Rc<RefCell>` por
+                            // bucle, y un préstamo por elemento). El arreglo era un temporal fresco
+                            // que nadie más ve, así que es lo mismo: los caracteres del string tal
+                            // como estaba al entrar (se liga a un temporal antes del bucle).
+                            out.push_str("{ let __rt_cs = ");
+                            self.emit_expr(out, sub[0])?;
+                            write!(out, "; {}for {} in __rt_cs.chars() ", lbl, mangle(&var)).unwrap();
+                            self.scopes.push(HashMap::new());
+                            self.declare(&var, Type::Char);
+                            self.emit_block(out, body)?;
+                            self.scopes.pop();
+                            out.push_str(" }");
                         } else if let Some((src, sepv)) = self.split_for_fused_of(expr) {
                             // N-D4c (M433): `for w in f` con `f = s.split(sep)` fusionado por el `let`:
                             // mismo bucle que N-D4a sobre los temporales que dejó el `let`.
@@ -1328,14 +1363,42 @@ impl Transpiler {
                             // (`emit_counted_loop`: len al entrar, elementos leídos del array vivo).
                             // El borrow por elemento se suelta antes del cuerpo (que puede mutar);
                             // el incremento va ANTES del cuerpo → `continue` avanza correctamente.
-                            out.push_str("{ let __rt_it = ");
-                            self.emit_expr(out, expr)?;
-                            write!(out, ".clone(); let __rt_n = __rt_it.borrow().len(); let mut __rt_i = 0usize; {}while __rt_i < __rt_n {{ let ", lbl).unwrap();
-                            out.push_str(&mangle(&var));
-                            out.push_str(" = __rt_it.borrow()[__rt_i].clone(); __rt_i += 1; ");
+                            // PERFORMANCE §37: si el cuerpo solo toca los campos de este elemento
+                            // (y escalares), no puede mutar el arreglo ni llegar al struct por otro
+                            // camino: el arreglo se presta para todo el bucle y cada struct UNA vez
+                            // para todo el cuerpo, en vez de clonar el `Rc` del elemento y pedir un
+                            // préstamo por cada lectura o escritura de campo.
+                            let guard = if self.struct_guard.is_none() && matches!(normalize_type(&ety), Type::Struct(..)) {
+                                struct_guard_mode(&var, body)
+                            } else {
+                                None
+                            };
                             self.scopes.push(HashMap::new());
                             self.declare(&var, ety);
-                            self.emit_block(out, body)?;
+                            let guard = guard.filter(|_| !self.is_cell(&var));
+                            out.push_str("{ let __rt_it = ");
+                            self.emit_expr(out, expr)?;
+                            match guard {
+                                Some(writes) => {
+                                    let (kw, borrow) = if writes { ("mut ", "borrow_mut") } else { ("", "borrow") };
+                                    write!(
+                                        out,
+                                        ".clone(); let __rt_ab = __rt_it.borrow(); let __rt_n = __rt_ab.len(); let mut __rt_i = 0usize; {}while __rt_i < __rt_n {{ let {kw}__rt_sg = __rt_ab[__rt_i].{borrow}(); __rt_i += 1; ",
+                                        lbl
+                                    )
+                                    .unwrap();
+                                    self.struct_guard = Some(var.clone());
+                                    let r = self.emit_block(out, body);
+                                    self.struct_guard = None;
+                                    r?;
+                                }
+                                None => {
+                                    write!(out, ".clone(); let __rt_n = __rt_it.borrow().len(); let mut __rt_i = 0usize; {}while __rt_i < __rt_n {{ let ", lbl).unwrap();
+                                    out.push_str(&mangle(&var));
+                                    out.push_str(" = __rt_it.borrow()[__rt_i].clone(); __rt_i += 1; ");
+                                    self.emit_block(out, body)?;
+                                }
+                            }
                             self.scopes.pop();
                             out.push_str(" } }");
                         }
@@ -2228,6 +2291,11 @@ impl Transpiler {
                 if matches!(self.type_of(object)?, Type::Tuple(_)) {
                     self.emit_expr(out, object)?;
                     write!(out, ".{}", name).unwrap(); // índice numérico de tupla: NO manglar
+                } else if let ExprKind::Ident(obj) = &object.kind
+                    && self.struct_guard.as_deref() == Some(obj.as_str())
+                {
+                    // PERFORMANCE §37: el struct ya está prestado para todo el cuerpo del bucle.
+                    write!(out, "(__rt_sg.{}.clone())", mangle(name)).unwrap();
                 } else {
                     out.push_str("({ ");
                     // Objeto = variable local (no celda): se presta directamente; clonar el `Rc`
@@ -2984,6 +3052,9 @@ impl Transpiler {
         let mut fmt = String::new();
         let mut args: Vec<&Expr> = Vec::new();
         let mut lit_len = 0usize;
+        // PERFORMANCE §34: los mismos tramos, en orden — texto literal (ya escapado como literal
+        // de string de Rust) u operando `i` —, para la forma sin `Formatter`.
+        let mut segs: Vec<Result<String, usize>> = Vec::new();
         for op in operands {
             match &op.kind {
                 // texto literal: escapado completo para un literal de plantilla `format!` de Rust
@@ -2991,6 +3062,12 @@ impl Transpiler {
                 ExprKind::Str(s) => {
                     lit_len += s.len();
                     push_fmt_literal(&mut fmt, s);
+                    let mut lit = String::new();
+                    push_str_literal(&mut lit, s);
+                    match segs.last_mut() {
+                        Some(Ok(prev)) => prev.push_str(&lit),
+                        _ => segs.push(Ok(lit)),
+                    }
                 }
                 // to_string(x) / x.to_string(): si `x` es un PRIMITIVO Display (int/float/bool/char/string)
                 // se inlina como `{}` sobre `x` (sin Rc intermedio). Si no (bytes/struct/enum/array — no
@@ -2999,6 +3076,7 @@ impl Transpiler {
                     fmt.push_str("{}");
                     let (_, recv) = resolve_callee(callee)?;
                     let arg = recv.unwrap_or(&cargs[0]);
+                    segs.push(Err(args.len()));
                     if is_display_primitive(&self.type_of(arg)?) {
                         args.push(arg);
                     } else {
@@ -3007,16 +3085,19 @@ impl Transpiler {
                 }
                 _ => {
                     fmt.push_str("{}");
+                    segs.push(Err(args.len()));
                     args.push(op);
                 }
             }
         }
         out.push_str("{ ");
         let mut caps: Vec<String> = vec![lit_len.to_string()];
+        let mut arg_types: Vec<Type> = Vec::with_capacity(args.len());
         for (i, a) in args.iter().enumerate() {
             out.push_str(&format!("let __rt_c{i} = "));
             self.emit_expr(out, a)?;
             out.push_str("; ");
+            arg_types.push(self.type_of(a)?);
             caps.push(match self.type_of(a)? {
                 Type::Int | Type::UInt(_) => "20".to_string(),
                 Type::Float => "24".to_string(),
@@ -3028,14 +3109,32 @@ impl Transpiler {
         }
         // M432: buffer por hilo reutilizado; `reserve` con la misma estimación que antes tenía `with_capacity`.
         out.push_str(&format!("__RAY_FMT.with(|__rt_b| {{ let mut __rt_s = __rt_b.borrow_mut(); __rt_s.clear(); __rt_s.reserve({}); ", caps.join(" + ")));
-        out.push_str("{ use std::fmt::Write as _; let _ = write!(__rt_s, \"");
-        out.push_str(&fmt);
-        out.push('"');
-        for i in 0..args.len() {
-            out.push_str(&format!(", __rt_c{i}"));
+        if arg_types.iter().any(|t| matches!(t, Type::Int)) {
+            // PERFORMANCE §34: con algún `int`, tramo a tramo sin pasar por `core::fmt` — el
+            // texto y los strings con `push_str`, los enteros con `__ray_push_int`. Un `write!`
+            // de `{}` sobre un `i64` entra en `Formatter::pad_integral` por cada operando.
+            out.push_str("{ ");
+            for seg in &segs {
+                match seg {
+                    Ok(lit) => out.push_str(&format!("__rt_s.push_str(\"{lit}\"); ")),
+                    Err(i) => match &arg_types[*i] {
+                        Type::Int => out.push_str(&format!("__ray_push_int(&mut __rt_s, __rt_c{i}); ")),
+                        Type::String => out.push_str(&format!("__rt_s.push_str(&__rt_c{i}); ")),
+                        _ => out.push_str(&format!("{{ use std::fmt::Write as _; let _ = write!(__rt_s, \"{{}}\", __rt_c{i}); }} ")),
+                    },
+                }
+            }
+        } else {
+            out.push_str("{ use std::fmt::Write as _; let _ = write!(__rt_s, \"");
+            out.push_str(&fmt);
+            out.push('"');
+            for i in 0..args.len() {
+                out.push_str(&format!(", __rt_c{i}"));
+            }
+            out.push_str("); ");
         }
         // Tope: un template gigante no deja 50 MB de capacidad ociosa por hilo para siempre.
-        out.push_str("); } let __rt_r = Rc::<str>::from(&**__rt_s); if __rt_s.capacity() > (1 << 20) { __rt_s.clear(); __rt_s.shrink_to(1 << 16); } __rt_r }) }");
+        out.push_str("} let __rt_r = Rc::<str>::from(&**__rt_s); if __rt_s.capacity() > (1 << 20) { __rt_s.clear(); __rt_s.shrink_to(1 << 16); } __rt_r }) }");
         Ok(())
     }
 
@@ -3237,6 +3336,21 @@ pub(super) fn push_fmt_literal(fmt: &mut String, s: &str) {
     }
 }
 
+/// Escapa `s` como el interior de un literal de string de Rust (sin duplicar llaves: no es una
+/// plantilla de `format!`).
+pub(super) fn push_str_literal(out: &mut String, s: &str) {
+    for c in s.chars() {
+        match c {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\t' => out.push_str("\\t"),
+            '\r' => out.push_str("\\r"),
+            _ => out.push(c),
+        }
+    }
+}
+
 pub(super) fn binop(op: BinaryOp) -> &'static str {
     match op {
         BinaryOp::Add => "+",
@@ -3306,6 +3420,59 @@ fn str_literal_comparison<'a>(op: &BinaryOp, left: &'a Expr, right: &'a Expr) ->
 
 /// ¿Contiene `e` un bloque en línea (`{ … }`, `if`, `match`, `while`, una closure)? Solo ahí puede
 /// haber una sentencia — p. ej. una asignación a una variable local — dentro de una expresión.
+/// PERFORMANCE §37: ¿el cuerpo de un `for var in xs` puede correr con el struct `var` prestado
+/// entero? Solo si no puede tocar ese struct por otro camino ni dejar escapar el `Rc`: nada de
+/// llamadas, índices, closures, `match` ni bucles; `var` aparece únicamente como `var.campo`; y no
+/// se lee ni escribe el campo de ningún otro objeto (podría ser el mismo struct con otro nombre).
+/// `Some(true)` si además escribe algún campo (hace falta `borrow_mut`), `Some(false)` si solo lee.
+pub(super) fn struct_guard_mode(var: &str, body: &crate::ast::Block) -> Option<bool> {
+    fn expr(var: &str, e: &Expr, writes: &mut bool) -> bool {
+        match &e.kind {
+            ExprKind::Int(..) | ExprKind::Float(_) | ExprKind::Bool(_) | ExprKind::Char(_) | ExprKind::Str(_) => true,
+            ExprKind::Ident(n) => n != var,
+            ExprKind::Field { object, .. } => matches!(&object.kind, ExprKind::Ident(o) if o == var),
+            ExprKind::Unary { expr: inner, .. } => expr(var, inner, writes),
+            ExprKind::Binary { left, right, .. } => expr(var, left, writes) && expr(var, right, writes),
+            ExprKind::If { cond, then_branch, else_branch } => {
+                expr(var, cond, writes) && block(var, then_branch, writes) && else_branch.as_ref().is_none_or(|e| expr(var, e, writes))
+            }
+            ExprKind::Block(b) => block(var, b, writes),
+            _ => false,
+        }
+    }
+    fn block(var: &str, b: &crate::ast::Block, writes: &mut bool) -> bool {
+        b.statements.iter().all(|st| match &st.kind {
+            StmtKind::Let { name, value, .. } => name != var && expr(var, value, writes),
+            StmtKind::Assign { target, value } => {
+                let target_ok = match &target.kind {
+                    ExprKind::Ident(n) => n != var,
+                    ExprKind::Field { object, .. } if matches!(&object.kind, ExprKind::Ident(o) if o == var) => {
+                        *writes = true;
+                        true
+                    }
+                    _ => false,
+                };
+                target_ok && expr(var, value, writes)
+            }
+            StmtKind::Expr(e) => expr(var, e, writes),
+            StmtKind::Break { .. } | StmtKind::Continue { .. } => true,
+            _ => false,
+        }) && b.tail.as_ref().is_none_or(|t| expr(var, t, writes))
+    }
+    let mut writes = false;
+    // Un cuerpo que no nombra ningún campo de `var` no gana nada con la guarda.
+    let mut uses_field = false;
+    super::analysis::visit_exprs_block(body, &mut |e: &Expr| {
+        if let ExprKind::Field { object, .. } = &e.kind
+            && matches!(&object.kind, ExprKind::Ident(o) if o == var)
+        {
+            uses_field = true;
+        }
+    });
+    // (`visit_exprs_block` no visita el destino de una asignación: una escritura también cuenta.)
+    if block(var, body, &mut writes) && (uses_field || writes) { Some(writes) } else { None }
+}
+
 pub(super) fn has_inline_block(e: &Expr) -> bool {
     let mut found = false;
     super::analysis::visit_exprs_expr(e, &mut |x: &Expr| {

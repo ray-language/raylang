@@ -3356,3 +3356,269 @@ Desde main, `loopsum` va de 358 a 132 ms; Lua lo hace en 76.
 **Lo que queda**: la misma idea para las hojas que hoy cortan el árbol (un índice, un campo,
 el resultado de una llamada) y para las guardas (`i * i < n`), que pide instrucciones
 direccionadas nuevas con destino en un local.
+
+## 34. El nativo tras la 1.27.136 (dic 2026): interpolación de enteros y búsqueda en textos cortos
+
+**Línea base** (banco políglota, mediana de 7, ms; binarios de la 1.27.136 oficial, Rust 1.100.1,
+Go 1.23.1). El nativo empata o gana a Rust y a Go en siete de diez programas; pierde en tres:
+
+| Programa | nativo | Rust | Go | nativo ÷ Rust |
+|---|---|---|---|---|
+| `fibrec` | 28.0 | 14.3 | 15.8 | 1.96× |
+| `regex` | 54.7 | 27.0 | 72.5 | 2.03× (el Rust parsea a mano, sin motor) |
+| `jsondeserialize` | 61.1 | 47.3 | 43.1 | 1.29× |
+
+`fibrec` es el contador de profundidad (§27: medido, hecho y retirado; el rediseño sigue
+pendiente). Este arco fue por `jsondeserialize`.
+
+**Método.** El Rust que emite `ray --emit-rust` se compila en un proyecto Cargo aparte con el
+mismo perfil que `--release` (opt 3, LTO, una unidad) contra `crates/ray-runtime`: reproduce el
+binario real (61 ms) y deja editar el código generado a mano para probar una idea en un minuto.
+La traza paso a paso con lldb reparte las instrucciones por función.
+
+**Dónde estaba el tiempo** (instrucciones de una vuelta de `jsondeserialize`):
+
+- `StrSearcher::new`, 15 %: `index_of` con una aguja de varios bytes llamaba a `str::find`, que
+  monta un buscador de dos vías en cada llamada. Para una línea de 45 bytes es casi todo
+  preparación.
+- El formateo de la interpolación, ~21 %: `write!` de `{}` sobre un `i64` entra en
+  `core::fmt::write` y en `Formatter::pad_integral` por cada operando.
+- Los `clone` de `Rc` redundantes sobre locales pasados por referencia: quitarlos a mano dio
+  un 4 %. No se tocó.
+
+**Lo que se hizo**, las dos cosas en el código generado, sin `unsafe`:
+
+1. `__ray_index_of` barre por bytes cuando el texto mide hasta 256 bytes. Una coincidencia por
+   bytes de UTF-8 válido cae en frontera de carácter, así que vale fuera de ASCII; el índice se
+   convierte a caracteres al final, como antes.
+2. Una concatenación o interpolación con algún `int` se emite tramo a tramo: el texto y los
+   strings con `push_str`, los enteros con `__ray_push_int`, y solo lo demás (float, bool, char,
+   uint) con `write!`. Sin ningún `int` queda el `write!` único de siempre.
+
+`__ray_push_int`, medido en el arnés sobre `jsondeserialize`: con `str::from_utf8` sobre el
+buffer de dígitos 48 ms (la validación no deja inlinear); con `from_utf8_unchecked` 42.5; con
+un `push` por dígito 46; **de dos en dos dígitos desde una tabla `"000102…99"`, 41.5**, sin
+`unsafe`. Se queda la tabla.
+
+**Medición** (mediana de 9, ms; instrucciones retiradas en millones):
+
+| Programa | antes | ahora | Cambio | instr. antes → ahora | Rust | Go |
+|---|---|---|---|---|---|---|
+| `jsonserialize` | 27.7 | 14.0 | −49 % | 492 → 287 | 27.5 | 26.4 |
+| `jsondeserialize` | 64.1 | 42.2 | −34 % | 1387 → 951 | 49.9 | 44.8 |
+| `logparse` | 18.9 | 14.4 | −24 % | 392 → 296 | 29.3 | 22.4 |
+| `regex` | 57.6 | 50.7 | −12 % | 1146 → 1000 | 26.6 | 75.7 |
+| `wordcount` | 35.0 | 32.5 | −7 % | 712 → 675 | 60.9 | 44.7 |
+
+`loopsum`, `fibrec`, `treealloc`, `sortnums` y `matrixmul` no cambian (mismas instrucciones).
+La memoria pico no cambia en ninguno. `jsondeserialize` pasa de perder con Rust y Go a ganarles;
+`jsonserialize` queda al doble de rápido que ambos.
+
+**Lo que queda del nativo**, por orden de lo medido: el contador de profundidad de `fibrec`
+(el 1,96× entero; §27 tiene el diseño para reintentarlo); los `clone` de `Rc` redundantes (4 %
+en este programa); `__ray_last_index_of` con aguja de varios bytes, que sigue por `rfind`; la VM
+tiene sus propios `index_of` e interpolación y no se ha medido si les pasa lo mismo.
+
+**Caminos nunca medidos en el nativo, medidos ahora** (16 dic 2026; mismo arnés, los diez
+programas salvo donde se dice; mediana de 9):
+
+| Camino | Resultado |
+|---|---|
+| `panic = "abort"` (se había descartado por diseño, sin medir) | sin cambio en nueve; `matrixmul` 5.8 → 4.6 ms (137 → 50 M de instrucciones: sin aristas de desenrollado el bucle vectoriza mejor) |
+| `-C target-cpu=native` sobre `--release` | sin cambio o hasta +8 % (`wordcount`) |
+| LTO `thin` con 16 unidades en vez de `fat` con una | entre +3 % y +12 % (peor) |
+| PGO por programa, entrenado con el propio programa (el mejor caso) | `fibrec`, `treealloc`, `sortnums` sin cambio; `wordcount` −11 %, `jsondeserialize` −15 %, `regex` −16 % |
+| Quitar los `clone` de `Rc` redundantes (a mano, `jsondeserialize`) | −4 % |
+
+Ninguno de los perfiles de compilación justifica cambiar el `--release` de hoy. El PGO rinde
+en los programas de cadenas, pero pide un flujo de usuario (compilar, entrenar, recompilar).
+
+**El prólogo de llamada, otra vez** (`fib(34)` en el arnés, mediana de 5, ms):
+
+| Prólogo | ms |
+|---|---|
+| hoy: contador de profundidad en memoria (M295/M430) | 29.0 |
+| ninguno (el techo) | 17.6 |
+| solo lectura: la dirección de un local contra un límite en un `static` | 18.0 |
+| solo lectura: lo mismo con el límite en un `thread_local` | 18.0 |
+
+Comparar la dirección de la pila con un límite no escribe en memoria y cuesta lo que no
+comprobar nada: es el techo de §27 (17,3) sin pasar la profundidad como parámetro ni publicarla
+en cada sitio de llamada, que fue lo que hizo retirar M452. Lo que cambia es el contrato: el
+corte deja de ser a un número exacto de marcos (hoy el nativo corta en el mismo marco que la
+VM, y `tests/native_depth_cli.rs` lo asevera) y pasa a ser por bytes de pila.
+
+**DESCARTADO (16 dic 2026, decisión del usuario): rompe la paridad con la VM.** Un programa
+que recurre a una profundidad dada tiene que dar el mismo veredicto en los dos motores, y
+con el corte por bytes la profundidad dependería del tamaño de los marcos de cada función.
+Solo se midió el coste de la comprobación (con un límite que nunca dispara); no se llegó a
+implementar el corte. Para `fibrec` queda el rediseño de §27, que conserva el marco exacto.
+
+## 35. El nativo: clones de `Rc` que solo se prestan, y `sort_by` (dic 2026)
+
+**La pregunta.** Leer un local de heap en el código generado lo clona (`x.clone()`: un
+incremento y un decremento del contador). ¿Cuánto cuesta ese tráfico, y dónde?
+
+**Medir antes.** Un filtro mecánico sobre el Rust emitido quitó los `clone` cuyo resultado solo
+se presta (`&x.clone()`, `&*x.clone()`, `&(x.clone())`) y se compiló en el arnés:
+
+- Banco políglota: solo `jsondeserialize` los tiene en su camino caliente (15 por vuelta):
+  41.9 → 38.5 ms. Los otros nueve, sin cambio.
+- Suite de sondeo (14 programas): ninguno cambia. Ese patrón casi no aparece fuera de los
+  helpers de cadenas.
+
+Lo que sí apareció al mirar el sondeo: `sort_by` en el nativo era el merge del prelude
+TRANSPILADO — cada elemento movido pasa por un `borrow()`, un `clone` y un `borrow_mut().push`.
+Tres variantes sobre `sortst` (300 000 filas, dos ordenaciones; mediana de 5, ms):
+
+| Variante | ms |
+|---|---|
+| el merge del prelude transpilado (hoy) | 158 |
+| el mismo merge escrito en Rust sobre `Vec<T>` | 139 |
+| el merge sobre índices `u32`, armando el resultado una vez | 152 (peor: la indirección) |
+| índices + el comparador comparando los campos string por referencia | 144 |
+
+**Lo que se hizo.**
+
+1. `emit_borrowed`: un local de tipo `string` que se presta a `index_of`, `last_index_of`,
+   `substring` o `len` va como `&x`, sin clonar. Solo si los operandos que se evalúan DESPUÉS en
+   la misma llamada no pueden reasignarlo (literales, identificadores y aritmética sobre ellos):
+   `index_of(s, { s = otro; aguja })` sigue clonando, y la prueba lo cubre.
+2. El `sort_by` del prelude se emite en el nativo como una llamada a `__ray_merge_sort_by`: el
+   MISMO merge ascendente (anchos 1, 2, 4…; en cada mezcla se pregunta `less(derecha,
+   izquierda)`), así que las comparaciones ocurren en el mismo orden y el resultado es el de la
+   VM con cualquier comparador, también uno que no sea un orden estricto (`<=`, o uno
+   inconsistente). No se usó el `sort_by` de Rust: con un comparador así daría otro orden, o
+   abortaría. `sort_by_key` pasa por él.
+
+**Medición** (binarios reales, mediana de 9 y de 7, ms):
+
+| Programa | antes | ahora | Cambio | instr. (M) | Go |
+|---|---|---|---|---|---|
+| `sortst` | 168.8 | 146.6 | −13 % | 2068 → 1563 | 130.0 |
+| `jsondeserialize` | 42.5 | 41.3 | −3 % | 951 → 907 | 45.7 |
+
+`sortst` baja además de 48.4 a 44.0 MB de pico. `regex`, `wordcount`, `logparse` y
+`jsonserialize` no cambian.
+
+**Lo que queda.** En `sortst` el resto es el comparador: llega como `Rc<dyn Fn(T, T)>` con los
+dos elementos por valor (dos `clone` por comparación) y cada lectura de campo string clona el
+`Rc` solo para compararlo (−5 % medido a mano comparando por referencia). El tráfico de
+contadores en general no es un coste repartido: está concentrado en sitios como estos.
+
+## 36. El nativo contra Go en el sondeo, y la caché de pilas de fibra (dic 2026)
+
+**Dónde está el nativo contra Go** (suite de sondeo, mediana de 7, ms): gana en `mapstruct`
+(15.8 contra 63.4), `strbuild` (10.8 / 30.7), `hof` (25.7 / 38.3) y `strappend` (141 / 198);
+empata en `bytesum`, `mandel` y `traits`; pierde por poco en `structs` (4.75 / 3.29), `strscan`
+(7.95 / 5.83), `queens` (7.38 / 5.71), `grid` (11.2 / 9.0), `sortst`, `enums` y `results`; y
+pierde por mucho en `chan`: 255 contra 52.
+
+**`chan` por partes** (canal acotado de 64 con un millón de envíos; después 100 000 `spawn` +
+`join` en tandas de 1000), en ms:
+
+| | canal | spawn + join |
+|---|---|---|
+| Go | 26–30 | 19 |
+| nativo, workers por defecto (11) | 125 | 125 |
+| nativo, `RAYLANG_THREADS=2` | 123 | 44 |
+| nativo, `RAYLANG_THREADS=1` | 23 | 257 |
+
+Son dos problemas distintos. Con un worker el canal ya gana a Go; lo que cuesta es cruzar de
+worker. Y `spawn` + `join` no escala ni hacia arriba ni hacia abajo.
+
+**`spawn` + `join`, un worker.** Las 1000 fibras de cada tanda están vivas a la vez y la caché
+de pilas guarda 256: las otras 744 se mapean y se sueltan en cada tanda. Con
+`RAYLANG_STACK_CACHE=1024`, 257 → 27 ms, con el mismo pico de memoria (20 MB: son las 1000 pilas
+vivas). El default no se tocó: subirlo retiene hasta cuatro veces más pilas después de una
+ráfaga. Queda como mando documentado.
+
+**`spawn` + `join`, varios workers.** `sample` sobre 2 M de `spawn` + `join`: todo el tiempo en
+`__psynch_mutexwait` salía de `recycle_stack` y `take_stack`. La caché de pilas era UN `Mutex`
+global: el que lanza saca una pila por fibra y cada worker que termina una devuelve la suya.
+
+**Lo que se hizo.** Delante de la global, una caché por hilo (`LOCAL_STACKS`): cada worker toma y
+deja en la suya sin cerrojo y solo va a la global por lotes, cuando la suya se vacía o cuando
+pasa de `2 × STACK_BATCH`. El tamaño del lote, medido en `chan` (mediana de 9):
+
+| Lote | ms | MB pico |
+|---|---|---|
+| sin caché por hilo | 255.4 | 5.4 |
+| 4 | 194.0 | 6.8 |
+| 8 | 186.5 | 8.0 |
+| 16 | 185.6 | 10.4 |
+| 32 | 187.0 | 15.2 |
+
+Con 8 está toda la ganancia y la memoria sube 2,6 MB (hasta 16 pilas retenidas por worker). Se
+queda en 8. `chan` baja un 27 %; la fase de `spawn` + `join`, de 111 a 55 ms. Los otros bancos de
+concurrencia (`task_churn`, `chan_churn`, `actor_ask`, `actor_shard`, `send_heavy`, `parallel`)
+no empeoran; `actor_shard` 1100 → 1040 ms.
+
+**Lo que queda.** El canal entre workers: 125 ms contra 23 en el mismo worker. Es el relevo
+entre dos hilos que se duermen y se despiertan, ya estudiado (§26) y sin camino barato: pide
+otra cola o entrega por lotes. Y `spawn` + `join` sigue a 2,9× de Go con los workers por defecto.
+
+## 37. El nativo: un préstamo por struct y por vuelta en `for p in xs` (dic 2026)
+
+**El caso.** `structs` del sondeo (1000 partículas, 3000 pasos; cada paso lee y escribe cuatro
+campos por partícula): 4.0 ms contra 2.6 de Go, con 145 M de instrucciones contra 84. El cuerpo
+emitido pedía un préstamo del `RefCell` por CADA lectura o escritura de campo (unas diez por
+partícula) y clonaba el `Rc` del elemento en cada vuelta.
+
+**Medir antes**, a mano sobre el Rust emitido (mediana de 7, ms):
+
+| Variante | ms |
+|---|---|
+| hoy | 3.9 |
+| el elemento prestado del arreglo, sin clonar su `Rc` | 4.2 (sin ganancia sola) |
+| + UN `borrow_mut` del struct para todo el cuerpo | 2.3 |
+
+La primera versión que se llevó al transpilador hacía solo la segunda mitad (la guarda del
+struct, clonando todavía el elemento) y el binario real no mejoró: 3.9 → 4.8. Hacen falta las
+dos cosas juntas; es la lección de no implementar la mitad de lo medido.
+
+**Lo que se hizo.** En `for p in xs` sobre un arreglo de structs, si el cuerpo solo toca los
+campos de `p` y escalares (`struct_guard_mode`), el arreglo se presta para todo el bucle y cada
+struct una vez para todo el cuerpo (`borrow_mut` si escribe algún campo, `borrow` si solo lee);
+las lecturas y escrituras de `p.campo` van por esa guarda. «Solo toca» es estricto, porque con
+el struct prestado cualquier otro camino hacia él sería un préstamo doble en ejecución: nada de
+llamadas, índices, closures, `match` ni bucles dentro; `p` aparece únicamente como `p.campo`; y
+no se lee ni escribe el campo de ningún otro objeto (podría ser el mismo struct con otro
+nombre). Todo lo demás sigue por el camino de siempre. El mismo struct repetido en el arreglo
+no es problema: la guarda se suelta al final de cada vuelta.
+
+**Medición** (binario real, mediana de 9): `structs` 4.08 → 2.91 ms, 145 → 85 M de
+instrucciones (Go: 2.62 ms, 84 M). El resto del sondeo y del banco, sin cambio.
+
+**Lo que queda.** La misma idea fuera del `for`: el cuerpo de una función que recibe un struct y
+solo toca sus campos, y los `while` con índice (`let p = ps[i]`). Sin medir.
+
+## 38. El nativo: `for c in s.chars()`, y `strscan`, `grid`, `enums` y `queens` contra Go (dic 2026)
+
+Los cuatro programas del sondeo donde Go ganaba por poco, uno por uno. La columna que manda es
+la de instrucciones retiradas: la máquina estaba cargada y los tiempos bailan.
+
+**`strscan`** (recorrer 40 000 veces una línea de 104 caracteres): 178 M de instrucciones contra
+121 de Go. `for c in line.chars()` materializaba el `[char]` en cada vuelta exterior (un
+`Vec<char>` dentro de un `Rc<RefCell>`) y lo recorría por índice con un préstamo por elemento.
+Ahora, con la llamada a `chars()` en el propio `for`, itera los caracteres del string directo;
+el string se liga a un temporal antes, así que el bucle ve el de la entrada aunque el cuerpo lo
+reasigne, igual que antes. 178 → 85 M de instrucciones; 7.40 → 3.35 ms en reposo (Go 5.00).
+
+**`enums`** (un intérprete de pila con `match` sobre un enum): 167 M contra 92. `xs.pop()` y
+`xs.len()` clonaban el `Rc` del arreglo antes de pedir el préstamo. `emit_borrowed` cubre ahora
+también el receptor arreglo: 167 → 151 M (−10 %), unos 0.3 ms. Lo que queda es un préstamo
+de `RefCell` por cada `push`/`pop` de la pila; Go no tiene equivalente.
+
+**`grid`** (criba y programación dinámica sobre `[[int]]`): MISMAS instrucciones que Go (183 M
+contra 181–214 según la corrida) con los préstamos ya izados (M451). La diferencia de tiempo
+(11 contra 9 ms) no está en el código generado; no se encontró palanca.
+
+**`queens`** (vuelta atrás con tres `[bool]`): no clonar el `Rc` del arreglo en cada `x[i] = v`
+baja las instrucciones un 8 % y el tiempo nada (7.0 ms en ambos; Go 5.3). No se implementó. Lo
+que queda es la recursión (el contador de profundidad) y un préstamo por lectura.
+
+**Medición final del sondeo** (instrucciones retiradas, millones; antes → ahora, y Go):
+`strscan` 178 → 85 (121), `structs` 145 → 85 (84), `enums` 167 → 151 (92); el resto, igual. El
+banco políglota no cambia.
+

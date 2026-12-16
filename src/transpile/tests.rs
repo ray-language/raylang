@@ -973,7 +973,7 @@ fn string_len_counts_characters() {
     // `len(string)` = nº de CARACTERES (como la VM), no bytes. M223: vía `__ray_char_len`, cuya caché
     // por cadena paga el escaneo ASCII / `chars().count()` UNA vez por cadena (antes, en cada llamada).
     let rust = transpile_src("fn main() { let s = \"ab\"; print(s.len()); }");
-    assert!(rust.contains("__ray_char_len(&(s.clone()))"), "len de string por la caché: {}", rust);
+    assert!(rust.contains("__ray_char_len(&(s))"), "len de string por la caché: {}", rust);
     assert!(rust.contains("let chars = if ascii { s.len() } else { s.chars().count() };"), "helper por caracteres: {}", rust);
 }
 
@@ -1022,18 +1022,20 @@ fn string_index_goes_through_the_char_cache() {
 #[test]
 fn hoists_the_bounds_of_a_range_loop() {
     let rust = transpile_src("fn main() { let s = \"abc\"; for i in 0..s.len() { print(s[i]); } }");
-    assert!(rust.contains("let __rt_lo: i64 = 0i64; let __rt_hi: i64 = __ray_char_len(&(s.clone())); for i in __rt_lo..__rt_hi"), "extremos en temporales: {}", rust);
+    assert!(rust.contains("let __rt_lo: i64 = 0i64; let __rt_hi: i64 = __ray_char_len(&(s)); for i in __rt_lo..__rt_hi"), "extremos en temporales: {}", rust);
 }
 
 /// El modo de iteración de un `for … in` lo decide el tipo del CONTENEDOR, no el del elemento:
-/// `for c in s` (string) itera `.chars()`, pero `for c in s.chars()` ya es un `[char]` y debe ir
-/// por la vía de arreglo (antes se emitía `.chars()` sobre el `Rc<RefCell<Vec<char>>>` → no compilaba).
+/// `for c in s` (string) itera `.chars()`, pero un `[char]` va por la vía de arreglo (antes se
+/// emitía `.chars()` sobre el `Rc<RefCell<Vec<char>>>` → no compilaba). PERFORMANCE §38: el caso
+/// `for c in s.chars()`, con la llamada en el propio `for`, itera los caracteres del string sin
+/// materializar el arreglo.
 #[test]
 fn for_over_a_char_array_iterates_the_array_not_chars() {
     let over_string = transpile_src("fn main() { let s = \"ab\"; for c in s { print(c); } }");
     assert!(over_string.contains(".chars() "), "for sobre string itera chars: {}", over_string);
 
-    let over_array = transpile_src("fn main() { let s = \"ab\"; for c in s.chars() { print(c); } }");
+    let over_array = transpile_src("fn main() { let s = \"ab\"; let cs = s.chars(); for c in cs { print(c); } }");
     assert!(
         over_array.contains("let __rt_n = __rt_it.borrow().len();"),
         "for sobre [char] itera el arreglo por indice: {}",
@@ -1044,6 +1046,10 @@ fn for_over_a_char_array_iterates_the_array_not_chars() {
         "no se llama .chars() sobre el Vec<char> resultante: {}",
         over_array
     );
+
+    let fused = transpile_src("fn main() { let s = \"ab\"; for c in s.chars() { print(c); } }");
+    assert!(fused.contains("{ let __rt_cs = s.clone(); for c in __rt_cs.chars() "), "for sobre s.chars() itera el string: {}", fused);
+    assert!(!fused.contains("let __rt_n = __rt_it.borrow().len();"), "sin materializar el [char]: {}", fused);
 }
 
 /// Los huecos que el checklist H11 no cazaba: `reverse`/`pop`/`position` figuraban como soportados
@@ -1198,10 +1204,10 @@ fn transpiles_last_index_of_and_literal_needles_without_rc() {
          if (s.starts_with(\"a\")) { n + m + k + p } else { 0 } }",
     );
     // Forma fusionada por el checker (`__last_index_of_or`) y forma suelta (`last_index_of`), ambas al helper.
-    assert!(rust.contains("__ray_last_index_of(&s.clone(), \":\").unwrap_or(0i64)"), "fusión last_index_of_or: {rust}");
-    assert!(rust.contains("__ray_last_index_of(&*s.clone(), \"b\")"), "last_index_of suelto → helper con aguja literal &str: {rust}");
+    assert!(rust.contains("__ray_last_index_of(&s, \":\").unwrap_or(0i64)"), "fusión last_index_of_or: {rust}");
+    assert!(rust.contains("__ray_last_index_of(&*s, \"b\")"), "last_index_of suelto → helper con aguja literal &str: {rust}");
     assert!(rust.contains("fn __ray_last_index_of(s: &str, sub: &str) -> Option<i64>"), "helper por carácter: {rust}");
-    assert!(rust.contains("__ray_index_of(&s.clone(), \":\")"), "index_of con aguja literal &str: {rust}");
+    assert!(rust.contains("__ray_index_of(&s, \":\")"), "index_of con aguja literal &str: {rust}");
     assert!(rust.contains("__ray_index_of(&__rt_fs[__rt_lo..__rt_hi], \":\")"), "index_of fusionado con substring, aguja literal: {rust}");
     assert!(rust.contains(".starts_with(\"a\")"), "starts_with con aguja literal &str: {rust}");
     let main_i = rust.find("fn ray_main(").unwrap();

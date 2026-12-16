@@ -432,6 +432,11 @@ pub(super) fn emit_core_runtime(out: &mut String, fast: bool, ahash: bool, fiber
     // jsondeserialize). Los operandos se evalúan ANTES de tomar el préstamo (son locales `__rt_cN`),
     // así que un template dentro de otro nunca encuentra el buffer prestado; y nada dentro cede la fibra.
     out.push_str("thread_local! { static __RAY_FMT: std::cell::RefCell<String> = const { std::cell::RefCell::new(String::new()) }; }\n");
+    // PERFORMANCE §34: un `int` de una interpolación, a dígitos y al buffer, sin `core::fmt`
+    // (`Formatter::pad_integral` por operando era ~10 % de las instrucciones de jsondeserialize).
+    // De dos en dos dígitos desde una tabla: sin `unsafe` y sin validar UTF-8 (`from_utf8` sobre
+    // el buffer de dígitos costaba 5 de los 48 ms; la tabla iguala a `from_utf8_unchecked`).
+    out.push_str("#[allow(dead_code)] #[inline] fn __ray_push_int(out: &mut String, n: i64) { const D: &str = \"00010203040506070809101112131415161718192021222324252627282930313233343536373839404142434445464748495051525354555657585960616263646566676869707172737475767778798081828384858687888990919293949596979899\"; let mut u = n.unsigned_abs(); if n < 0 { out.push('-'); } let mut pairs = [0usize; 10]; let mut k = 0; while u >= 100 { pairs[k] = (u % 100) as usize; u /= 100; k += 1; } let h = u as usize; if h >= 10 { out.push_str(&D[h * 2..h * 2 + 2]); } else { out.push_str(&D[h * 2 + 1..h * 2 + 2]); } while k > 0 { k -= 1; let p = pairs[k]; out.push_str(&D[p * 2..p * 2 + 2]); } }\n");
     out.push_str("struct __RayStrEntry { s: Rc<str>, ascii: bool, chars: usize, last_char: usize, last_byte: usize }\n");
     // rayreq #261: DOS entradas, como la VM (el texto y el token que se acaba de cortar).
     out.push_str("thread_local! { static __RAY_STR_LAST: std::cell::RefCell<[Option<__RayStrEntry>; 2]> = const { std::cell::RefCell::new([None, None]) }; }\n");
@@ -502,6 +507,12 @@ pub(super) fn emit_core_runtime(out: &mut String, fast: bool, ahash: bool, fiber
     out.push_str("#[inline] fn __ray_byte_rfind(h: &str, c: u8) -> Option<usize> { if h.len() <= 128 { h.as_bytes().iter().rposition(|&b| b == c) } else { h.rfind(c as char) } }\n");
     out.push_str("fn __ray_index_of(s: &str, sub: &str) -> Option<i64> {\n");
     out.push_str("    if sub.len() == 1 { return __ray_byte_find(s, sub.as_bytes()[0]).map(|i| __ray_char_index_at(s, i)); }\n");
+    // PERFORMANCE §34: en un texto corto, barrido simple por bytes — `str::find` monta un
+    // buscador de dos vías (`StrSearcher::new`) en cada llamada, el 15 % de las instrucciones de
+    // jsondeserialize. Una coincidencia por bytes de UTF-8 válido cae siempre en frontera de
+    // carácter, así que vale también fuera de ASCII (el índice se convierte al final).
+    out.push_str("    if sub.is_empty() { return Some(0); }\n");
+    out.push_str("    if s.len() <= 256 { let (h, n) = (s.as_bytes(), sub.as_bytes()); if n.len() > h.len() { return None; } let f = n[0]; let last = h.len() - n.len(); let mut i = 0; while i <= last { if h[i] == f && &h[i..i + n.len()] == n { return Some(__ray_char_index_at(s, i)); } i += 1; } return None; }\n");
     out.push_str("    if s.is_ascii() { return s.find(sub).map(|i| i as i64); }\n");
     out.push_str("    let chars: Vec<char> = s.chars().collect(); let sub: Vec<char> = sub.chars().collect();\n");
     out.push_str("    if sub.is_empty() { return Some(0); }\n");
@@ -618,6 +629,17 @@ fn __ray_substring(s: &Rc<str>, i: i64, j: i64) -> Rc<str> {\n");
     out.push_str("    let mut v = a.borrow().clone(); v.sort(); Rc::new(std::cell::RefCell::new(v))\n}\n");
     // M280: `sort` sobre un `[T]` genérico ordena con el diccionario `less` del bound `T: Ord` (estable,
     // como el merge del prelude): sin exigir `Ord` de Rust a `T`, que f64 no cumple.
+    // PERFORMANCE §35: el cuerpo del `sort_by` del prelude, en Rust — el MISMO merge ascendente
+    // (anchos 1, 2, 4…; en cada mezcla se pregunta `less(derecha, izquierda)`), así que el orden
+    // de las comparaciones y el resultado son los de la VM con CUALQUIER comparador, también uno
+    // que no sea un orden estricto. Espejo de `__ray_sort_float`.
+    out.push_str("#[allow(dead_code)] fn __ray_merge_sort_by<T: Clone>(a: &Rc<std::cell::RefCell<Vec<T>>>, less: &Rc<dyn Fn(T, T) -> bool>) -> Rc<std::cell::RefCell<Vec<T>>> {\n");
+    out.push_str("    let mut src: Vec<T> = a.borrow().clone(); let n = src.len(); let mut width = 1;\n");
+    out.push_str("    while width < n {\n        let mut dst: Vec<T> = Vec::with_capacity(n); let mut lo = 0;\n");
+    out.push_str("        while lo < n {\n            let mid = (lo + width).min(n); let hi = (lo + 2 * width).min(n);\n            let (mut p, mut q) = (lo, mid);\n");
+    out.push_str("            while p < mid || q < hi {\n                if p >= mid { dst.push(src[q].clone()); q += 1; }\n                else if q >= hi { dst.push(src[p].clone()); p += 1; }\n");
+    out.push_str("                else if less(src[q].clone(), src[p].clone()) { dst.push(src[q].clone()); q += 1; }\n                else { dst.push(src[p].clone()); p += 1; }\n            }\n            lo += 2 * width;\n        }\n");
+    out.push_str("        src = dst; width *= 2;\n    }\n    Rc::new(std::cell::RefCell::new(src))\n}\n");
     out.push_str("fn __ray_sort_by<T: Clone>(a: &Rc<std::cell::RefCell<Vec<T>>>, less: &Rc<dyn Fn(T, T) -> bool>) -> Rc<std::cell::RefCell<Vec<T>>> {\n");
     out.push_str("    let mut v = a.borrow().clone(); v.sort_by(|x, y| if less(x.clone(), y.clone()) { std::cmp::Ordering::Less } else if less(y.clone(), x.clone()) { std::cmp::Ordering::Greater } else { std::cmp::Ordering::Equal }); Rc::new(std::cell::RefCell::new(v))\n}\n");
     // SN1 (bench sortnums): la forma FUSIONADA __sort_prim (solo primitivos: int/string/char, lo

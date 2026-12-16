@@ -4800,6 +4800,44 @@ y también serviría a `notify`). `status()` da `"unsupported"` en iOS < 26, esc
 equivalente de sistema; una ventana + `std/audio` del propio programa), `pause`/`resume`
 de AlarmKit, varias alarmas simultáneas sonando en Android (el servicio atiende una).
 
+## Rendimiento del nativo: lo que queda tras la interpolación y `index_of` (dic 2026) — sin hacer
+
+PERFORMANCE §34 dejó `jsondeserialize` y `jsonserialize` por delante de Rust y Go. De los diez
+programas del banco el nativo solo pierde ya en `fibrec` (1,96× Rust) y en `regex` contra un
+Rust que parsea a mano. Pendiente, por orden:
+
+- **Contador de profundidad** (`fibrec`): el rediseño de PERFORMANCE §27 (profundidad en un
+  registro, guarda con `Drop` en las entradas), con los cuatro casos de divergencia como pruebas
+  antes de escribir código. Techo medido: 26,7 → 17,3 ms. Es el único camino abierto: comprobar
+  la dirección de pila en vez de contar (18,0 ms medidos, PERFORMANCE §34) quedó DESCARTADO el
+  16 dic 2026 porque rompe la paridad con la VM — el corte tiene que ser en el mismo marco.
+- **`clone` de `Rc`**: HECHO para un local string prestado a los helpers de cadenas
+  (PERFORMANCE §35; `jsondeserialize` −3 %). Medido: fuera de ahí el patrón casi no existe. Lo
+  que queda está concentrado en el comparador de `sort_by` — llega como `Rc<dyn Fn(T, T)>` con
+  los elementos por valor, y `a.name < b.name` clona los dos `Rc<str>` para compararlos (−5 % a
+  mano por referencia). Pediría comparar campos por referencia en el emisor y un comparador por
+  referencia; sin hacer.
+- **`last_index_of` con aguja de varios bytes** sigue por `str::rfind`: mismo arreglo que
+  `index_of`, sin medir (el banco solo lo usa con un carácter).
+- **La VM**: `index_of` y la interpolación tienen su propia implementación en `builtins`; no se
+  ha medido si pagan el mismo buscador y el mismo formateador.
+- **Un préstamo por struct fuera del `for`**: HECHO para `for p in xs` con cuerpo que solo toca
+  campos de `p` (PERFORMANCE §37, `structs` −29 %). Falta el cuerpo de una función que recibe un
+  struct y solo toca sus campos, y los `while` con índice. Sin medir.
+- **Canal entre workers**: 125 ms contra 23 en el mismo worker y 26–30 de Go (un millón de
+  envíos por un canal acotado de 64, PERFORMANCE §36). Es el arco propio que §26 dejó abierto
+  (otra cola, entrega por lotes); sigue sin camino barato.
+- **`spawn` + `join` en ráfagas con UN worker**: 257 ms contra 27 con `RAYLANG_STACK_CACHE=1024`
+  (más fibras vivas que pilas en caché → `mmap`/`munmap` por tanda). Subir el default (256)
+  retiene más memoria tras una ráfaga; sin decidir.
+- **Profundidad de recursión, nativo contra VM** (medido el 16 dic 2026, decisión del usuario:
+  NO perseguir la paridad exacta): el nativo corta en el mismo marco que la VM en recursión
+  directa, métodos, `dyn`, clausuras y `for`, pero no cuando la recursión pasa por una función
+  no recursiva intermedia (un marco de diferencia) ni por funciones del prelude que en el nativo
+  son Rust directo — `map`, `Option.map`, `sort_by`: la VM corta a 340 niveles y el nativo a
+  511; `filter`: 340 contra 1022; `fold`: 511 contra 1022. El nativo nunca corta antes.
+- **Memoria base**: 3,4 MB frente a 1,6 de Rust (workers y mimalloc, IDEAS §118), sin tocar.
+
 ## Núcleo caliente de la VM: lo que queda tras el primer arco (dic 2026) — sin hacer
 
 El primer arco (PERFORMANCE §32) dejó un bucle rápido aparte para ~35 instrucciones (locales,

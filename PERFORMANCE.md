@@ -3558,3 +3558,38 @@ no empeoran; `actor_shard` 1100 → 1040 ms.
 entre dos hilos que se duermen y se despiertan, ya estudiado (§26) y sin camino barato: pide
 otra cola o entrega por lotes. Y `spawn` + `join` sigue a 2,9× de Go con los workers por defecto.
 
+## 37. El nativo: un préstamo por struct y por vuelta en `for p in xs` (dic 2026)
+
+**El caso.** `structs` del sondeo (1000 partículas, 3000 pasos; cada paso lee y escribe cuatro
+campos por partícula): 4.0 ms contra 2.6 de Go, con 145 M de instrucciones contra 84. El cuerpo
+emitido pedía un préstamo del `RefCell` por CADA lectura o escritura de campo (unas diez por
+partícula) y clonaba el `Rc` del elemento en cada vuelta.
+
+**Medir antes**, a mano sobre el Rust emitido (mediana de 7, ms):
+
+| Variante | ms |
+|---|---|
+| hoy | 3.9 |
+| el elemento prestado del arreglo, sin clonar su `Rc` | 4.2 (sin ganancia sola) |
+| + UN `borrow_mut` del struct para todo el cuerpo | 2.3 |
+
+La primera versión que se llevó al transpilador hacía solo la segunda mitad (la guarda del
+struct, clonando todavía el elemento) y el binario real no mejoró: 3.9 → 4.8. Hacen falta las
+dos cosas juntas; es la lección de no implementar la mitad de lo medido.
+
+**Lo que se hizo.** En `for p in xs` sobre un arreglo de structs, si el cuerpo solo toca los
+campos de `p` y escalares (`struct_guard_mode`), el arreglo se presta para todo el bucle y cada
+struct una vez para todo el cuerpo (`borrow_mut` si escribe algún campo, `borrow` si solo lee);
+las lecturas y escrituras de `p.campo` van por esa guarda. «Solo toca» es estricto, porque con
+el struct prestado cualquier otro camino hacia él sería un préstamo doble en ejecución: nada de
+llamadas, índices, closures, `match` ni bucles dentro; `p` aparece únicamente como `p.campo`; y
+no se lee ni escribe el campo de ningún otro objeto (podría ser el mismo struct con otro
+nombre). Todo lo demás sigue por el camino de siempre. El mismo struct repetido en el arreglo
+no es problema: la guarda se suelta al final de cada vuelta.
+
+**Medición** (binario real, mediana de 9): `structs` 4.08 → 2.91 ms, 145 → 85 M de
+instrucciones (Go: 2.62 ms, 84 M). El resto del sondeo y del banco, sin cambio.
+
+**Lo que queda.** La misma idea fuera del `for`: el cuerpo de una función que recibe un struct y
+solo toca sus campos, y los `while` con índice (`let p = ps[i]`). Sin medir.
+

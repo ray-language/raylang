@@ -3356,3 +3356,66 @@ Desde main, `loopsum` va de 358 a 132 ms; Lua lo hace en 76.
 **Lo que queda**: la misma idea para las hojas que hoy cortan el árbol (un índice, un campo,
 el resultado de una llamada) y para las guardas (`i * i < n`), que pide instrucciones
 direccionadas nuevas con destino en un local.
+
+## 34. El nativo tras la 1.27.136 (dic 2026): interpolación de enteros y búsqueda en textos cortos
+
+**Línea base** (banco políglota, mediana de 7, ms; binarios de la 1.27.136 oficial, Rust 1.100.1,
+Go 1.23.1). El nativo empata o gana a Rust y a Go en siete de diez programas; pierde en tres:
+
+| Programa | nativo | Rust | Go | nativo ÷ Rust |
+|---|---|---|---|---|
+| `fibrec` | 28.0 | 14.3 | 15.8 | 1.96× |
+| `regex` | 54.7 | 27.0 | 72.5 | 2.03× (el Rust parsea a mano, sin motor) |
+| `jsondeserialize` | 61.1 | 47.3 | 43.1 | 1.29× |
+
+`fibrec` es el contador de profundidad (§27: medido, hecho y retirado; el rediseño sigue
+pendiente). Este arco fue por `jsondeserialize`.
+
+**Método.** El Rust que emite `ray --emit-rust` se compila en un proyecto Cargo aparte con el
+mismo perfil que `--release` (opt 3, LTO, una unidad) contra `crates/ray-runtime`: reproduce el
+binario real (61 ms) y deja editar el código generado a mano para probar una idea en un minuto.
+La traza paso a paso con lldb reparte las instrucciones por función.
+
+**Dónde estaba el tiempo** (instrucciones de una vuelta de `jsondeserialize`):
+
+- `StrSearcher::new`, 15 %: `index_of` con una aguja de varios bytes llamaba a `str::find`, que
+  monta un buscador de dos vías en cada llamada. Para una línea de 45 bytes es casi todo
+  preparación.
+- El formateo de la interpolación, ~21 %: `write!` de `{}` sobre un `i64` entra en
+  `core::fmt::write` y en `Formatter::pad_integral` por cada operando.
+- Los `clone` de `Rc` redundantes sobre locales pasados por referencia: quitarlos a mano dio
+  un 4 %. No se tocó.
+
+**Lo que se hizo**, las dos cosas en el código generado, sin `unsafe`:
+
+1. `__ray_index_of` barre por bytes cuando el texto mide hasta 256 bytes. Una coincidencia por
+   bytes de UTF-8 válido cae en frontera de carácter, así que vale fuera de ASCII; el índice se
+   convierte a caracteres al final, como antes.
+2. Una concatenación o interpolación con algún `int` se emite tramo a tramo: el texto y los
+   strings con `push_str`, los enteros con `__ray_push_int`, y solo lo demás (float, bool, char,
+   uint) con `write!`. Sin ningún `int` queda el `write!` único de siempre.
+
+`__ray_push_int`, medido en el arnés sobre `jsondeserialize`: con `str::from_utf8` sobre el
+buffer de dígitos 48 ms (la validación no deja inlinear); con `from_utf8_unchecked` 42.5; con
+un `push` por dígito 46; **de dos en dos dígitos desde una tabla `"000102…99"`, 41.5**, sin
+`unsafe`. Se queda la tabla.
+
+**Medición** (mediana de 9, ms; instrucciones retiradas en millones):
+
+| Programa | antes | ahora | Cambio | instr. antes → ahora | Rust | Go |
+|---|---|---|---|---|---|---|
+| `jsonserialize` | 27.7 | 14.0 | −49 % | 492 → 287 | 27.5 | 26.4 |
+| `jsondeserialize` | 64.1 | 42.2 | −34 % | 1387 → 951 | 49.9 | 44.8 |
+| `logparse` | 18.9 | 14.4 | −24 % | 392 → 296 | 29.3 | 22.4 |
+| `regex` | 57.6 | 50.7 | −12 % | 1146 → 1000 | 26.6 | 75.7 |
+| `wordcount` | 35.0 | 32.5 | −7 % | 712 → 675 | 60.9 | 44.7 |
+
+`loopsum`, `fibrec`, `treealloc`, `sortnums` y `matrixmul` no cambian (mismas instrucciones).
+La memoria pico no cambia en ninguno. `jsondeserialize` pasa de perder con Rust y Go a ganarles;
+`jsonserialize` queda al doble de rápido que ambos.
+
+**Lo que queda del nativo**, por orden de lo medido: el contador de profundidad de `fibrec`
+(el 1,96× entero; §27 tiene el diseño para reintentarlo); los `clone` de `Rc` redundantes (4 %
+en este programa); `__ray_last_index_of` con aguja de varios bytes, que sigue por `rfind`; la VM
+tiene sus propios `index_of` e interpolación y no se ha medido si les pasa lo mismo.
+

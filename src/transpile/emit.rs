@@ -141,6 +141,16 @@ impl Transpiler {
             prologue
         )
         .unwrap();
+        // PERFORMANCE §35: el `sort_by` del PRELUDE (merge ascendente estable) se emite como una
+        // llamada al mismo algoritmo escrito en Rust (`__ray_merge_sort_by`): las mismas
+        // comparaciones en el mismo orden, sin un préstamo de `RefCell` y un `push` por elemento.
+        // Una función de usuario que se llame igual vive fuera de la banda de líneas del prelude.
+        if f.name == "sort_by" && f.line >= crate::prelude::LINE_BASE && f.type_params.len() == 1 && f.params.len() == 2 {
+            write!(out, "{{ __ray_merge_sort_by(&{}, &{}) }} }}\n", mangle(&f.params[0].name), mangle(&f.params[1].name)).unwrap();
+            self.scopes.pop();
+            self.tparams.clear();
+            return Ok(());
+        }
         let added = self.enter_cells(&f.body);
         self.emit_block(out, &f.body)?;
         self.exit_cells(added);

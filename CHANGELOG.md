@@ -12,6 +12,11 @@ Todas las versiones notables de raylang. El formato sigue el espíritu de
   `jsonserialize` de 27.7 a 14.0 ms, `jsondeserialize` de 64.1 a 42.2, `logparse` de 18.9 a 14.4,
   `regex` de 57.6 a 50.7 (PERFORMANCE §34). Mismo texto de salida; no cambia ningún comportamiento.
 
+- **Binario nativo: `sort_by` y `sort_by_key` más rápidos**: el orden por comparador corre como el
+  mismo merge estable de siempre, pero sin un préstamo y un `push` por elemento. Ordenar 300 000
+  structs dos veces baja de 168.8 a 146.6 ms y de 48 a 44 MB (PERFORMANCE §35). Mismas
+  comparaciones en el mismo orden que la VM, también con un comparador que no sea un orden estricto.
+
 ## 1.27.136 — 2026-12-16
 
 - **VM: entre un 7 % y un 50 % más rápida en cómputo**: las instrucciones más frecuentes

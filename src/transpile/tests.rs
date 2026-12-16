@@ -973,7 +973,7 @@ fn string_len_counts_characters() {
     // `len(string)` = nº de CARACTERES (como la VM), no bytes. M223: vía `__ray_char_len`, cuya caché
     // por cadena paga el escaneo ASCII / `chars().count()` UNA vez por cadena (antes, en cada llamada).
     let rust = transpile_src("fn main() { let s = \"ab\"; print(s.len()); }");
-    assert!(rust.contains("__ray_char_len(&(s.clone()))"), "len de string por la caché: {}", rust);
+    assert!(rust.contains("__ray_char_len(&(s))"), "len de string por la caché: {}", rust);
     assert!(rust.contains("let chars = if ascii { s.len() } else { s.chars().count() };"), "helper por caracteres: {}", rust);
 }
 
@@ -1022,7 +1022,7 @@ fn string_index_goes_through_the_char_cache() {
 #[test]
 fn hoists_the_bounds_of_a_range_loop() {
     let rust = transpile_src("fn main() { let s = \"abc\"; for i in 0..s.len() { print(s[i]); } }");
-    assert!(rust.contains("let __rt_lo: i64 = 0i64; let __rt_hi: i64 = __ray_char_len(&(s.clone())); for i in __rt_lo..__rt_hi"), "extremos en temporales: {}", rust);
+    assert!(rust.contains("let __rt_lo: i64 = 0i64; let __rt_hi: i64 = __ray_char_len(&(s)); for i in __rt_lo..__rt_hi"), "extremos en temporales: {}", rust);
 }
 
 /// El modo de iteración de un `for … in` lo decide el tipo del CONTENEDOR, no el del elemento:
@@ -1198,10 +1198,10 @@ fn transpiles_last_index_of_and_literal_needles_without_rc() {
          if (s.starts_with(\"a\")) { n + m + k + p } else { 0 } }",
     );
     // Forma fusionada por el checker (`__last_index_of_or`) y forma suelta (`last_index_of`), ambas al helper.
-    assert!(rust.contains("__ray_last_index_of(&s.clone(), \":\").unwrap_or(0i64)"), "fusión last_index_of_or: {rust}");
-    assert!(rust.contains("__ray_last_index_of(&*s.clone(), \"b\")"), "last_index_of suelto → helper con aguja literal &str: {rust}");
+    assert!(rust.contains("__ray_last_index_of(&s, \":\").unwrap_or(0i64)"), "fusión last_index_of_or: {rust}");
+    assert!(rust.contains("__ray_last_index_of(&*s, \"b\")"), "last_index_of suelto → helper con aguja literal &str: {rust}");
     assert!(rust.contains("fn __ray_last_index_of(s: &str, sub: &str) -> Option<i64>"), "helper por carácter: {rust}");
-    assert!(rust.contains("__ray_index_of(&s.clone(), \":\")"), "index_of con aguja literal &str: {rust}");
+    assert!(rust.contains("__ray_index_of(&s, \":\")"), "index_of con aguja literal &str: {rust}");
     assert!(rust.contains("__ray_index_of(&__rt_fs[__rt_lo..__rt_hi], \":\")"), "index_of fusionado con substring, aguja literal: {rust}");
     assert!(rust.contains(".starts_with(\"a\")"), "starts_with con aguja literal &str: {rust}");
     let main_i = rust.find("fn ray_main(").unwrap();

@@ -629,6 +629,17 @@ fn __ray_substring(s: &Rc<str>, i: i64, j: i64) -> Rc<str> {\n");
     out.push_str("    let mut v = a.borrow().clone(); v.sort(); Rc::new(std::cell::RefCell::new(v))\n}\n");
     // M280: `sort` sobre un `[T]` genérico ordena con el diccionario `less` del bound `T: Ord` (estable,
     // como el merge del prelude): sin exigir `Ord` de Rust a `T`, que f64 no cumple.
+    // PERFORMANCE §35: el cuerpo del `sort_by` del prelude, en Rust — el MISMO merge ascendente
+    // (anchos 1, 2, 4…; en cada mezcla se pregunta `less(derecha, izquierda)`), así que el orden
+    // de las comparaciones y el resultado son los de la VM con CUALQUIER comparador, también uno
+    // que no sea un orden estricto. Espejo de `__ray_sort_float`.
+    out.push_str("#[allow(dead_code)] fn __ray_merge_sort_by<T: Clone>(a: &Rc<std::cell::RefCell<Vec<T>>>, less: &Rc<dyn Fn(T, T) -> bool>) -> Rc<std::cell::RefCell<Vec<T>>> {\n");
+    out.push_str("    let mut src: Vec<T> = a.borrow().clone(); let n = src.len(); let mut width = 1;\n");
+    out.push_str("    while width < n {\n        let mut dst: Vec<T> = Vec::with_capacity(n); let mut lo = 0;\n");
+    out.push_str("        while lo < n {\n            let mid = (lo + width).min(n); let hi = (lo + 2 * width).min(n);\n            let (mut p, mut q) = (lo, mid);\n");
+    out.push_str("            while p < mid || q < hi {\n                if p >= mid { dst.push(src[q].clone()); q += 1; }\n                else if q >= hi { dst.push(src[p].clone()); p += 1; }\n");
+    out.push_str("                else if less(src[q].clone(), src[p].clone()) { dst.push(src[q].clone()); q += 1; }\n                else { dst.push(src[p].clone()); p += 1; }\n            }\n            lo += 2 * width;\n        }\n");
+    out.push_str("        src = dst; width *= 2;\n    }\n    Rc::new(std::cell::RefCell::new(src))\n}\n");
     out.push_str("fn __ray_sort_by<T: Clone>(a: &Rc<std::cell::RefCell<Vec<T>>>, less: &Rc<dyn Fn(T, T) -> bool>) -> Rc<std::cell::RefCell<Vec<T>>> {\n");
     out.push_str("    let mut v = a.borrow().clone(); v.sort_by(|x, y| if less(x.clone(), y.clone()) { std::cmp::Ordering::Less } else if less(y.clone(), x.clone()) { std::cmp::Ordering::Greater } else { std::cmp::Ordering::Equal }); Rc::new(std::cell::RefCell::new(v))\n}\n");
     // SN1 (bench sortnums): la forma FUSIONADA __sort_prim (solo primitivos: int/string/char, lo

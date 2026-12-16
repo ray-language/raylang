@@ -3195,10 +3195,37 @@ Se queda solo la primera. Los diez programas de cómputo, con el 1.100.1, antes 
 `logparse` y `jsonserialize`, igual. Con el 1.96.0 no cambia nada (±1 %).
 
 **Lo que queda.** Con el 1.100.1 la VM sigue entre un 3 % y un 13 % por detrás de la 1.27.111
-según el programa, y con el 1.96.0 no. Dos salidas, sin decidir: fijar en `release.yml` la
-versión de Rust con que se compilan las releases (hoy cambia sola de una release a otra, y con
-ella el rendimiento), o compilarlas con PGO, que ordena el despacho con datos y no por
-heurística (§1: entre un 10 % y un 26 % en cómputo puro).
+según el programa, y con el 1.96.0 no. Había dos salidas: fijar en `release.yml` la versión de
+Rust con que se compilan las releases (hoy cambia sola de una release a otra, y con ella el
+rendimiento), o compilarlas con PGO.
+
+**PGO medido con los dos compiladores (15 dic 2026).** Mismo árbol (main con `call_extern`),
+entrenamiento de `tools/pgo.sh`, mediana de 9 corridas en ms:
+
+| Programa | 1.27.111 oficial | 1.27.135 oficial | 1.100.1 | 1.100.1 + PGO | 1.96.0 | 1.96.0 + PGO |
+|---|---|---|---|---|---|---|
+| `fibrec` | 638.5 | 733.0 | 693.8 | 739.8 | 650.9 | 532.2 |
+| `loopsum` | 328.3 | 379.6 | 338.6 | 359.3 | 315.7 | 267.6 |
+| `treealloc` | 443.3 | 478.8 | 466.7 | 478.9 | 456.1 | 403.2 |
+| `jsondeserialize` | 270.3 | 288.7 | 279.0 | 269.7 | 263.2 | 229.9 |
+| `regex` | 233.0 | 249.4 | 243.6 | 245.7 | 234.7 | 217.4 |
+| `wordcount` | 137.2 | 157.4 | 152.8 | 151.6 | 146.4 | 133.8 |
+| `sortnums` | 100.0 | 112.1 | 102.1 | 105.3 | 96.6 | 83.1 |
+| `jsonserialize` | 80.0 | 89.0 | 87.5 | 86.4 | 83.3 | 74.0 |
+| `logparse` | 64.5 | 72.7 | 73.1 | 71.3 | 69.7 | 65.2 |
+| `matrixmul` | 16.5 | 18.2 | 17.3 | 17.0 | 16.8 | 15.1 |
+
+Con el 1.96.0 el PGO baja entre un 6 % y un 18 % sobre el mismo compilador sin perfil; con el
+1.100.1 no gana nada (y `fibrec` y `loopsum` empeoran), aunque el perfil se aplica (`run_loop`
+es la función más caliente del `.profdata`). El binario crece un 2,5 % (16,95 → 17,37 MB).
+Además, con el 1.100.1 el binario instrumentado se cae al arrancar: el crate `cc` le pasa
+`-fprofile-generate` al clang del sistema para el C de mimalloc y esa instrumentación no casa
+con el runtime de perfiles de LLVM 23; se evita con `CFLAGS=-fno-profile-generate`.
+
+**Decisión (15 dic 2026): las releases siguen con el último Rust estable, sin fijar versión y
+sin PGO.** Se acepta la distancia de 3–13 % con la 1.27.111. El PGO queda como palanca
+conocida que hoy solo rinde con un compilador fijado en el 1.96.0; volver a medirlo cuando
+cambie el LLVM del estable.
 
 **Lección.** Un binario oficial y un build local no son comparables si no salen del mismo
 compilador: la primera pregunta ante una regresión de la VM es con qué `rustc` se hizo cada uno

@@ -5573,8 +5573,15 @@ Descartadas por ahora, con su medición:
 
 - **VM, `fibrec` y `wordcount`**: investigado (PERFORMANCE §31). No era de esos dos programas
   ni de la 1.27.135: la 1.27.112 frenó toda la VM entre un 7 % y un 14 % en los binarios
-  oficiales. Recuperada una parte sacando la llamada a C del bucle de despacho; queda decidir
-  si las releases fijan la versión de Rust o se compilan con PGO.
+  oficiales. Recuperada una parte sacando la llamada a C del bucle de despacho. Decidido
+  (15 dic 2026): las releases siguen con el último Rust estable, sin fijar versión y sin PGO
+  (con el 1.100.1 el PGO no gana nada; con el 1.96.0, entre un 6 % y un 18 %).
+- **`tools/pgo.sh` con el Rust 1.100.1** (visto al medir, sin caso de usuario): el binario
+  instrumentado se cae al arrancar dentro del C de mimalloc (`cc` le pasa `-fprofile-generate`
+  al clang del sistema y no casa con el runtime de perfiles de LLVM 23), y el script no lo
+  nota porque entrena con `|| true`: sale un perfil vacío sin aviso. Arreglo conocido:
+  `CFLAGS=-fno-profile-generate` en el build instrumentado y fallar si una carga de
+  entrenamiento muere por señal.
 - **Nativo, `jsonserialize`**: 25.6 → 27.4 ms; sigue por delante de Go y queda detrás de Rust.
 - **`ray check empty.ray`** tarda 22 ms y 31.8 MB, más que ejecutarlo (ya en 1.27.85).
 

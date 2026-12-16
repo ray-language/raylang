@@ -4821,6 +4821,9 @@ Rust que parsea a mano. Pendiente, por orden:
   `index_of`, sin medir (el banco solo lo usa con un carácter).
 - **La VM**: `index_of` y la interpolación tienen su propia implementación en `builtins`; no se
   ha medido si pagan el mismo buscador y el mismo formateador.
+- **Un préstamo por struct fuera del `for`**: HECHO para `for p in xs` con cuerpo que solo toca
+  campos de `p` (PERFORMANCE §37, `structs` −29 %). Falta el cuerpo de una función que recibe un
+  struct y solo toca sus campos, y los `while` con índice. Sin medir.
 - **Canal entre workers**: 125 ms contra 23 en el mismo worker y 26–30 de Go (un millón de
   envíos por un canal acotado de 64, PERFORMANCE §36). Es el arco propio que §26 dejó abierto
   (otra cola, entrega por lotes); sigue sin camino barato.

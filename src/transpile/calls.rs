@@ -1397,7 +1397,9 @@ impl Transpiler {
         if let ExprKind::Ident(name) = &e.kind {
             if !self.is_cell(name) && later.iter().all(|o| pure(o)) {
                 if let Some(ty) = self.lookup(name) {
-                    if matches!(normalize_type(ty), Type::String) {
+                    // Un string se presta a un helper; un arreglo, a su propio `borrow()` /
+                    // `borrow_mut()` (`xs.len()`, `xs.pop()`).
+                    if matches!(normalize_type(ty), Type::String | Type::Array(_)) {
                         out.push_str(&mangle(name));
                         return Ok(());
                     }
@@ -2136,7 +2138,7 @@ impl Transpiler {
                         out.push_str("({ ");
                         // M391: `C.len()` de un const arreglo de escalares lee el compartido.
                         if !self.emit_shared_const(out, eff[0]) {
-                            self.emit_expr(out, eff[0])?;
+                            self.emit_borrowed(out, eff[0], &[])?;
                         }
                         out.push_str(".borrow().len() as i64 })");
                     }
@@ -2592,7 +2594,7 @@ impl Transpiler {
             // Option de Rust — igual que `index_of`.
             "pop" => {
                 out.push_str("(");
-                self.emit_expr(out, eff[0])?;
+                self.emit_borrowed(out, eff[0], &[])?;
                 out.push_str(".borrow_mut().pop())");
             }
             // raysql #303: quitar/insertar por índice con los bounds (y el texto) de la indexación. Los

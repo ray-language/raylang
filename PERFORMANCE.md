@@ -3446,6 +3446,11 @@ Comparar la dirección de la pila con un límite no escribe en memoria y cuesta 
 comprobar nada: es el techo de §27 (17,3) sin pasar la profundidad como parámetro ni publicarla
 en cada sitio de llamada, que fue lo que hizo retirar M452. Lo que cambia es el contrato: el
 corte deja de ser a un número exacto de marcos (hoy el nativo corta en el mismo marco que la
-VM, y `tests/native_depth_cli.rs` lo asevera) y pasa a ser por bytes de pila. Pendiente de
-decisión; no se ha implementado.
+VM, y `tests/native_depth_cli.rs` lo asevera) y pasa a ser por bytes de pila.
+
+**DESCARTADO (16 dic 2026, decisión del usuario): rompe la paridad con la VM.** Un programa
+que recurre a una profundidad dada tiene que dar el mismo veredicto en los dos motores, y
+con el corte por bytes la profundidad dependería del tamaño de los marcos de cada función.
+Solo se midió el coste de la comprobación (con un límite que nunca dispara); no se llegó a
+implementar el corte. Para `fibrec` queda el rediseño de §27, que conserva el marco exacto.
 

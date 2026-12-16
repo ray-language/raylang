@@ -4806,15 +4806,11 @@ PERFORMANCE §34 dejó `jsondeserialize` y `jsonserialize` por delante de Rust y
 programas del banco el nativo solo pierde ya en `fibrec` (1,96× Rust) y en `regex` contra un
 Rust que parsea a mano. Pendiente, por orden:
 
-- **Contador de profundidad** (`fibrec`): hay dos caminos. (a) El rediseño de PERFORMANCE §27
-  (profundidad en un registro, guarda con `Drop` en las entradas), con los cuatro casos de
-  divergencia como pruebas antes de escribir código; conserva el corte en el marco exacto.
-  (b) Comprobar la DIRECCIÓN DE PILA contra un límite por fibra, solo lectura: medido el
-  16 dic 2026 en 18,0 ms frente a 29,0 de hoy y 17,6 sin comprobar nada (PERFORMANCE §34), sin
-  tocar los sitios de llamada. Cambia el contrato: el corte pasa de «N marcos, igual que la VM»
-  a «N bytes de pila» (la VM seguiría contando marcos), `RAYLANG_MAX_DEPTH` tendría que
-  traducirse a bytes y `tests/native_depth_cli.rs` asevera hoy el marco exacto. Decisión del
-  usuario pendiente.
+- **Contador de profundidad** (`fibrec`): el rediseño de PERFORMANCE §27 (profundidad en un
+  registro, guarda con `Drop` en las entradas), con los cuatro casos de divergencia como pruebas
+  antes de escribir código. Techo medido: 26,7 → 17,3 ms. Es el único camino abierto: comprobar
+  la dirección de pila en vez de contar (18,0 ms medidos, PERFORMANCE §34) quedó DESCARTADO el
+  16 dic 2026 porque rompe la paridad con la VM — el corte tiene que ser en el mismo marco.
 - **`clone` de `Rc` redundantes**: un local pasado por referencia a un helper se emite como
   `&x.clone()`. Quitarlos a mano en `jsondeserialize` dio un 4 %. Es análisis de último uso en
   el transpilador; medir en `structs`/`sortst` del sondeo antes de decidir.

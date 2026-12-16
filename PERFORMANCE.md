@@ -3506,3 +3506,55 @@ dos elementos por valor (dos `clone` por comparación) y cada lectura de campo s
 `Rc` solo para compararlo (−5 % medido a mano comparando por referencia). El tráfico de
 contadores en general no es un coste repartido: está concentrado en sitios como estos.
 
+## 36. El nativo contra Go en el sondeo, y la caché de pilas de fibra (dic 2026)
+
+**Dónde está el nativo contra Go** (suite de sondeo, mediana de 7, ms): gana en `mapstruct`
+(15.8 contra 63.4), `strbuild` (10.8 / 30.7), `hof` (25.7 / 38.3) y `strappend` (141 / 198);
+empata en `bytesum`, `mandel` y `traits`; pierde por poco en `structs` (4.75 / 3.29), `strscan`
+(7.95 / 5.83), `queens` (7.38 / 5.71), `grid` (11.2 / 9.0), `sortst`, `enums` y `results`; y
+pierde por mucho en `chan`: 255 contra 52.
+
+**`chan` por partes** (canal acotado de 64 con un millón de envíos; después 100 000 `spawn` +
+`join` en tandas de 1000), en ms:
+
+| | canal | spawn + join |
+|---|---|---|
+| Go | 26–30 | 19 |
+| nativo, workers por defecto (11) | 125 | 125 |
+| nativo, `RAYLANG_THREADS=2` | 123 | 44 |
+| nativo, `RAYLANG_THREADS=1` | 23 | 257 |
+
+Son dos problemas distintos. Con un worker el canal ya gana a Go; lo que cuesta es cruzar de
+worker. Y `spawn` + `join` no escala ni hacia arriba ni hacia abajo.
+
+**`spawn` + `join`, un worker.** Las 1000 fibras de cada tanda están vivas a la vez y la caché
+de pilas guarda 256: las otras 744 se mapean y se sueltan en cada tanda. Con
+`RAYLANG_STACK_CACHE=1024`, 257 → 27 ms, con el mismo pico de memoria (20 MB: son las 1000 pilas
+vivas). El default no se tocó: subirlo retiene hasta cuatro veces más pilas después de una
+ráfaga. Queda como mando documentado.
+
+**`spawn` + `join`, varios workers.** `sample` sobre 2 M de `spawn` + `join`: todo el tiempo en
+`__psynch_mutexwait` salía de `recycle_stack` y `take_stack`. La caché de pilas era UN `Mutex`
+global: el que lanza saca una pila por fibra y cada worker que termina una devuelve la suya.
+
+**Lo que se hizo.** Delante de la global, una caché por hilo (`LOCAL_STACKS`): cada worker toma y
+deja en la suya sin cerrojo y solo va a la global por lotes, cuando la suya se vacía o cuando
+pasa de `2 × STACK_BATCH`. El tamaño del lote, medido en `chan` (mediana de 9):
+
+| Lote | ms | MB pico |
+|---|---|---|
+| sin caché por hilo | 255.4 | 5.4 |
+| 4 | 194.0 | 6.8 |
+| 8 | 186.5 | 8.0 |
+| 16 | 185.6 | 10.4 |
+| 32 | 187.0 | 15.2 |
+
+Con 8 está toda la ganancia y la memoria sube 2,6 MB (hasta 16 pilas retenidas por worker). Se
+queda en 8. `chan` baja un 27 %; la fase de `spawn` + `join`, de 111 a 55 ms. Los otros bancos de
+concurrencia (`task_churn`, `chan_churn`, `actor_ask`, `actor_shard`, `send_heavy`, `parallel`)
+no empeoran; `actor_shard` 1100 → 1040 ms.
+
+**Lo que queda.** El canal entre workers: 125 ms contra 23 en el mismo worker. Es el relevo
+entre dos hilos que se duermen y se despiertan, ya estudiado (§26) y sin camino barato: pide
+otra cola o entrega por lotes. Y `spawn` + `join` sigue a 2,9× de Go con los workers por defecto.
+

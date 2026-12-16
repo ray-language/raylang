@@ -17,6 +17,11 @@ Todas las versiones notables de raylang. El formato sigue el espíritu de
   structs dos veces baja de 168.8 a 146.6 ms y de 48 a 44 MB (PERFORMANCE §35). Mismas
   comparaciones en el mismo orden que la VM, también con un comparador que no sea un orden estricto.
 
+- **Binario nativo: `spawn` + `join` con varios workers, la mitad de tiempo**: las pilas de fibra
+  recicladas pasaban todas por un mismo cerrojo; ahora cada worker tiene su caché y va a la común
+  por lotes. 100 000 `spawn` + `join` bajan de 111 a 55 ms, y el sondeo `chan` de 255 a 187, con
+  2,6 MB más de pico (PERFORMANCE §36). `RAYLANG_STACK_CACHE` sigue fijando la caché común.
+
 ## 1.27.136 — 2026-12-16
 
 - **VM: entre un 7 % y un 50 % más rápida en cómputo**: las instrucciones más frecuentes

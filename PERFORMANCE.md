@@ -3276,28 +3276,51 @@ locales, constantes, aritmética, guardas y saltos (~25 instrucciones), más `Ca
 - El fin de la fibra, el de un callback de la FFI, el cierre de un `try_call`, el perfilador
   y el límite de marcos siguen en el camino general.
 
-**Medición** (mediana de 9 corridas, ms, Rust 1.100.1, máquina con algo de carga):
+**Segundo paso: el heap.** Entran también la prueba de variante, el campo de struct, el
+payload de una variante, el índice de un arreglo dentro de rango y la construcción de structs
+y variantes con payload. Tras reservar se consulta el disparo del GC y, si toca, se vuelve a
+la cabecera (el punto seguro). `treealloc` 430 → 341 ms, `sortnums` 74 → 61, `matrixmul`
+15.5 → 13.7, `logparse` 65 → 60, `regex` 228 → 208. `jsonserialize` devuelve parte (77 → 84)
+con las mismas instrucciones retiradas: es colocación del código, no trabajo nuevo.
 
-| Programa | 1.27.111 oficial | 1.27.135 oficial | main | núcleo caliente | Cambio sobre main |
-|---|---|---|---|---|---|
-| `loopsum` | 343.2 | 431.2 | 368.4 | 194.2 | −47 % |
-| `fibrec` | 684.8 | 765.9 | 773.9 | 416.1 | −46 % |
-| `sortnums` | 108.5 | 117.4 | 105.8 | 74.0 | −30 % |
-| `jsonserialize` | 80.5 | 89.4 | 88.1 | 74.4 | −16 % |
-| `treealloc` | 485.8 | 510.4 | 487.0 | 417.4 | −14 % |
-| `jsondeserialize` | 273.3 | 289.6 | 282.2 | 242.6 | −14 % |
-| `matrixmul` | 16.8 | 18.5 | 17.6 | 15.5 | −12 % |
-| `logparse` | 65.6 | 73.6 | 73.9 | 65.5 | −11 % |
-| `wordcount` | 142.8 | 158.2 | 156.8 | 141.6 | −10 % |
-| `regex` | 236.0 | 252.8 | 246.3 | 229.4 | −7 % |
+**Medición final** (mediana de 9 corridas, ms, Rust 1.100.1, máquina con carga ~5):
 
-`loopsum` baja de 866 a ~365 instrucciones de máquina por vuelta. El arranque no cambia (un
-programa vacío: 77,5 → 77,8 millones de instrucciones, 18,4 MB) y el binario crece 16 KB.
+| Programa | main | llamadas y locales | + heap | Cambio sobre main |
+|---|---|---|---|---|
+| `loopsum` | 357.6 | 189.0 | 179.5 | −50 % |
+| `fibrec` | 707.8 | 424.4 | 408.9 | −42 % |
+| `sortnums` | 103.4 | 75.0 | 61.3 | −41 % |
+| `treealloc` | 482.0 | 447.8 | 334.4 | −31 % |
+| `matrixmul` | 17.9 | 15.9 | 14.0 | −22 % |
+| `logparse` | 76.9 | 66.9 | 61.8 | −20 % |
+| `regex` | 244.9 | 245.2 | 207.8 | −15 % |
+| `jsondeserialize` | 280.5 | 246.1 | 250.3 | −11 % |
+| `wordcount` | 154.7 | 142.1 | 144.3 | −7 % |
+| `jsonserialize` | 91.2 | 77.9 | 85.1 | −7 % |
 
-**Lo que queda**, sin medir todavía (IDEAS): ampliar el conjunto con las instrucciones que
-leen el heap sin reservar (campo de struct, prueba de variante, índice), opcodes tipados desde
-el checker, un valor escalar copiable y el bytecode compacto. Dentro del núcleo quedan ~52
-instrucciones de máquina por instrucción de bytecode; Lua anda por 30.
+El arranque no cambia (un programa vacío: 77,5 → 77,8 millones de instrucciones, 18,4 MB), la
+memoria pico de `treealloc` tampoco (55 MB) y el binario crece unos 30 KB.
+
+**Lo que se probó después y no rindió** (dentro del núcleo, sobre lo anterior):
+
+| Variante | Resultado |
+|---|---|
+| Copia rápida de escalares en las cargas (sin el `clone` general, que despacha por tabla) | −1 % a −4 %; se queda |
+| La ventana de locales del marco como rebanada, una vez por giro | sin cambio; fuera |
+| Locales y `push` sin comprobación de límites (`unsafe`, prototipo) | −17 % de instrucciones en `loopsum`, 0 % de tiempo; fuera |
+
+La última es la que orienta lo siguiente: quitando comprobaciones baja el número de
+instrucciones y el tiempo no se mueve. Dentro del núcleo el límite ya no es la cantidad de
+código sino la **latencia**: cada operando pasa por la pila de operandos (escribir y volver a
+leer de memoria), y eso encadena la dependencia de una vuelta con la siguiente. No hace falta
+`unsafe`. Comprobado a mano: el mismo bucle de `loopsum` escrito con temporales
+(`t = i * i; t = acc + t; acc = t % M`), que el compilador ya baja a instrucciones con
+operandos direccionados, tarda 138 ms en vez de 185 con la misma VM.
+
+**Lo que queda** (IDEAS): que el compilador baje las expresiones a instrucciones de tres
+direcciones con temporales en locales, en vez de pasar por la pila (−25 % en el bucle de
+prueba); opcodes tipados desde el checker; bytecode compacto. Lua hace la vuelta de `loopsum`
+en 76 ms.
 
 **Lección.** Contar instrucciones retiradas antes de perfilar por tiempo: decía desde el
 primer minuto que el problema era de cantidad de código y no de latencia. Y una optimización

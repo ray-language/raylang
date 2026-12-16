@@ -4802,23 +4802,29 @@ de AlarmKit, varias alarmas simultáneas sonando en Android (el servicio atiende
 
 ## Núcleo caliente de la VM: lo que queda tras el primer arco (dic 2026) — sin hacer
 
-El primer arco (PERFORMANCE §32) dejó un bucle rápido aparte para ~25 instrucciones y bajó el
-cómputo entre un 7 % y un 47 %. Caminos siguientes, por orden de lo que la traza sugiere;
-ninguno medido:
+El primer arco (PERFORMANCE §32) dejó un bucle rápido aparte para ~35 instrucciones (locales,
+aritmética, guardas, llamadas, lecturas del heap, construcción de structs y variantes) y bajó
+el cómputo entre un 7 % y un 50 %. Dentro del núcleo el límite pasó a ser la latencia de la
+pila de operandos, no la cantidad de código. Caminos siguientes, por orden:
 
-- **Ampliar el conjunto caliente** con lo que lee el heap sin reservar: `LocalField`,
-  `LocalTagJump`, `EnumFieldToLocal`, `IndexLL`/`IndexLocal`, `Len`. Es lo que domina
-  `treealloc` y `regex` tras el primer arco. También `CallValue` de una función sin captura.
-- **Opcodes tipados desde el checker** (`AddInt`, `LessInt`): dentro del núcleo las pruebas de
-  etiqueta son parte visible de las ~52 instrucciones de máquina que quedan por instrucción.
-  Exige la tabla de tipos checker → compilador que §29 dejó sin construir.
-- **Valor escalar copiable** (o `HeapValue` de 16 bytes): quita la comprobación de drop en cada
-  lectura y escritura. Exige `unsafe` o un `Arc` fino propio; anotar en SECURITY si se hace.
+- **Expresiones a tres direcciones con temporales** (el siguiente): que el compilador baje
+  `acc = (acc + i * i) % M` a instrucciones con operandos direccionados y destino en un local
+  (`ArithSet`), con temporales, en vez de apilar y desapilar. Medido a mano con el bucle de
+  `loopsum` reescrito con temporales: 185 → 138 ms con la misma VM. Exige asignar slots
+  temporales en el compilador de bytecode; no toca el lenguaje.
+- **Opcodes tipados desde el checker** (`AddInt`, `LessInt`): quitan las pruebas de etiqueta.
+  Exige la tabla de tipos checker → compilador que §29 dejó sin construir. Sin medir.
 - **Bytecode compacto**: `OpCode` ocupa 56 bytes (no 24–32, como decían las notas viejas). No
   afecta a bucles pequeños; medir en programas con mucho código.
+- **`CallValue` de una función sin captura** y las instrucciones de cadenas más frecuentes
+  dentro del núcleo. Sin medir.
 - **Despacho por llamadas de cola** (`become`): sin comprobar si está en el Rust estable.
 
-Clasificación de impacto: todo interno a la VM, sin cambio de lenguaje ni de superficie.
+Descartado con medición: accesos sin comprobación de límites (`unsafe`) dentro del núcleo, que
+bajan un 17 % las instrucciones y nada el tiempo.
+
+Clasificación de impacto: todo interno a la VM y al compilador de bytecode, sin cambio de
+lenguaje ni de superficie.
 
 ## Live Activity en iOS: la sesión en curso en la Dynamic Island y la pantalla de bloqueo, de rayround #609 (dic 2026) — arco candidato, sin hacer
 

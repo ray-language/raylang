@@ -6,6 +6,8 @@ Todas las versiones notables de raylang. El formato sigue el espíritu de
 
 ## Sin publicar
 
+## 1.27.136 — 2026-12-16
+
 - **VM: entre un 7 % y un 50 % más rápida en cómputo**: las instrucciones más frecuentes
   (locales, aritmética, guardas, llamadas directas y retornos, campos, variantes, índices de
   arreglo y construcción de structs) corren en un bucle rápido aparte del despacho general.

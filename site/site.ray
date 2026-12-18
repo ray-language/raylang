@@ -114,6 +114,23 @@ fn copy_artifact(root: string, out: string, source: string, dest: string) {
     }
 }
 
+// Los enlaces relativos del README del banco (`results/…md`, `Cargo.toml`, `../../docs/build.md`)
+// apuntan a archivos del repositorio, que el sitio no publica: en la página van a GitHub.
+// Los absolutos (`https://…`) y las anclas (`#…`) se dejan igual.
+fn repo_links(md: string, base: string) -> string {
+    let parts = md.split("](");
+    var out = parts[0];
+    for i in 1..parts.len() {
+        let rest = parts[i];
+        let absolute = rest.starts_with("http://")
+            || rest.starts_with("https://")
+            || rest.starts_with("#")
+            || rest.starts_with("mailto:");
+        out = out + "](" + if (absolute) { "" } else { base } + rest;
+    }
+    out
+}
+
 fn main() -> int {
     let argv = args();
     if (argv.len() != 2) {
@@ -139,6 +156,9 @@ fn main() -> int {
         },
     };
     let chart = bench_chart.build(bench_md);
+    let bench_body = markdown.to_html(
+        repo_links(bench_md, "https://github.com/ray-language/raylang/blob/main/benchmarks/poly/")
+    );
     let _ = fs.mkdir(out);
     let _ = fs.mkdir(out + "/assets");
     let _ = fs.mkdir(out + "/assets/fonts");
@@ -208,14 +228,7 @@ fn main() -> int {
     );
     write_or_die(
         out + "/bench.html",
-        bench_page.render(
-            "Benchmarks de raylang",
-            chart,
-            markdown.to_html(bench_md),
-            "bench",
-            "es",
-            ""
-        )
+        bench_page.render("Benchmarks de raylang", chart, bench_body, "bench", "es", "")
     );
     write_or_die(
         out + "/en/index.html",
@@ -239,14 +252,7 @@ fn main() -> int {
     );
     write_or_die(
         out + "/en/bench.html",
-        bench_page.render(
-            "raylang benchmarks",
-            chart,
-            markdown.to_html(bench_md),
-            "bench",
-            "en",
-            "../"
-        )
+        bench_page.render("raylang benchmarks", chart, bench_body, "bench", "en", "../")
     );
     match (write_handbook(root, out)) {
         Result.Ok(n) => { },

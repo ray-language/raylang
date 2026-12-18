@@ -71,11 +71,12 @@ fn main() -> int {
   [cross-platform app](handbook/cross-platform.en.md) and [windows in depth](handbook/windows.en.md).
 - **Compiles to a native binary.** `ray build --native` transpiles the program to Rust and compiles it to
   an executable with byte-identical parity (*dev = VM / deploy = native*). On the 14-program polyglot
-  bench (22 Sep 2026, M3 Pro) it **beats node in 9 of the 10 compute programs** (1.1×–23×), **Go in
-  five** and **`rustc -O` in four** (tying both in two more), and starts in **1.96 ms — the fastest on
-  the table**. In time×memory it ranks **#1 or #2 in 11 of the 12 programs** against 9 languages.
-  Against its own VM: 2.6–4× on service workloads and 14–28× on pure compute (the VM is measured
-  with a PGO build, `make pgo`; the plain release runs 10–26% slower on compute). Tables:
+  bench (17 Dec 2026, M3 Pro), with Go and Rust on equal terms (same profile, allocator and hasher),
+  it **beats node in 8 of the 10 compute programs** (1.2×–9×) and is **on par with Go 1.27** (wins
+  five, ties one, loses four). Against **Rust** it ties on arithmetic and loops and trails by 1.3× to
+  2.7× on strings, maps and allocation. It starts in **2.5 ms** and in time×memory ranks **#2 in 8 of
+  the 12 programs** against 9 languages. Against its own VM: 2–6× on most programs and 14× on
+  recursion and allocation. Tables:
   [`benchmarks/poly/README.md`](benchmarks/poly/README.md).
 - **Production web.** An **Express-style framework** (`web/framework`: routes with parameters,
   middleware, CORS, static files with ETag, cookies, typed JSON via `ToJson`) on a concurrent HTTP/1.1

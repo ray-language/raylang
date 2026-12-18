@@ -1,3 +1,8 @@
+// Mismo allocator que el binario nativo de raylang (mimalloc): el banco compara lenguajes, no el
+// `malloc` del sistema.
+#[global_allocator]
+static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
+
 fn fib(n: i64) -> i64 {
     if n < 2 {
         return n;

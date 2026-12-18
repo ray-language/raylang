@@ -1,7 +1,7 @@
 #!/usr/bin/env sh
 
-# Compila todos los .ray (nativo), .go y .rs de los subdirectorios, en paralelo
-# (un job por core): compilar no es medir, acá el multicore es gratis.
+# Compila todos los .ray (nativo) y .go de los subdirectorios, en paralelo (un job por core:
+# compilar no es medir, acá el multicore es gratis), y después las variantes de Rust con Cargo.
 
 set -eu
 
@@ -15,8 +15,8 @@ if ! command -v go >/dev/null 2>&1; then
     exit 127
 fi
 
-if ! command -v rustc >/dev/null 2>&1; then
-    echo "Error: no se encontró el comando 'rustc' en PATH." >&2
+if ! command -v cargo >/dev/null 2>&1; then
+    echo "Error: no se encontró el comando 'cargo' en PATH." >&2
     exit 127
 fi
 
@@ -31,7 +31,6 @@ compile_one() {
     case $file in
         *.ray) ray build --native --release "$file" -o "$dir/$name" ;;
         *.go)  go build -o "$dir/${name}-go" "$file" ;;
-        *.rs)  rustc -O --edition 2021 -o "$dir/${name}-rs" "$file" ;;
     esac
 }
 
@@ -54,6 +53,17 @@ if [ "$found" = false ]; then
     exit 0
 fi
 
-ls ./*/*.ray ./*/*.go ./*/*.rs 2>/dev/null | xargs -n1 -P "$NPROC" "$0" __one
+ls ./*/*.ray ./*/*.go 2>/dev/null | xargs -n1 -P "$NPROC" "$0" __one
+
+# Rust: las 14 variantes salen de un solo proyecto Cargo (Cargo.toml de este directorio), con el
+# perfil, el allocator y el hasher del binario nativo. El target va a un directorio oculto para
+# que el arnés no lo confunda con un programa.
+echo "Compilando las variantes de Rust (cargo)..."
+cargo build --release --quiet --target-dir .rust-target
+for file in ./*/*.rs; do
+    dir=$(dirname "$file")
+    name=$(basename "$file" .rs)
+    cp ".rust-target/release/$name" "$dir/${name}-rs"
+done
 
 echo "Listo (${NPROC} jobs en paralelo)."

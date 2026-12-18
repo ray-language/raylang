@@ -1,3 +1,8 @@
+// Mismo allocator que el binario nativo de raylang (mimalloc): el banco compara lenguajes, no el
+// `malloc` del sistema.
+#[global_allocator]
+static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
+
 fn main() {
     let t0 = std::time::Instant::now();
     let n = 1_000_000i64;
@@ -8,7 +13,7 @@ fn main() {
         arr.push(seed % 1000000);
     }
 
-    arr.sort();
+    arr.sort_unstable();
 
     let mut checksum: i64 = 0;
     for v in &arr {

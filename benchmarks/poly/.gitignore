@@ -15,4 +15,7 @@
 # Corridas archivadas (exports de bench.py --export-md): sí se commitean.
 !/results/*.md
 
+# El target de Cargo de las variantes de Rust.
+/.rust-target/
+
 __pycache__/

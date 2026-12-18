@@ -1,11 +1,11 @@
 package main
 
 import (
+	"bytes"
 	"fmt"
 	"os"
-	"sort"
+	"slices"
 	"strconv"
-	"strings"
 	"time"
 )
 
@@ -14,20 +14,30 @@ func main() {
 	statuses := []string{"200", "200", "200", "404", "500"}
 	cnt := make(map[string]int)
 	lat := make(map[string]int)
+	buf := make([]byte, 0, 64)
 	for i := 0; i < 150000; i++ {
-		path := "/api/" + strconv.Itoa(i%50)
-		status := statuses[i%5]
-		line := "GET " + path + " " + status + " " + strconv.Itoa(i%250)
-		f := strings.Split(line, " ")
-		cnt[f[2]]++
-		n, _ := strconv.Atoi(f[3])
-		lat[f[1]] += n
+		buf = buf[:0]
+		buf = append(buf, "GET /api/"...)
+		buf = strconv.AppendInt(buf, int64(i%50), 10)
+		buf = append(buf, ' ')
+		buf = append(buf, statuses[i%5]...)
+		buf = append(buf, ' ')
+		buf = strconv.AppendInt(buf, int64(i%250), 10)
+		_, rest, _ := bytes.Cut(buf, []byte{' '})
+		path, rest, _ := bytes.Cut(rest, []byte{' '})
+		status, ms, _ := bytes.Cut(rest, []byte{' '})
+		cnt[string(status)]++
+		n := 0
+		for _, c := range ms {
+			n = n*10 + int(c-'0')
+		}
+		lat[string(path)] += n
 	}
 	keys := make([]string, 0, len(cnt))
 	for k := range cnt {
 		keys = append(keys, k)
 	}
-	sort.Strings(keys)
+	slices.Sort(keys)
 	for _, k := range keys {
 		fmt.Println(k + " " + strconv.Itoa(cnt[k]))
 	}

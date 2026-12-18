@@ -12,7 +12,7 @@
 
 native = true   # binario nativo (ray build --native)
 go     = true   # binario compilado (go build)
-rs     = true   # binario compilado (rustc -O)
+rs     = true   # binario compilado (cargo --release: opt3 + LTO, mimalloc, aHash)
 js     = true   # node
 lua    = true   # lua
 php    = true   # php

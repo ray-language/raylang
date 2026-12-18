@@ -114,7 +114,7 @@ fn bar_row(css: string, lang: string, width: int, label: string) -> string {
 fn group(name: string, native_ms: string, rust: string, go: string, node: string) -> string {
     var out = "<div class=\"bgroup\"><h4>" + name + " <span>" + native_ms + "</span></h4>";
     out = out + bar_row("ray", "raylang", 25, "1.00×");
-    out = out + bar_row("", "rustc -O", bar_width(leading_float(rust)), ratio_label(rust));
+    out = out + bar_row("", "rust", bar_width(leading_float(rust)), ratio_label(rust));
     out = out + bar_row("", "go", bar_width(leading_float(go)), ratio_label(go));
     out = out + bar_row("", "node", bar_width(leading_float(node)), ratio_label(node));
     out + "</div>"
@@ -136,7 +136,7 @@ pub fn build(md: string) -> string {
                 }
             },
             markdown.Block.Table(aligns, header, rows) => {
-                // La tabla de resultados: `Programa | native | vs node | vs go | vs rustc -O | …`.
+                // La tabla de resultados: `Programa | native | vs node | vs go | vs rust | …`.
                 if (header.len() >= 5 && cell_text(header[1]) == "native") {
                     for row in rows {
                         if (row.len() >= 5) {

@@ -215,10 +215,13 @@ Las diez variantes, con mínimo, máximo y dispersión, están en la corrida arc
   (§32–§33, el núcleo caliente y la aritmética a tres direcciones): `loopsum` 449 → 132 ms,
   `fibrec` 644 → 408, `treealloc` 597 → 325, `sortnums` 137 → 60, `regex` 298 → 204, `matrixmul`
   18.3 → 13.6, `jsondeserialize` 301 → 246, `logparse` 71.7 → 58.6; `wordcount` no se mueve.
-- **`fibrec`** (29.3 ms, la mitad de Rust y de Go): lo que lo separa de los 17.6 ms de `--fast` es
-  el contador de marcos de M295 (incremento, guardado y decremento por llamada), que es lo que
-  cuesta cortar la recursión profunda con el mismo error que la VM en vez de con un SIGBUS
-  (PERFORMANCE.md §23).
+- **El contador de profundidad pesa en dos de los diez programas**, `fibrec` y `treealloc`. Es
+  lo que cuesta cortar la recursión profunda con el mismo error que la VM en vez de con un SIGBUS
+  (incremento, guardado y decremento por llamada; PERFORMANCE.md §23). Medido con `--fast`, que
+  quita el contador y la aritmética comprobada: `fibrec` 29.2 → 14.4 ms, lo mismo que Rust (14.6);
+  `treealloc` 23.1 → 17.9 ms, que pasa de 0.57× a 0.71× de Rust (12.8) — ahí lo que queda es la
+  alocación con conteo de referencias. La cifra de `--fast` es una cota superior del contador,
+  porque también quita las comprobaciones de desbordamiento.
 - **Arranque** (proceso completo, sin auto-medición): `empty` **2.5 ms, #3 de 10** — tras Rust
   (2.2 ms) y Go (2.3 ms) y por delante de lua (2.7 ms), con 3.0 MB de RSS pico (los workers del
   scheduler de fibras, M329; IDEAS §118); la VM arranca en 8.6 ms con 17.5 MB.
@@ -257,8 +260,9 @@ favorece a la VM y castiga a Node. Por programa, el nativo queda **#2 en ocho** 
   concurrencia e I/O, y no se paga en los programas secuenciales.
 - **Dónde queda trabajo**: las cadenas (un `Rc<str>` nuevo por línea y por campo extraído es la
   distancia con Rust y Go en `logparse`, `wordcount` y `jsondeserialize`); `fibrec` y `treealloc`
-  pagan además el contador de profundidad (PERFORMANCE.md §7 y §23: quitarlo del todo exige pasar
-  la profundidad como argumento oculto, un cambio de modelo que hoy no compensa). Plan en
+  —dos de los diez— pagan además el contador de profundidad: la mitad del tiempo de `fibrec` y un
+  23 % del de `treealloc` (PERFORMANCE.md §7 y §23: quitarlo del todo exige pasar la profundidad
+  como argumento oculto, un cambio de modelo que hoy no compensa). Plan en
   `raylang/PERFORMANCE.md`.
 
 ### Reproducir

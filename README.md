@@ -76,7 +76,7 @@ fn main() -> int {
   y hasher), **le gana a node en 8 de los 10 de cómputo** (1,2×–9×) y va **a la par de Go 1.27**
   (gana cinco, empata uno, pierde cuatro). Frente a **Rust** empata en aritmética y bucles y queda
   entre 1,3× y 2,7× por detrás en cadenas, mapas y alocación. Arranca en **2,5 ms** y en
-  tiempo×memoria queda **#2 en 8 de los 12 programas** contra 9 lenguajes. Frente a la propia VM:
+  tiempo×memoria queda **#2 en 8 de los 10 programas de cómputo** contra 9 lenguajes. Frente a la propia VM:
   2–6× en casi todo y 14× en recursión y alocación. Tablas:
   [`benchmarks/poly/README.md`](benchmarks/poly/README.md).
 - **Web de producción.** Un **framework estilo Express** (`web/framework`: rutas con parámetros,

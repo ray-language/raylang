@@ -75,7 +75,7 @@ fn main() -> int {
   it **beats node in 8 of the 10 compute programs** (1.2×–9×) and is **on par with Go 1.27** (wins
   five, ties one, loses four). Against **Rust** it ties on arithmetic and loops and trails by 1.3× to
   2.7× on strings, maps and allocation. It starts in **2.5 ms** and in time×memory ranks **#2 in 8 of
-  the 12 programs** against 9 languages. Against its own VM: 2–6× on most programs and 14× on
+  the 10 compute programs** against 9 languages. Against its own VM: 2–6× on most programs and 14× on
   recursion and allocation. Tables:
   [`benchmarks/poly/README.md`](benchmarks/poly/README.md).
 - **Production web.** An **Express-style framework** (`web/framework`: routes with parameters,
@@ -362,4 +362,4 @@ Dual-licensed, at your option:
 <sub>The brand identity (logo, variations, colors) lives in <a href="assets/"><code>assets/</code></a> · <a href="assets/branding/raylang-brand.pdf">brand book</a>.</sub>
 </div>
 
-<!-- sync: sha256:93b0a31fbb2c -->
+<!-- sync: sha256:2874d9d5524e -->

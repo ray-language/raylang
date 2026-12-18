@@ -33,8 +33,10 @@ cada lenguaje.
 
 ### CPU / aritmética-recursión
 
-Aritmética y llamadas a función puras, sin tocar la stdlib — donde raylang, sin JIT ni
-backend nativo, rinde **peor** relativo a los demás.
+Aritmética y llamadas a función puras, sin tocar la stdlib. Es donde más se separan los dos
+motores de raylang: el binario nativo empata con Rust y Go en `loopsum` y queda a 2× en `fibrec`
+(el contador de profundidad por llamada), mientras que la VM, un intérprete de bytecode sin JIT,
+va de 5× a 14× por detrás del nativo.
 
 | Programa | Qué mide |
 |---|---|
@@ -167,7 +169,7 @@ arco F enlaza **fibras M:N** por defecto.
 | `treealloc` | 22.5 | 13.4 | 15.3 | 17.0 | 324.9 |
 | `sortnums` | 18.1 | 17.4 | 63.4 | 90.9 | 59.6 |
 | `matrixmul` | 5.8 | 5.6 | 8.4 | 19.5 | 13.6 |
-| `regex` | 50.5 | 22.8 | 58.2 | 51.0 | 204.1 |
+| `regex` | 50.6 | 22.8 | 58.2 | 51.0 | 204.1 |
 
 **Memoria pico del proceso** (RSS, mediana, MB; runtime incluido):
 

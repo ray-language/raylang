@@ -115,7 +115,12 @@ tiene buffer reutilizable): en caso de duda, la duda va a favor de Rust y Go.
 > Corrida archivada completa (export de `bench.py --export-md`, todas las tablas y el entorno):
 > [`results/2026-12-17-v1.27.137.md`](results/2026-12-17-v1.27.137.md) — las 10 variantes en las
 > mismas corridas, `ray` = **el binario oficial de la release 1.27.137**, node 26.15, go 1.27.5,
-> rustc 1.100. Máquina en reposo y enchufada.
+> rustc 1.100. Máquina en reposo y enchufada. Todas las variantes hicieron sus 10 corridas salvo
+> perl en `fibrec` (5) y `treealloc` (6), recortado por el presupuesto de 5 s.
+>
+> **Alcance.** Una sola máquina y un solo sistema: Apple M3 Pro, macOS 26, arm64. No hay todavía
+> una corrida en Linux ni en x86-64, y las proporciones pueden cambiar allí (otro `malloc` de
+> sistema para Go y los intérpretes, otro planificador, otra CPU). Léase como «en esta máquina».
 > Referencias anteriores: [`results/2026-12-16-v1.27.137.md`](results/2026-12-16-v1.27.137.md) (la
 > misma release con las variantes de Rust y Go de antes; ver «Cómo se compila cada variante»),
 > [`results/2026-12-14-v1.27.135.md`](results/2026-12-14-v1.27.135.md),
@@ -148,6 +153,39 @@ arco F enlaza **fibras M:N** por defecto.
 | `sortnums` | 18.1 ms | 5.02× | **3.50×** | 0.96× | 3.3× |
 | `matrixmul` | 5.8 ms | **3.37×** | **1.44×** | 0.97× (empate) | 2.3× |
 | `regex` | 50.6 ms | 1.01× (empate) | **1.15×** | 0.45× | 4.0× |
+
+**Tiempos absolutos de la misma corrida** (mediana, ms):
+
+| Programa | nativo | rust | go | node | VM |
+|---|---|---|---|---|---|
+| `loopsum` | 27.5 | 27.5 | 27.6 | 247.7 | 132.1 |
+| `fibrec` | 29.3 | 14.2 | 16.4 | 34.8 | 408.0 |
+| `wordcount` | 33.5 | 17.0 | 34.7 | 116.5 | 140.7 |
+| `jsonserialize` | 13.3 | 10.2 | 16.2 | 51.2 | 78.0 |
+| `jsondeserialize` | 41.4 | 27.7 | 19.2 | 87.7 | 246.3 |
+| `logparse` | 14.2 | 5.2 | 10.8 | 44.5 | 58.6 |
+| `treealloc` | 22.5 | 13.4 | 15.3 | 17.0 | 324.9 |
+| `sortnums` | 18.1 | 17.4 | 63.4 | 90.9 | 59.6 |
+| `matrixmul` | 5.8 | 5.6 | 8.4 | 19.5 | 13.6 |
+| `regex` | 50.5 | 22.8 | 58.2 | 51.0 | 204.1 |
+
+**Memoria pico del proceso** (RSS, mediana, MB; runtime incluido):
+
+| Programa | nativo | rust | go | node | VM |
+|---|---|---|---|---|---|
+| `empty` (base del runtime) | 3.0 | 1.8 | 3.5 | 38.3 | 17.5 |
+| `loopsum` | 3.3 | 1.9 | 4.0 | 44.3 | 18.9 |
+| `fibrec` | 3.3 | 1.9 | 4.0 | 42.3 | 19.2 |
+| `wordcount` | 3.5 | 2.2 | 9.1 | 45.4 | 19.3 |
+| `jsonserialize` | 50.9 | 46.3 | 47.3 | 216.3 | 91.5 |
+| `jsondeserialize` | 3.3 | 1.9 | 4.0 | 60.9 | 18.9 |
+| `logparse` | 3.5 | 2.0 | 6.2 | 45.7 | 19.1 |
+| `treealloc` | 6.3 | 2.9 | 10.3 | 53.6 | 52.7 |
+| `sortnums` | 26.6 | 9.5 | 12.2 | 47.3 | 42.3 |
+| `matrixmul` | 4.9 | 3.0 | 5.1 | 46.5 | 20.4 |
+| `regex` | 4.2 | 2.8 | 10.2 | 53.6 | 22.8 |
+
+Las diez variantes, con mínimo, máximo y dispersión, están en la corrida archivada.
 
 > **Con qué build se mide la VM.** La columna **VM ÷ native** sale aquí de la **release plana**,
 > la que instala cualquiera. Un build **PGO** de `ray` (`make pgo`; guía en
@@ -185,14 +223,17 @@ arco F enlaza **fibras M:N** por defecto.
   (2.2 ms) y Go (2.3 ms) y por delante de lua (2.7 ms), con 3.0 MB de RSS pico (los workers del
   scheduler de fibras, M329; IDEAS §118); la VM arranca en 8.6 ms con 17.5 MB.
 
-**Ranking combinado (tiempo × memoria, media geométrica)**: de los 12 programas de cómputo, el
-binario nativo queda **#2 en ocho** (`loopsum`, `wordcount`, `jsonserialize`, `logparse`,
-`treealloc`, `sortnums`, `matrixmul`, `regex`), #3 en `fibrec`, `jsondeserialize` y `fibonacci`
-y #4 en `factorial` (esos dos últimos duran 20 µs y ahí el orden lo decide el ruido); en `empty`
-y `print` es #3. En el global de los 14 programas (media geométrica del score): Rust 1.08,
-**nativo 1.76**, Go 1.97, Lua 2.88, Perl 5.35, **VM 7.71**, Python 7.95, PHP 8.73, Ruby 10.24,
-Node 12.73. Frente a Go, el nativo empata en tiempo (1.61× del líder contra 1.57×) y usa menos
-memoria (1.93× contra 2.46×); frente a Rust pierde en ambas (1.05× y 1.11×).
+**Ranking combinado (tiempo × memoria, media geométrica)**. La cifra de referencia es la media
+geométrica del score sobre **los 10 programas de cómputo** de la tabla: Rust 1.07,
+**nativo 1.77**, Go 2.02, Lua 3.92, Perl 7.54, PHP 8.11, Node 8.56, **VM 8.61**, Python 9.86,
+Ruby 11.65. Separada en sus dos mitades: en tiempo el nativo empata con Go (1.62× del líder ambos)
+y Rust queda en 1.04×; en memoria el nativo usa menos que Go (1.93× contra 2.52×) y más que Rust
+(1.11×). Quedan fuera de esa media, a propósito, `empty` y `print` (miden arranque, dato aparte:
+ver arriba) y `fibonacci` y `factorial` (duran 20 µs y su orden es ruido); con los 14 programas
+las cifras serían Rust 1.08, nativo 1.76, Go 1.97, VM 7.71, Python 7.95, Node 12.73 — el arranque
+favorece a la VM y castiga a Node. Por programa, el nativo queda **#2 en ocho** de los diez
+(`loopsum`, `wordcount`, `jsonserialize`, `logparse`, `treealloc`, `sortnums`, `matrixmul`,
+`regex`) y #3 en `fibrec` y `jsondeserialize`.
 
 ### Lectura
 
@@ -351,8 +392,9 @@ rb     = true   # ruby
 
 # Defaults de corridas/calentamiento (se pueden sobreescribir con --runs/--warmup).
 [bench]
-runs   = 20   # corridas medidas por variante
-warmup = 10   # corridas de calentamiento descartadas
+runs     = 10   # corridas medidas por variante (tope si hay presupuesto)
+warmup   = 5    # corridas de calentamiento descartadas
+budget_s = 5    # presupuesto de pared por variante en segundos (0 = sin límite)
 ```
 
 Poner una clave de lenguaje en `false` la excluye en `bench.py` y en `tui.py`; se combina con
@@ -360,4 +402,5 @@ Poner una clave de lenguaje en `false` la excluye en `bench.py` y en `tui.py`; s
 esté instalado en la máquina no rompe la corrida: `variants_for` lo omite con un aviso, así que
 el default commiteado deja los nueve activos y cada máquina mide lo que tiene.
 La tabla `[bench]` fija los valores por defecto de `--runs`/`--warmup`; un flag explícito en la línea de comandos siempre gana sobre el config. Si el archivo no existe, todas
-las variantes quedan habilitadas y se usan los defaults de fábrica (20 corridas, 10 de calentamiento).
+las variantes quedan habilitadas y se usan los mismos valores (10 corridas, 5 de calentamiento,
+5 s de presupuesto): son los de todas las tablas de este README.

@@ -158,7 +158,7 @@ def save_config(base_dir, languages, bench):
         f.writelines(out)
 
 
-BENCH_DEFAULTS = {"runs": 20, "warmup": 10, "budget_s": 5}
+BENCH_DEFAULTS = {"runs": 10, "warmup": 5, "budget_s": 5}
 
 
 def load_bench_defaults(base_dir):

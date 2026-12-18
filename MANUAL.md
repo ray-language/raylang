@@ -3505,9 +3505,11 @@ detalle del confinamiento, `docs/mcp.md`.
 **Compilación a binario nativo** (`ray build --native`): además de correr sobre la VM, un programa se
 puede **transpilar a Rust** y compilar a un ejecutable de código máquina — el modelo *dev = VM / deploy =
 nativo*, como el ciclo dev/release de Rust. El binario es **byte-idéntico a la VM** (verificado con
-oráculos) y mucho más rápido: **2,6–4× la VM** en cargas de servicio y **14–28×** en cómputo puro. En el
-banco poliglota le gana a node en 9 de los 10 programas de cómputo, a Go en cinco y a `rustc -O` en
-cuatro, empatando con ambos en otros dos (medido 22 sep 2026; tablas en `benchmarks/poly/README.md`).
+oráculos) y mucho más rápido: **2–6× la VM** en casi todo y **14×** en recursión y alocación. En el
+banco poliglota, con Go y Rust en igualdad de condiciones, le gana a node en 8 de los 10 programas de
+cómputo, va a la par de Go 1.27 (gana cinco, empata uno, pierde cuatro) y frente a Rust empata en
+aritmética y queda entre 1,3× y 2,7× por detrás en cadenas y mapas (medido 17 dic 2026; tablas en
+`benchmarks/poly/README.md`).
 
 ```sh
 ray build --native fib.ray            # → binario './fib' (rustc -O, ~0,2 s, portable)

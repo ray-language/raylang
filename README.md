@@ -72,12 +72,12 @@ fn main() -> int {
   [app multiplataforma](handbook/cross-platform.md) y [ventanas a fondo](handbook/windows.md).
 - **Compila a binario nativo.** `ray build --native` transpila el programa a Rust y lo compila a un
   ejecutable, con paridad byte-idéntica (*dev = VM / deploy = nativo*). En el banco poliglota de 14
-  programas (22 sep 2026, M3 Pro) **le gana a node en 9 de los 10 de cómputo** (1,1×–23×), **a Go
-  en cinco** y **a `rustc -O` en cuatro** (empatando con ambos en otros dos), y arranca en
-  **1,96 ms — el más rápido de la mesa**. En tiempo×memoria queda **#1 o #2 en 11 de los 12
-  programas** contra 9 lenguajes. Frente a la propia VM:
-  2,6–4× en cargas de servicio y 14–28× en cómputo puro (la VM se mide con build PGO, `make pgo`;
-  la release plana rinde un 10–26 % menos en cómputo). Tablas:
+  programas (17 dic 2026, M3 Pro), con Go y Rust en igualdad de condiciones (mismo perfil, allocator
+  y hasher), **le gana a node en 8 de los 10 de cómputo** (1,2×–9×) y va **a la par de Go 1.27**
+  (gana cinco, empata uno, pierde cuatro). Frente a **Rust** empata en aritmética y bucles y queda
+  entre 1,3× y 2,7× por detrás en cadenas, mapas y alocación. Arranca en **2,5 ms** y en
+  tiempo×memoria queda **#2 en 8 de los 12 programas** contra 9 lenguajes. Frente a la propia VM:
+  2–6× en casi todo y 14× en recursión y alocación. Tablas:
   [`benchmarks/poly/README.md`](benchmarks/poly/README.md).
 - **Web de producción.** Un **framework estilo Express** (`web/framework`: rutas con parámetros,
   middleware, CORS, estáticos con ETag, cookies, JSON tipado vía `ToJson`) sobre un servidor HTTP/1.1

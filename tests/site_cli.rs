@@ -176,6 +176,13 @@ fn generates_the_site_and_both_engines_match() {
     let bench = std::fs::read_to_string(vm.join("bench.html")).unwrap();
     assert!(bench.contains("class=\"bgroup\""), "gráfica también en bench.html");
     assert!(bench.contains("bench.py"), "metodología reproducible enlazada\n{bench}");
+    // Los enlaces relativos del README (corridas archivadas, Cargo.toml) van al repositorio: el
+    // sitio no publica esos archivos.
+    assert!(
+        bench.contains("href=\"https://github.com/ray-language/raylang/blob/main/benchmarks/poly/results/"),
+        "las corridas archivadas enlazan a GitHub"
+    );
+    assert!(!bench.contains("href=\"results/"), "sin enlaces relativos a archivos que el sitio no sirve");
     // La fecha de medición del README aparece tal cual (regenerar el banco la actualiza).
     if let Some(i) = bench_md.find("## Resultados (") {
         let date = &bench_md[i + "## Resultados (".len()..i + "## Resultados (".len() + 10];

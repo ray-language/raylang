@@ -1,0 +1,80 @@
+# Las variantes de Rust del banco políglota. Se compilan con el MISMO perfil que usa
+# `ray build --native --release` (opt-level 3, LTO completo, una unidad de codegen) y con el mismo
+# allocator (mimalloc) y hasher (aHash) que enlaza el binario nativo: así la columna de Rust mide
+# el lenguaje y no la configuración por defecto. `build-all.sh` lo construye y copia cada binario
+# a `<programa>/<programa>-rs`.
+[package]
+name = "poly-rust"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+# Proyecto aparte: no forma parte del workspace de la toolchain.
+[workspace]
+
+[dependencies]
+mimalloc = "0.1"
+ahash = "0.8"
+itoa = "1"
+regex = "1"
+
+[profile.release]
+opt-level = 3
+lto = "fat"
+codegen-units = 1
+
+[[bin]]
+name = "empty"
+path = "empty/empty.rs"
+
+[[bin]]
+name = "factorial"
+path = "factorial/factorial.rs"
+
+[[bin]]
+name = "fibonacci"
+path = "fibonacci/fibonacci.rs"
+
+[[bin]]
+name = "fibrec"
+path = "fibrec/fibrec.rs"
+
+[[bin]]
+name = "jsondeserialize"
+path = "jsondeserialize/jsondeserialize.rs"
+
+[[bin]]
+name = "jsonserialize"
+path = "jsonserialize/jsonserialize.rs"
+
+[[bin]]
+name = "logparse"
+path = "logparse/logparse.rs"
+
+[[bin]]
+name = "loopsum"
+path = "loopsum/loopsum.rs"
+
+[[bin]]
+name = "matrixmul"
+path = "matrixmul/matrixmul.rs"
+
+[[bin]]
+name = "print"
+path = "print/print.rs"
+
+[[bin]]
+name = "regex"
+path = "regex/regex.rs"
+
+[[bin]]
+name = "sortnums"
+path = "sortnums/sortnums.rs"
+
+[[bin]]
+name = "treealloc"
+path = "treealloc/treealloc.rs"
+
+[[bin]]
+name = "wordcount"
+path = "wordcount/wordcount.rs"

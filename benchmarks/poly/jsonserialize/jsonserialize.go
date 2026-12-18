@@ -11,9 +11,17 @@ import (
 func main() {
 	t0 := time.Now()
 	parts := make([]string, 0, 400000)
+	buf := make([]byte, 0, 64)
 	for i := 0; i < 400000; i++ {
-		s := strconv.Itoa(i)
-		parts = append(parts, `{"id":`+s+`,"name":"user`+s+`","score":`+strconv.Itoa(i%100)+`}`)
+		buf = buf[:0]
+		buf = append(buf, `{"id":`...)
+		buf = strconv.AppendInt(buf, int64(i), 10)
+		buf = append(buf, `,"name":"user`...)
+		buf = strconv.AppendInt(buf, int64(i), 10)
+		buf = append(buf, `","score":`...)
+		buf = strconv.AppendInt(buf, int64(i%100), 10)
+		buf = append(buf, '}')
+		parts = append(parts, string(buf))
 	}
 	out := strings.Join(parts, "\n")
 	fmt.Println(len(out))

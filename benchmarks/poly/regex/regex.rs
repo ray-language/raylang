@@ -1,34 +1,40 @@
-// std no trae motor de regex (el crate `regex` requeriría Cargo + red, lo que
-// rompería el build de un solo archivo con `rustc -O` usado para el resto de
-// los benchmarks). Se parsea a mano el mismo patrón fijo
-// `^user(\d+) GET /api/(\d+) (\d+) (\d+)ms$` que las demás variantes matchean
-// con su motor de regex nativo.
-fn parse_line(line: &str) -> Option<(i64, i64, i64, i64)> {
-    let rest = line.strip_prefix("user")?;
-    let (uid_str, rest) = rest.split_once(" GET /api/")?;
-    let (path_str, rest) = rest.split_once(' ')?;
-    let (st_str, rest) = rest.split_once(' ')?;
-    let ms_str = rest.strip_suffix("ms")?;
+// Mismo allocator que el binario nativo de raylang (mimalloc): el banco compara lenguajes, no el
+// `malloc` del sistema.
+#[global_allocator]
+static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
-    let uid: i64 = uid_str.parse().ok()?;
-    let path: i64 = path_str.parse().ok()?;
-    let st: i64 = st_str.parse().ok()?;
-    let ms: i64 = ms_str.parse().ok()?;
-    Some((uid, path, st, ms))
-}
+// El mismo patrón que las demás variantes, con el crate `regex` (el motor que usa también el
+// binario nativo de raylang): motor contra motor.
+use regex::Regex;
 
 fn main() {
     let t0 = std::time::Instant::now();
-    let n = 200000;
+    let n = 200000i64;
+    let pattern = Regex::new(r"^user([0-9]+) GET /api/([0-9]+) ([0-9]+) ([0-9]+)ms$").unwrap();
     let mut checksum: i64 = 0;
     let mut match_count = 0;
+    let mut ib = itoa::Buffer::new();
+    let mut line = String::new();
 
     for i in 0..n {
-        let status = if i % 5 != 4 { 200 } else { 404 };
-        let line = format!("user{} GET /api/{} {} {}ms", i, i % 50, status, i % 250);
+        let status: i64 = if i % 5 != 4 { 200 } else { 404 };
+        line.clear();
+        line.push_str("user");
+        line.push_str(ib.format(i));
+        line.push_str(" GET /api/");
+        line.push_str(ib.format(i % 50));
+        line.push(' ');
+        line.push_str(ib.format(status));
+        line.push(' ');
+        line.push_str(ib.format(i % 250));
+        line.push_str("ms");
 
-        if let Some((uid, path, st, ms)) = parse_line(&line) {
+        if let Some(caps) = pattern.captures(&line) {
             match_count += 1;
+            let uid: i64 = caps[1].parse().unwrap_or(0);
+            let path: i64 = caps[2].parse().unwrap_or(0);
+            let st: i64 = caps[3].parse().unwrap_or(0);
+            let ms: i64 = caps[4].parse().unwrap_or(0);
             checksum = (checksum * 31 + uid + path + st + ms) % 1000000007;
         }
     }

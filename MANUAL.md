@@ -1758,7 +1758,9 @@ En el teléfono, una alarma o una indicación hablada suele sonar encima de la m
 
 Backends: AudioQueue en macOS, ALSA en Linux (cargada en runtime: sin `libasound` el `open` da
 un `Err` claro) y AAudio en Android (≤50 ms de latencia pide el modo LOW_LATENCY). Con `RAY_AUDIO_SINK=null` en el entorno, un sumidero de tiempo real "reproduce"
-en silencio — para tests y CI sin tarjeta de sonido. En el binario nativo, `--without audio` lo
+en silencio — para tests y CI sin tarjeta de sonido. `audio.underruns(h)` dice cuántas veces se
+quedó la salida sin datos (cada una es un corte audible): un test lo comprueba tras `drain` y
+exige 0; lo cuentan ese sumidero y macOS/iOS, y en el resto da `Err`. En el binario nativo, `--without audio` lo
 excluye. La música reactiva de un juego es el caso de diseño: cada iteración del bucle sintetiza
 lo que toca según el estado, y el dispositivo marca el compás.
 

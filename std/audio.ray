@@ -149,6 +149,27 @@ pub fn queued_ms(h: int) -> Result<int, string> {
     }
 }
 
+/// How many times the output `h` ran out of data since it was opened (ray-daw #611): each one
+/// is an audible cut on a real device. A stream that is written faster than it sounds has 0.
+/// A pause the program makes on purpose counts too once it ends (writing again after `drain`,
+/// or after a `time.sleep` longer than the queue). What `flush` discards does not count.
+///
+/// Counted by the test sink (`RAY_AUDIO_SINK=null`, where a write that arrives more than 50 ms
+/// after the previous block finished is one underrun) and by macOS and iOS; `Err` on the other
+/// systems (Linux, Android and Windows do not count them yet). Refreshed every 20 ms at most,
+/// so a test asserts it after `drain`, not right after the write that came late.
+pub fn underruns(h: int) -> Result<int, string> {
+    let r = __audio_open(h, 0, 0, "underruns");
+    if (r[0] == "ok") {
+        match (parse_int(r[1])) {
+            Option.Some(n) => Result.Ok(n),
+            Option.None => Result.Err("invalid count"),
+        }
+    } else {
+        Result.Err(r[1])
+    }
+}
+
 /// The latency the DEVICE of `h` declares, in ms (ray-daw #475). `h` is an open output or an
 /// open input. For an output it is the time from the device taking a sample to that sample
 /// leaving the speaker; for an input, from the sound reaching the microphone to the device

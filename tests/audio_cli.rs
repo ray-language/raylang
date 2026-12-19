@@ -449,3 +449,70 @@ fn device_latency_is_zero_without_a_device_and_err_on_other_handles() {
         assert_eq!(out, WANT, "nativo ≡ VM");
     }
 }
+
+/// ray-daw #611: `audio.underruns` cuenta las veces que la salida se quedó sin datos, y con
+/// `RAY_AUDIO_TRACE=1` el sumidero de pruebas las imprime al cerrar (antes no decía nada).
+const UNDERRUNS_PROG: &str = r#"import std/audio;
+import std/time;
+
+fn silence(frames: int) -> bytes {
+    var chunk = b"";
+    var i = 0;
+    while (i < frames) {
+        chunk = chunk + b"\x00\x00";
+        i = i + 1;
+    }
+    chunk
+}
+
+fn main() -> int {
+    let h = audio.open_latency(8000, 1, 40).unwrap();
+    let block = silence(400);
+    let _ = audio.write(h, block);
+    let _ = audio.drain(h);
+    time.sleep(60);
+    print("clean: ${audio.underruns(h)}");
+    time.sleep(200);
+    let _ = audio.write(h, block);
+    let _ = audio.drain(h);
+    time.sleep(60);
+    print("after a gap: ${audio.underruns(h)}");
+    close(h);
+    print("closed: ${audio.underruns(h).is_err()}");
+    0
+}
+"#;
+
+#[test]
+fn underruns_are_counted_and_traced_by_the_null_sink_on_all_three_engines() {
+    const WANT: &str = "clean: Result.Ok(0)\nafter a gap: Result.Ok(1)\nclosed: true\n";
+    const TRACE: &str = "[audio] null sink: underruns 1 ";
+    let base = tmp("underruns");
+    std::fs::write(base.join("prog.ray"), UNDERRUNS_PROG).unwrap();
+    let run = |cmd: &mut Command| {
+        let out = cmd
+            .env("RAY_AUDIO_SINK", "null")
+            .env("RAY_AUDIO_TRACE", "1")
+            .stdin(std::process::Stdio::null())
+            .output()
+            .expect("corre");
+        (String::from_utf8_lossy(&out.stdout).into_owned(), String::from_utf8_lossy(&out.stderr).into_owned())
+    };
+    for engine in ["--vm", "--interp"] {
+        let (out, err) = run(Command::new(env!("CARGO_BIN_EXE_ray")).args([engine, "prog.ray"]).current_dir(&base));
+        assert_eq!(out, WANT, "{engine}: {err}");
+        assert!(err.contains(TRACE), "{engine}: la traza del sumidero nulo: {err}");
+    }
+    if Command::new("rustc").arg("--version").output().map(|o| o.status.success()).unwrap_or(false) {
+        let bin = base.join(format!("prog_bin{}", std::env::consts::EXE_SUFFIX));
+        let st = Command::new(env!("CARGO_BIN_EXE_ray"))
+            .args(["build", "prog.ray", "--native", "-o", bin.to_str().unwrap()])
+            .current_dir(&base)
+            .output()
+            .expect("native build");
+        assert!(st.status.success(), "build --native ok\n{}", String::from_utf8_lossy(&st.stderr));
+        let (out, err) = run(&mut Command::new(&bin));
+        assert_eq!(out, WANT, "nativo ≡ VM: {err}");
+        assert!(err.contains(TRACE), "nativo: la traza del sumidero nulo: {err}");
+    }
+}

@@ -1134,6 +1134,17 @@ pub(super) fn emit_runtime_features(out: &mut String, t: &mut Transpiler) {
             "            Err(e) => vec![Rc::<str>::from(\"err\"), Rc::<str>::from(e.as_str())],\n",
             "        }));\n",
             "    }\n",
+            // ray-daw #611: `underruns` — `rate` trae el handle de una salida; vuelve los cortes.
+            "    if format == \"underruns\" {\n",
+            "        let r = match __ray_stdin_clone(rate) {\n",
+            "            Some(f) => ray_runtime::audio::underruns(__ray_audio_key(&*f)),\n",
+            "            None => Err(\"audio: not an open audio output\".to_string()),\n",
+            "        };\n",
+            "        return Rc::new(std::cell::RefCell::new(match r {\n",
+            "            Ok(n) => vec![Rc::<str>::from(\"ok\"), Rc::<str>::from(n.to_string().as_str())],\n",
+            "            Err(e) => vec![Rc::<str>::from(\"err\"), Rc::<str>::from(e.as_str())],\n",
+            "        }));\n",
+            "    }\n",
             // ray-daw #475: `latency` — `rate` trae el handle de una salida o de una entrada.
             "    if format == \"latency\" {\n",
             "        let r = match (__ray_stdin_clone(rate), __ray_pipe_clone(rate)) {\n",

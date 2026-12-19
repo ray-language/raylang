@@ -626,7 +626,9 @@ other systems raise it to their floor);
 `audio.flush(h)` (seek/pause without overlap) cuts with the anti-click ramp ONLY on CoreAudio
 (macOS/iOS; `platform()` returns `"ios"`/`"android"` on the phone) — ALSA/AAudio/WASAPI drop
 without a ramp, so write your own fade before `flush` there; `RAY_AUDIO_TRACE=1` prints `flushes N`
-and `underruns N` (times the stream ran dry before the end); `audio.device_latency_ms(h)` = the
+and `underruns N` (times the stream ran dry before the end; macOS/iOS and the null sink only);
+`audio.underruns(h)` = the same count as a value (0 = no cuts; counted by RAY_AUDIO_SINK=null and
+macOS/iOS, `Err` elsewhere) — assert it after `drain` in a test instead of parsing stderr; `audio.device_latency_ms(h)` = the
 latency the device of an open output or input declares (macOS; `Err` = unknown elsewhere, never assume 0) — not counted by
 `queued_ms` nor `read`, subtract both to align a recording with what was playing;
 `audio.queued_ms(h)` = what you wrote
@@ -779,7 +781,8 @@ on Android from a shell ≥ 1.27.91, the Force Touch trackpad on macOS, no-op el
 `ray dev` the window live-reloads on asset changes and the webview devtools are on; otherwise they
 are off (`ray run --devtools`, or a native/bundled build with `--devtools`, turns them on): no
 "Inspect Element". The webview's own context menu (Look Up, Translate, Services…) still appears on
-a right click, and WebKit selects the word under the pointer; for a desktop feel, call
+a right click (on macOS without "Reload"/"Back"/"Forward"), and WebKit selects the word under the pointer; `window.print()` does nothing in a native macOS window (no `ui.print` yet: generate the
+document and save it with `ui.save_file_with`); for a desktop feel, call
 `preventDefault()` in a `contextmenu` listener on `document` except on editable fields (or open
 your own with `ui.popup_menu`), and use `-webkit-user-select: none` (WebKit ignores the unprefixed
 `user-select`) on chrome that is not content.

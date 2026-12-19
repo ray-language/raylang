@@ -515,6 +515,10 @@ pub struct Ctl {
     played_base: AtomicI64,
     /// ray-daw #475: a qué dispositivo preguntar la latencia de esta salida.
     latency: LatencySource,
+    /// ray-daw #611: las veces que la salida se quedó sin datos en toda su vida (-1 = el backend
+    /// no las cuenta), y las que llevaban los sumideros anteriores cuando se reabrió.
+    underruns: AtomicI64,
+    underruns_base: AtomicI64,
     /// `played_base` y `played_frames` cambian juntos al reabrir: quien los suma los lee con
     /// este cerrojo, para no ver uno nuevo y otro viejo (la posición daría un salto atrás).
     position: Mutex<()>,
@@ -535,6 +539,8 @@ impl Ctl {
             sounded_base: AtomicI64::new(0),
             played_base: AtomicI64::new(0),
             latency: LatencySource::default(),
+            underruns: AtomicI64::new(-1),
+            underruns_base: AtomicI64::new(0),
             position: Mutex::new(()),
         }
     }
@@ -551,6 +557,7 @@ impl Ctl {
         let outstanding = self.in_backend();
         self.dropped_frames.fetch_add(outstanding, Ordering::SeqCst);
         self.sounded_base.store(self.sounded_frames.load(Ordering::SeqCst), Ordering::SeqCst);
+        self.underruns_base.store(self.underruns.load(Ordering::SeqCst).max(0), Ordering::SeqCst);
         let _together = self.position.lock().unwrap_or_else(|e| e.into_inner());
         self.played_base.fetch_add(self.played_frames.swap(-1, Ordering::SeqCst).max(0), Ordering::SeqCst);
     }
@@ -565,6 +572,9 @@ impl Ctl {
         self.fed_bytes.fetch_add(n as i64, Ordering::SeqCst);
         let sounded = sink.program_frames().unwrap_or_else(|| self.played_frames.load(Ordering::SeqCst)).max(0);
         self.sounded_frames.store(self.sounded_base.load(Ordering::SeqCst) + sounded, Ordering::SeqCst);
+        if let Some(n) = sink.underruns() {
+            self.underruns.store(self.underruns_base.load(Ordering::SeqCst) + n, Ordering::SeqCst);
+        }
     }
 
     /// Tras un `flush` del backend: lo descartado deja de contar como encolado.
@@ -752,6 +762,8 @@ fn follow_device(sink: &mut Box<dyn Sink>, ctl: &Ctl, key: i64, follower: &mut F
                     played: ctl.played_frames.clone(),
                     unplug: None,
                     anchor: None,
+                    gaps: 0,
+                    stand_in: true,
                 };
                 replace(sink, Box::new(silent));
                 if trace {
@@ -1107,6 +1119,18 @@ pub fn queued_ms(key: i64) -> Result<i64, String> {
 pub fn device_latency_ms(key: i64, input: bool) -> Result<i64, String> {
     let us = if input { in_ctl_of(key)?.latency.micros(true)? } else { ctl_of(key)?.latency.micros(false)? };
     Ok((us + 500) / 1000)
+}
+
+/// ray-daw #611: las veces que la salida `key` se quedó sin datos desde que se abrió (un corte
+/// audible en un dispositivo). Lo cuentan el sumidero de pruebas (`RAY_AUDIO_SINK=null`) y
+/// CoreAudio; `Err` en los backends que no lo cuentan. Lo refresca el alimentador (cada 20 ms
+/// como mucho).
+pub fn underruns(key: i64) -> Result<i64, String> {
+    let n = ctl_of(key)?.underruns.load(Ordering::SeqCst);
+    if n < 0 {
+        return Err("audio: this backend does not count underruns".to_string());
+    }
+    Ok(n)
 }
 
 // Octetos pendientes de lectura en el pipe (FIONREAD), 0 si no se puede saber.
@@ -1671,6 +1695,10 @@ trait Sink: Send {
     fn device_state(&mut self) -> DeviceState {
         DeviceState::Present
     }
+    /// ray-daw #611: las veces que este sumidero se quedó sin datos. `None` = no lo cuenta.
+    fn underruns(&mut self) -> Option<i64> {
+        None
+    }
     /// ray-daw #475: a quién preguntar la latencia (`LatencySource::set`): el dispositivo y si
     /// este sumidero da por sonado lo que el dispositivo pidió.
     fn latency_source(&self) -> (i64, bool) {
@@ -1718,6 +1746,8 @@ fn make_sink(
             played,
             unplug: test_unplug(device),
             anchor: None,
+            gaps: 0,
+            stand_in: false,
         }));
     }
     #[cfg(any(target_os = "macos", target_os = "ios"))]
@@ -1787,6 +1817,9 @@ impl Sink for Convert {
     fn device_state(&mut self) -> DeviceState {
         self.inner.device_state()
     }
+    fn underruns(&mut self) -> Option<i64> {
+        self.inner.underruns()
+    }
     fn latency_source(&self) -> (i64, bool) {
         self.inner.latency_source()
     }
@@ -1807,6 +1840,12 @@ struct NullSink {
     /// El reloj del sumidero: en qué instante se debía haber consumido qué frame. El consumo se
     /// acompasa contra él (ver `play`).
     anchor: Option<(std::time::Instant, i64)>,
+    /// ray-daw #611: las veces que el reloj tuvo que reanclarse porque no había datos (un
+    /// dispositivo habría sonado en silencio: un underrun).
+    gaps: i64,
+    /// Suple a un dispositivo que se fue (ray-daw #450), no es el sumidero de pruebas: sin
+    /// resumen propio en la traza.
+    stand_in: bool,
 }
 
 /// Cuánto retraso absorbe el sumidero nulo recuperándolo (consumiendo el siguiente trozo antes)
@@ -1842,9 +1881,14 @@ impl Sink for NullSink {
         let anchor = match self.anchor {
             // Sigue al ritmo (o con un retraso recuperable): el mismo reloj.
             Some(a) if now <= due_at(a, self.consumed_frames) + NULL_SINK_CATCH_UP => a,
-            // Primer trozo, o un hueco sin datos (un dispositivo habría sonado en silencio): el
-            // reloj arranca ahora.
-            _ => (now, self.consumed_frames),
+            // Un hueco sin datos (un dispositivo habría sonado en silencio): el reloj se
+            // reancla, y cuenta como underrun.
+            Some(_) => {
+                self.gaps += 1;
+                (now, self.consumed_frames)
+            }
+            // Primer trozo: el reloj arranca ahora.
+            None => (now, self.consumed_frames),
         };
         self.anchor = Some(anchor);
         let end = due_at(anchor, self.consumed_frames + frames);
@@ -1855,7 +1899,17 @@ impl Sink for NullSink {
         self.consumed_frames += frames;
         self.played.store(self.consumed_frames, Ordering::SeqCst);
     }
-    fn finish(&mut self) {}
+    fn finish(&mut self) {
+        if !self.stand_in && std::env::var_os("RAY_AUDIO_TRACE").is_some() {
+            eprintln!(
+                "[audio] null sink: underruns {} (times the stream ran out of data and more arrived later)",
+                self.gaps
+            );
+        }
+    }
+    fn underruns(&mut self) -> Option<i64> {
+        Some(self.gaps)
+    }
     fn latency_source(&self) -> (i64, bool) {
         (NO_DEVICE, false)
     }
@@ -2831,6 +2885,10 @@ mod coreaudio {
                 self.shared.space.notify_all();
             }
 
+            fn underruns(&mut self) -> Option<i64> {
+                Some(self.shared.gaps.load(Ordering::Relaxed) as i64)
+            }
+
             fn program_frames(&mut self) -> Option<i64> {
                 let rendered = self.shared.rendered_frames.load(Ordering::Relaxed);
                 self.played.store(rendered, Ordering::SeqCst);
@@ -3623,6 +3681,12 @@ mod coreaudio {
                 ring.push_back(b);
             }
             drop(ring);
+        }
+
+        /// ray-daw #611: las colas fundidas por quedarse sin datos (las de un `flush` no cuentan).
+        fn underruns(&mut self) -> Option<i64> {
+            let relaxed = std::sync::atomic::Ordering::Relaxed;
+            Some(self.shared.fade_outs.load(relaxed).saturating_sub(self.shared.flush_fades.load(relaxed)) as i64)
         }
 
         /// M158: refresca la posición real (mismo hilo que posee la cola — sin carreras) y, con

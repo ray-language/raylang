@@ -6,6 +6,24 @@ Todas las versiones notables de raylang. El formato sigue el espíritu de
 
 ## Sin publicar
 
+- **Documentación de `std/ui` y `std/audio`**: la referencia dice que `window.print()` no abre
+  nada en la ventana nativa de macOS y que aún no hay `ui.print` (ray-minutauro #613), y que una
+  entrada de baja latencia cae a bloques del ciclo del dispositivo cuando este va a otra
+  frecuencia que la pedida (ray-daw #612).
+
+- **macOS: el menú contextual del webview ya no ofrece «Reload»** (ray-sublime #614). El clic
+  derecho sobre una zona de la página sin menú propio abría el menú de WebKit con «Reload» (y
+  «Back» y «Forward» si había historial), que recargaba la página entera de la app y descartaba
+  su estado. Esos tres elementos se quitan; el resto del menú del sistema (texto, Look Up,
+  Translate, Services) y «Inspect Element» con devtools siguen igual. Windows y Linux no cambian.
+
+- **`audio.underruns(h)`: los cortes de una salida, como valor** (ray-daw #611). Dice cuántas
+  veces se quedó la salida sin datos desde que se abrió, para que un test exija 0 sin leer
+  stderr. Lo cuentan el sumidero de pruebas (`RAY_AUDIO_SINK=null`) y macOS/iOS; en Linux,
+  Android y Windows da `Err`. Además, con `RAY_AUDIO_TRACE=1` el sumidero de pruebas imprime al
+  cerrar su línea `underruns N` (antes no imprimía nada), y la referencia dice qué backends
+  trazan.
+
 ## 1.27.137 — 2026-12-16
 
 - **Binario nativo: interpolar enteros y buscar en textos cortos es más rápido**: una cadena con

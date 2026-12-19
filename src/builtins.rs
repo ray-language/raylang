@@ -1689,6 +1689,15 @@ pub fn audio_open(sample_rate: i64, channels: i64, latency_ms: i64, format: &str
         };
         return ray_runtime::audio::queued_ms(key).map(|ms| ms.to_string());
     }
+    // ray-daw #611: `underruns` tampoco abre nada: `sample_rate` trae el handle de una salida y
+    // vuelve las veces que se quedó sin datos.
+    if format == "underruns" {
+        let key = match registry().lock().unwrap().open.get(&sample_rate) {
+            Some(OpenHandle::PipeW(f)) => audio_key(f),
+            _ => return Err("audio: not an open audio output".to_string()),
+        };
+        return ray_runtime::audio::underruns(key).map(|n| n.to_string());
+    }
     // ray-daw #475: `latency` tampoco abre nada: `sample_rate` trae el handle de una salida o
     // de una entrada y vuelve la latencia que declara su dispositivo, en ms.
     if format == "latency" {

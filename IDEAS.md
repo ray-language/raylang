@@ -5652,3 +5652,33 @@ Descartadas por ahora, con su medición:
 - **`ray check empty.ray`** tarda 22 ms y 31.8 MB, más que ejecutarlo (ya en 1.27.85).
 
 Salvedad de la comparación con octubre: aquella corrida usó un build local del árbol.
+
+## Hallazgos 611–615 sobre la 1.27.137 (dic 2026): lo que queda tras `audio.underruns` y el menú sin «Reload» — arcos candidatos, sin hacer
+
+Entregado de esta tanda: `audio.underruns` y la traza del sumidero de pruebas (#611, DESIGN
+§546), el menú contextual sin navegación en macOS (#614, DESIGN §547) y dos frases en la
+referencia (#612, #613). Lo que sigue pide superficie nueva o trabajo en tres plataformas.
+
+- **`ui.print(h)`: imprimir la página de una ventana** (ray-minutauro #613). `window.print()`
+  no hace nada en la ventana nativa de macOS; la app escribió su propio PDF mínimo. Propuesta
+  del hallazgo: `ui.print(h) -> Result<int, string>` con el diálogo del sistema
+  (`WKWebView.printOperation(with:)` en macOS; WebView2 y WebKitGTK tienen su equivalente, sin
+  mirar aún) y, opcional, `ui.print_to_pdf(h, path)` (`createPDF`). Que `window.print()` llame
+  a lo mismo queda fuera hasta ver si se puede sin delegados privados de WebKit. Impacto:
+  MEDIO, superficie nueva en `std/ui`.
+- **Elementos de la app en el menú contextual del sistema** (ray-sublime #615). Un menú
+  propio pierde Look Up, Translate, Writing Tools y Services; `popup_menu` no los trae.
+  Propuesta: `ui.context_menu_items(h, items: [MenuItem])`, que el host añade al final del
+  menú del webview y entrega por el evento `"menu"`. En macOS el gancho ya existe
+  (`willOpenMenu:withEvent:` de `RayWebView`, §547); faltan `ContextMenuRequested` de WebView2
+  y la señal `context-menu` de WebKitGTK. Impacto: MEDIO-ALTO, API nueva en tres plataformas.
+- **El menú sin «Reload» en Windows y Linux** (resto del #614). Sin caso medido en esas
+  plataformas; va con el punto anterior, que toca el mismo gancho.
+- **Frecuencia de muestreo del dispositivo** (ray-daw #612). Cuando otra app deja el
+  dispositivo a 44,1 kHz, la entrada de baja latencia de un programa a 48 kHz cae a bloques de
+  ~11 ms. Propuesta: `audio.set_sample_rate(device_id, rate)`
+  (`kAudioDevicePropertyNominalSampleRate`, que el runtime ya lee) o abrir «a la frecuencia
+  que tenga el dispositivo» y decir cuál. Cambiar la frecuencia afecta a las demás apps: decidir
+  antes cuál de las dos formas. Impacto: MEDIO, solo macOS de entrada.
+- **`audio.underruns` en ALSA, AAudio y WASAPI** (resto del #611): hoy dan `Err`. ALSA avisa
+  con `EPIPE` y AAudio tiene `getXRunCount`; sin caso de usuario todavía.

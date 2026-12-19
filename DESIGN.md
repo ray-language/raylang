@@ -25478,3 +25478,49 @@ Medido (mediana de 200 arranques de `empty`, M3 Pro): 1.27.98, 1.75 ms y 3.26 MB
 La prueba (`tests/locale_cli.rs`, solo macOS) compila dos programas en nativo y busca la ruta
 del framework en el binario: el que no usa `std/locale` no la lleva; el que lo usa sí, y da la
 misma salida que la VM.
+
+## 546. `audio.underruns` y la traza del sumidero de pruebas (ray-daw #611)
+
+ray-daw quería contar los cortes de su salida en el banco y en la prueba de humo, que corren con
+`RAY_AUDIO_SINK=null`. Con `RAY_AUDIO_TRACE=1` no salía nada: el resumen lo imprimía solo
+CoreAudio, y la referencia no lo decía. Tampoco había forma de leer la cuenta desde el programa.
+
+**La cuenta, como valor.** `audio.underruns(h)` entra por `__audio_open(h, 0, 0, "underruns")`,
+como `queued_ms` y `device_latency_ms`: sin opcode nuevo. Cada sumidero dice sus cortes
+(`Sink::underruns`, `None` si no los cuenta) y el alimentador los copia al control de la salida
+en cada `account`, que corre tras cada entrega y cada 20 ms de espera; al reabrir en otro
+dispositivo la cuenta sigue (`underruns_base`). CoreAudio ya los contaba para la traza: las
+colas fundidas menos las de `flush` en la vía normal, los huecos en la de baja latencia. En
+vivo no se resta la cola final, que aún no ha ocurrido. ALSA, AAudio y WASAPI no los cuentan:
+`Err`, no 0, para que nadie dé por limpio un flujo que no se midió.
+
+**El sumidero de pruebas.** No tiene cola propia: consume lo que le llega contra un reloj
+absoluto y reancla el reloj cuando un trozo llega más de 50 ms tarde (ray-daw #465). Ese
+reanclaje es su underrun: un dispositivo habría sonado en silencio. Lo imprime al cerrar con
+la traza activa. El sumidero mudo que suple a un dispositivo desaparecido (#450) es el mismo
+tipo y no imprime resumen.
+
+La prueba (`tests/audio_cli.rs`) escribe un bloque, drena, comprueba 0, espera 200 ms, escribe
+otro y comprueba 1, en la VM, el intérprete y el nativo, y busca la línea de la traza.
+
+## 547. El menú contextual del webview, sin navegación en macOS (ray-sublime #614)
+
+Un clic derecho sobre una zona de la página sin menú propio abre el menú de WKWebView, que
+sobre un `<div>` vacío trae solo «Reload». En una app de escritorio ese elemento recarga la
+página entera y descarta su estado sin preguntar. El rodeo desde la página (`preventDefault`
+en `contextmenu`) quita también el menú del sistema sobre el texto y «Inspect Element».
+
+`RayWebView`, la subclase que ya interceptaba las sueltas de archivos (#436), gana
+`willOpenMenu:withEvent:`: deja correr la implementación de WKWebView y luego quita del menú
+los elementos cuyo identificador es `WKMenuItemIdentifierReload`, `…GoBack` o `…GoForward`,
+y los separadores que quedan al principio, al final o dobles. Si el menú se queda vacío,
+AppKit no abre nada. Los identificadores no están en las cabeceras públicas de WebKit; se
+comprobaron buscando las cadenas en el binario de WebKit de macOS 26. Si una versión futura los
+renombra, el menú vuelve a traer «Reload», sin otro efecto.
+
+Va sin opción: ninguna app de `std/ui` navega con el menú contextual, y quien quiera recargar
+tiene `ui.eval_js` (`location.reload()`). Windows (WebView2, «Refresh») y Linux (WebKitGTK) siguen como
+estaban: el hallazgo se midió en macOS y no hay caso reproducido en los otros dos.
+
+La prueba (`context_menu_tests`, en el módulo `mac`) construye un NSMenu con esos
+identificadores y comprueba qué queda. Lo que no cubre es el clic derecho real sobre una ventana.

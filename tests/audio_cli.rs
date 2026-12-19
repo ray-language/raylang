@@ -479,10 +479,13 @@ fn main() -> int {
     print("after a gap: ${audio.underruns(h)}");
     close(h);
     print("closed: ${audio.underruns(h).is_err()}");
+    time.sleep(150);
     0
 }
 "#;
 
+// El `sleep` final del programa: en Windows la espera de la traza al salir no corre (va por
+// `atexit`, DESIGN §455), así que el programa da tiempo al alimentador a imprimir su resumen.
 #[test]
 fn underruns_are_counted_and_traced_by_the_null_sink_on_all_three_engines() {
     const WANT: &str = "clean: Result.Ok(0)\nafter a gap: Result.Ok(1)\nclosed: true\n";

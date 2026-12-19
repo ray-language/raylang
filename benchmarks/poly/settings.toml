@@ -5,7 +5,7 @@
 # Claves válidas: las extensiones existentes en cada subdirectorio de
 # ejemplo, más "native" (binario compilado con `ray build --native`).
 #
-# El default commiteado deja los NUEVE activos: es el conjunto con el que se
+# El default commiteado deja los DIEZ activos: es el conjunto con el que se
 # midió la tabla de PERFORMANCE.md §1, y un lenguaje sin intérprete instalado
 # se omite solo (con aviso) en vez de romper la corrida. Para una sesión más
 # corta, apaga aquí lo que no te interese o usa --exclude.
@@ -18,7 +18,7 @@ lua    = true   # lua
 php    = true   # php
 pl     = true   # perl
 py     = true   # python3
-ray    = true   # ray run (intérprete)
+ray    = true   # ray run (la VM, intérprete de bytecode)
 rb     = true   # ruby
 
 # Defaults de corridas/calentamiento (se pueden sobreescribir con --runs/--warmup).

@@ -370,7 +370,7 @@ para no tener que memorizar flags:
 
 El menú principal es solo **elegir programa** (o "ejecutar todos") — `enter` corre el benchmark
 directo, sin pasos intermedios. La esquina superior derecha muestra un panel de configuración
-persistente (`20r/10w · 7/10 lenguajes`); presionando **`s`** en cualquier momento se abre la
+persistente (`10r/5w/5s · 10/10 lenguajes`); presionando **`s`** en cualquier momento se abre la
 pantalla de **Configuración** (lenguajes a incluir, corridas, calentamiento), que queda guardada
 para las corridas siguientes hasta que se vuelva a cambiar o se cierre la TUI.
 
@@ -393,7 +393,7 @@ lua    = true   # lua
 php    = true   # php
 pl     = true   # perl
 py     = true   # python3
-ray    = true   # ray run (intérprete)
+ray    = true   # ray run (la VM, intérprete de bytecode)
 rb     = true   # ruby
 
 # Defaults de corridas/calentamiento (se pueden sobreescribir con --runs/--warmup).

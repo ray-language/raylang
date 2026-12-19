@@ -6,6 +6,11 @@ Todas las versiones notables de raylang. El formato sigue el espíritu de
 
 ## Sin publicar
 
+- **Documentación de `std/ui` y `std/audio`**: la referencia dice que `window.print()` no abre
+  nada en la ventana nativa de macOS y que aún no hay `ui.print` (ray-minutauro #613), y que una
+  entrada de baja latencia cae a bloques del ciclo del dispositivo cuando este va a otra
+  frecuencia que la pedida (ray-daw #612).
+
 - **macOS: el menú contextual del webview ya no ofrece «Reload»** (ray-sublime #614). El clic
   derecho sobre una zona de la página sin menú propio abría el menú de WebKit con «Reload» (y
   «Back» y «Forward» si había historial), que recargaba la página entera de la app y descartaba

@@ -6954,7 +6954,61 @@ mod mac {
         }
     }
 
-    /// La clase del webview: WKWebView con las sueltas de archivos interceptables.
+    /// ray-sublime #614: el menú contextual propio del webview trae «Reload» (y «Back» y
+    /// «Forward» si hay historial), que recargan o cambian la página entera de la app. Se
+    /// quitan aquí, justo antes de que el menú se abra; el resto (texto, Look Up, Services,
+    /// «Inspect Element» con devtools) queda como lo arma WebKit.
+    extern "C" fn web_will_open_menu(this: Id, cmd: Sel, menu: Id, event: Id) {
+        // SAFETY: `this` es el RayWebView y `menu` el NSMenu que AppKit va a abrir; primero
+        // corre la implementación de WKWebView, luego se quitan elementos por su identificador.
+        unsafe {
+            let sup = ObjcSuper { receiver: this, class: cls(b"WKWebView\0") };
+            let call: unsafe extern "C" fn(*const ObjcSuper, Sel, Id, Id) = std::mem::transmute(objc_msgSendSuper as unsafe extern "C" fn() as *const c_void);
+            call(&sup, cmd, menu, event);
+            if !menu.is_null() {
+                strip_navigation_items(menu);
+            }
+        }
+    }
+
+    /// Quita de `menu` los elementos de navegación de WebKit y los separadores que dejan sueltos.
+    unsafe fn strip_navigation_items(menu: Id) {
+        // SAFETY: `menu` es un NSMenu vivo; mensajes estándar de NSMenu y NSMenuItem.
+        unsafe {
+            let count: unsafe extern "C" fn(Id, Sel) -> i64 = std::mem::transmute(msg_send());
+            let item_at: unsafe extern "C" fn(Id, Sel, i64) -> Id = std::mem::transmute(msg_send());
+            let remove_at: unsafe extern "C" fn(Id, Sel, i64) = std::mem::transmute(msg_send());
+            let get: MsgId = std::mem::transmute(msg_send());
+            let equal: MsgBoolId = std::mem::transmute(msg_send());
+            let is: MsgBool = std::mem::transmute(msg_send());
+            let navigation = ["WKMenuItemIdentifierReload", "WKMenuItemIdentifierGoBack", "WKMenuItemIdentifierGoForward"].map(|name| nsstring(name));
+            let mut i = count(menu, sel(b"numberOfItems\0")) - 1;
+            while i >= 0 {
+                let identifier = get(item_at(menu, sel(b"itemAtIndex:\0"), i), sel(b"identifier\0"));
+                if !identifier.is_null() && navigation.iter().any(|&name| equal(identifier, sel(b"isEqualToString:\0"), name) != 0) {
+                    remove_at(menu, sel(b"removeItemAtIndex:\0"), i);
+                }
+                i -= 1;
+            }
+            let release: MsgVoid = std::mem::transmute(msg_send());
+            for name in navigation {
+                release(name, sel(b"release\0"));
+            }
+            // Los separadores que quedaron sueltos: al principio, al final o dos seguidos.
+            let separator_at = |i: i64| is(item_at(menu, sel(b"itemAtIndex:\0"), i), sel(b"isSeparatorItem\0")) != 0;
+            let mut i = count(menu, sel(b"numberOfItems\0")) - 1;
+            while i >= 0 {
+                let last = count(menu, sel(b"numberOfItems\0")) - 1;
+                if separator_at(i) && (i == 0 || i == last || separator_at(i - 1)) {
+                    remove_at(menu, sel(b"removeItemAtIndex:\0"), i);
+                }
+                i -= 1;
+            }
+        }
+    }
+
+    /// La clase del webview: WKWebView con las sueltas de archivos interceptables y el menú
+    /// contextual sin navegación.
     fn webview_class() -> Id {
         static CLASS: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
         *CLASS.get_or_init(|| {
@@ -6968,6 +7022,7 @@ mod mac {
                 class_addMethod(class, sel(b"draggingEntered:\0"), dragging, c"Q@:@".as_ptr());
                 class_addMethod(class, sel(b"draggingUpdated:\0"), dragging, c"Q@:@".as_ptr());
                 class_addMethod(class, sel(b"performDragOperation:\0"), web_perform_drop as extern "C" fn(Id, Sel, Id) -> bool as *const c_void, c"B@:@".as_ptr());
+                class_addMethod(class, sel(b"willOpenMenu:withEvent:\0"), web_will_open_menu as extern "C" fn(Id, Sel, Id, Id) as *const c_void, c"v@:@@".as_ptr());
                 objc_registerClassPair(class);
                 class as usize
             }
@@ -7007,6 +7062,63 @@ mod mac {
             proposed | NS_PRESENTATION_AUTO_HIDE_TOOLBAR
         } else {
             proposed
+        }
+    }
+
+    #[cfg(test)]
+    mod context_menu_tests {
+        use super::*;
+
+        /// ray-sublime #614: del menú contextual del webview salen «Reload», «Back» y «Forward»
+        /// con los separadores que dejan sueltos; lo demás queda en su orden.
+        #[test]
+        fn navigation_items_leave_the_webview_context_menu() {
+            // SAFETY: un NSMenu construido aquí, sin mostrarlo; mensajes estándar de AppKit.
+            let left = |identifiers: &[&str]| unsafe {
+                let new: MsgId = std::mem::transmute(msg_send());
+                let add: MsgVoidId = std::mem::transmute(msg_send());
+                let set: MsgVoidId = std::mem::transmute(msg_send());
+                let menu = new(cls(b"NSMenu\0"), sel(b"new\0"));
+                for identifier in identifiers {
+                    let item = if *identifier == "-" {
+                        new(cls(b"NSMenuItem\0"), sel(b"separatorItem\0"))
+                    } else {
+                        let item = new(cls(b"NSMenuItem\0"), sel(b"new\0"));
+                        set(item, sel(b"setIdentifier:\0"), nsstring(identifier));
+                        item
+                    };
+                    add(menu, sel(b"addItem:\0"), item);
+                }
+                strip_navigation_items(menu);
+                let count: unsafe extern "C" fn(Id, Sel) -> i64 = std::mem::transmute(msg_send());
+                let item_at: unsafe extern "C" fn(Id, Sel, i64) -> Id = std::mem::transmute(msg_send());
+                let get: MsgId = std::mem::transmute(msg_send());
+                let is: MsgBool = std::mem::transmute(msg_send());
+                let utf8: MsgCStr = std::mem::transmute(msg_send());
+                (0..count(menu, sel(b"numberOfItems\0")))
+                    .map(|i| {
+                        let item = item_at(menu, sel(b"itemAtIndex:\0"), i);
+                        if is(item, sel(b"isSeparatorItem\0")) != 0 {
+                            return "-".to_string();
+                        }
+                        let identifier = get(item, sel(b"identifier\0"));
+                        std::ffi::CStr::from_ptr(utf8(identifier, sel(b"UTF8String\0"))).to_string_lossy().into_owned()
+                    })
+                    .collect::<Vec<_>>()
+            };
+            // Lo que ve ray-sublime sobre un panel vacío: solo «Reload», y con devtools el inspector.
+            assert!(left(&["WKMenuItemIdentifierReload"]).is_empty());
+            assert_eq!(left(&["WKMenuItemIdentifierReload", "-", "WKMenuItemIdentifierInspectElement"]), ["WKMenuItemIdentifierInspectElement"]);
+            assert_eq!(
+                left(&["WKMenuItemIdentifierGoBack", "WKMenuItemIdentifierGoForward", "WKMenuItemIdentifierReload", "-", "WKMenuItemIdentifierLookUp", "-", "WKMenuItemIdentifierCopy"]),
+                ["WKMenuItemIdentifierLookUp", "-", "WKMenuItemIdentifierCopy"]
+            );
+            assert_eq!(
+                left(&["WKMenuItemIdentifierLookUp", "-", "WKMenuItemIdentifierReload", "-", "WKMenuItemIdentifierCopy", "-"]),
+                ["WKMenuItemIdentifierLookUp", "-", "WKMenuItemIdentifierCopy"]
+            );
+            let untouched = ["WKMenuItemIdentifierCopy", "-", "WKMenuItemIdentifierPaste"];
+            assert_eq!(left(&untouched), untouched);
         }
     }
 

@@ -6,6 +6,12 @@ Todas las versiones notables de raylang. El formato sigue el espíritu de
 
 ## Sin publicar
 
+- **macOS: el menú contextual del webview ya no ofrece «Reload»** (ray-sublime #614). El clic
+  derecho sobre una zona de la página sin menú propio abría el menú de WebKit con «Reload» (y
+  «Back» y «Forward» si había historial), que recargaba la página entera de la app y descartaba
+  su estado. Esos tres elementos se quitan; el resto del menú del sistema (texto, Look Up,
+  Translate, Services) y «Inspect Element» con devtools siguen igual. Windows y Linux no cambian.
+
 - **`audio.underruns(h)`: los cortes de una salida, como valor** (ray-daw #611). Dice cuántas
   veces se quedó la salida sin datos desde que se abrió, para que un test exija 0 sin leer
   stderr. Lo cuentan el sumidero de pruebas (`RAY_AUDIO_SINK=null`) y macOS/iOS; en Linux,

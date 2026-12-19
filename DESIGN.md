@@ -25502,3 +25502,25 @@ tipo y no imprime resumen.
 
 La prueba (`tests/audio_cli.rs`) escribe un bloque, drena, comprueba 0, espera 200 ms, escribe
 otro y comprueba 1, en la VM, el intérprete y el nativo, y busca la línea de la traza.
+
+## 547. El menú contextual del webview, sin navegación en macOS (ray-sublime #614)
+
+Un clic derecho sobre una zona de la página sin menú propio abre el menú de WKWebView, que
+sobre un `<div>` vacío trae solo «Reload». En una app de escritorio ese elemento recarga la
+página entera y descarta su estado sin preguntar. El rodeo desde la página (`preventDefault`
+en `contextmenu`) quita también el menú del sistema sobre el texto y «Inspect Element».
+
+`RayWebView`, la subclase que ya interceptaba las sueltas de archivos (#436), gana
+`willOpenMenu:withEvent:`: deja correr la implementación de WKWebView y luego quita del menú
+los elementos cuyo identificador es `WKMenuItemIdentifierReload`, `…GoBack` o `…GoForward`,
+y los separadores que quedan al principio, al final o dobles. Si el menú se queda vacío,
+AppKit no abre nada. Los identificadores no están en las cabeceras públicas de WebKit; se
+comprobaron buscando las cadenas en el binario de WebKit de macOS 26. Si una versión futura los
+renombra, el menú vuelve a traer «Reload», sin otro efecto.
+
+Va sin opción: ninguna app de `std/ui` navega con el menú contextual, y quien quiera recargar
+tiene `ui.eval_js` (`location.reload()`). Windows (WebView2, «Refresh») y Linux (WebKitGTK) siguen como
+estaban: el hallazgo se midió en macOS y no hay caso reproducido en los otros dos.
+
+La prueba (`context_menu_tests`, en el módulo `mac`) construye un NSMenu con esos
+identificadores y comprueba qué queda. Lo que no cubre es el clic derecho real sobre una ventana.

@@ -5659,21 +5659,17 @@ Entregado de esta tanda: `audio.underruns` y la traza del sumidero de pruebas (#
 §546), el menú contextual sin navegación en macOS (#614, DESIGN §547) y dos frases en la
 referencia (#612, #613). Lo que sigue pide superficie nueva o trabajo en tres plataformas.
 
-- **`ui.print(h)`: imprimir la página de una ventana** (ray-minutauro #613). `window.print()`
-  no hace nada en la ventana nativa de macOS; la app escribió su propio PDF mínimo. Propuesta
-  del hallazgo: `ui.print(h) -> Result<int, string>` con el diálogo del sistema
-  (`WKWebView.printOperation(with:)` en macOS; WebView2 y WebKitGTK tienen su equivalente, sin
-  mirar aún) y, opcional, `ui.print_to_pdf(h, path)` (`createPDF`). Que `window.print()` llame
-  a lo mismo queda fuera hasta ver si se puede sin delegados privados de WebKit. Impacto:
-  MEDIO, superficie nueva en `std/ui`.
-- **Elementos de la app en el menú contextual del sistema** (ray-sublime #615). Un menú
-  propio pierde Look Up, Translate, Writing Tools y Services; `popup_menu` no los trae.
-  Propuesta: `ui.context_menu_items(h, items: [MenuItem])`, que el host añade al final del
-  menú del webview y entrega por el evento `"menu"`. En macOS el gancho ya existe
-  (`willOpenMenu:withEvent:` de `RayWebView`, §547); faltan `ContextMenuRequested` de WebView2
-  y la señal `context-menu` de WebKitGTK. Impacto: MEDIO-ALTO, API nueva en tres plataformas.
-- **El menú sin «Reload» en Windows y Linux** (resto del #614). Sin caso medido en esas
-  plataformas; va con el punto anterior, que toca el mismo gancho.
+- **`ui.print` fuera de macOS y `ui.print_to_pdf`** (resto del #613). `ui.print(h)` y el
+  `window.print()` de la página están hechos en macOS (DESIGN §548). Falta mirar qué hace
+  `window.print()` en WebView2 y WebKitGTK (puede que ya imprima) y dar ahí `ui.print`
+  (`ShowPrintUI`, `webkit_print_operation_run_dialog`). `ui.print_to_pdf(h, path)` (`createPDF`
+  en WKWebView) exportaría sin pasar por el diálogo; el hallazgo lo daba como opcional.
+- **`ui.context_menu_items` en Windows y Linux** (resto del #615; hecho en macOS, DESIGN §548):
+  `ContextMenuRequested` de WebView2 y la señal `context-menu` de WebKitGTK. Con el mismo
+  gancho se quitaría «Reload» allí (resto del #614), que sigue sin caso medido.
+- **Elementos del menú contextual según dónde se hizo el clic.** Hoy son fijos por ventana y
+  hay que ponerlos antes del clic derecho. Que la página los decida en su `contextmenu`
+  pediría retener el menú hasta que conteste; sin caso todavía.
 - **Frecuencia de muestreo del dispositivo** (ray-daw #612). Cuando otra app deja el
   dispositivo a 44,1 kHz, la entrada de baja latencia de un programa a 48 kHz cae a bloques de
   ~11 ms. Propuesta: `audio.set_sample_rate(device_id, rate)`

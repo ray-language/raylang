@@ -25524,3 +25524,47 @@ estaban: el hallazgo se midió en macOS y no hay caso reproducido en los otros d
 
 La prueba (`context_menu_tests`, en el módulo `mac`) construye un NSMenu con esos
 identificadores y comprueba qué queda. Lo que no cubre es el clic derecho real sobre una ventana.
+
+## 548. `ui.print` y `ui.context_menu_items` en macOS (ray-minutauro #613, ray-sublime #615)
+
+**Imprimir (#613).** `window.print()` no hace nada en un WKWebView: WebKit se lo pasa a un
+delegado que la app no tiene. ray-minutauro acabó escribiendo su propio PDF. Dos piezas:
+
+- `ui.print(h)` entra por `__ui_window(h, "print", "")`, sin builtin nuevo. En macOS pide a
+  WKWebView su `printOperationWithPrintInfo:` (macOS 11+), le da a la vista de la operación el
+  marco del webview —sin marco sale en blanco— y la corre como hoja de la ventana. Vale para una
+  ventana y para una vista con página. Vuelve al pedirlo: lo que el usuario haga en la hoja no
+  es un evento.
+- `window.print()` de la página: el shim de macOS define `window.print` como un mensaje de
+  control (`SHIM_PRINT`, como los de arrastre y zoom), que el host atiende llamando a lo mismo.
+  Solo con el puente en el mundo de la página; con `bridge = "off"` no hay shim, y en modo
+  script el shim vive en otro mundo y no puede tocar el `window.print` de la página, así que
+  ahí el mensaje se descarta y solo imprime `ui.print`.
+
+No se hizo `ui.print_to_pdf` (el hallazgo lo daba como opcional; el diálogo ya guarda PDF) ni
+las otras plataformas, donde falta medir primero qué hace `window.print()`.
+
+**Elementos propios en el menú del sistema (#615).** ray-sublime quería las opciones de sus
+extensiones en el menú contextual del editor sin perder Look Up, Translate, Writing Tools y
+Services, que un menú propio no trae. `ui.context_menu_items(h, items)` guarda los elementos
+por ventana (o vista) y `willOpenMenu:withEvent:` de `RayWebView` —el gancho del §547— los
+añade al final del menú de WebKit, tras un separador si el menú traía algo. Se construyen con
+el mismo `make_item` y la misma acción que los demás menús, así que la elección llega como el
+evento `"menu"` y `set_menu_item` los alcanza por tag mientras el menú está abierto; los del
+clic anterior salen del registro al abrirse el siguiente.
+
+Los items viajan por el builtin de `popup_menu` con una marca como primer elemento
+(`\u{1}context`), igual que el punto de `popup_menu_at`. Un elemento apagado se queda además
+sin acción: si el menú de WebKit valida sus elementos por la acción, sigue apagado.
+
+**Por qué fijos y no por clic.** Lo natural sería que la página los decidiera en su
+`contextmenu`. Pero ese evento y el menú nativo van a la vez: un mensaje de la página al
+programa llega cuando el menú ya está abierto. Fijarlos antes cubre el caso del hallazgo (las
+opciones de las extensiones instaladas) sin retener el menú; lo otro queda en IDEAS.
+
+**Comprobado.** `context_menu_tests` añade elementos a un NSMenu real y mira orden, separador
+y acción. En headless, `tests/ui_cli.rs` cubre ambas funciones en la VM y el intérprete. En
+una ventana real, tanto `ui.print` como `window.print()` hacen aparecer una segunda ventana
+del proceso (la hoja, 780×281), contada con `CGWindowListCopyWindowInfo`. El clic derecho y la
+vista previa de la hoja los probó el usuario a mano con un programa de prueba (21 dic 2026): el
+menú sin «Reload», los elementos de la app tras los del sistema, el submenú y el evento `"menu"`.

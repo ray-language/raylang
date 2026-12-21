@@ -2880,3 +2880,38 @@ fn main() {
         assert_eq!(String::from_utf8_lossy(&out.stdout), format!("{gone}{gone}"), "{engine:?}\n{}", String::from_utf8_lossy(&out.stderr));
     }
 }
+
+/// ray-minutauro #613 y ray-sublime #615: `ui.print` y `ui.context_menu_items` — sin builtin
+/// nuevo; en headless dejan su traza y con la ventana cerrada son `Err`, en VM e intérprete.
+#[test]
+fn print_and_context_menu_items_trace_headless() {
+    let base = tmp("print_context_menu");
+    std::fs::write(
+        base.join("prog.ray"),
+        r#"import std/ui;
+fn main() {
+    let w = ui.open("t", "about:blank", 300, 200).unwrap();
+    print(ui.print(w));
+    print(ui.context_menu_items(w, [ui.item("a", "Alpha", ""), ui.submenu("More", [ui.item("b", "Beta", "")])]));
+    print(ui.context_menu_items(w, []));
+    print(ui.context_menu_items(w + 99, [ui.item("a", "Alpha", "")]));
+    let _ = close(w);
+    print(ui.print(w));
+    print(ui.context_menu_items(w, [ui.item("a", "Alpha", "")]));
+}
+"#,
+    )
+    .unwrap();
+    for engine in [&["run", "prog.ray"][..], &["run", "--interp", "prog.ray"][..]] {
+        let out = Command::new(env!("CARGO_BIN_EXE_ray")).args(engine).current_dir(&base).env("RAY_UI_BACKEND", "headless").env("RAY_UI_TRACE", "1").output().unwrap();
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(
+            String::from_utf8_lossy(&out.stdout),
+            "Result.Ok(0)\nResult.Ok(0)\nResult.Ok(0)\nResult.Err(ui: not an open window)\nResult.Err(ui: not an open window)\nResult.Err(ui: not an open window)\n",
+            "{engine:?}\n{err}"
+        );
+        for line in ["[ui] print 1\n", "[ui] context menu 1 items 2\n", "[ui] context menu 1 items 0\n"] {
+            assert!(err.contains(line), "{engine:?}: falta {line:?} en\n{err}");
+        }
+    }
+}

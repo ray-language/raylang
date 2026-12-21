@@ -265,6 +265,15 @@ pub fn context(w: int, has_file: bool) -> Result<int, string> {
 }
 ```
 
+A menu of your own replaces the system's. Over text, the webview's menu carries Look Up,
+Translate, Writing Tools and Services, and `popup_menu` loses them. To add items to that menu
+instead of replacing it, `ui.context_menu_items(w, items)`: they go at the end, below a
+separator, and the choice arrives as the same `"menu"` event. Set them before the right click;
+they stay until the next call (`[]` takes them out). macOS only for now; `Err` elsewhere.
+
+`ui.print(w)` opens the system's print dialog for the window's page, with "Save as PDF", and the
+page's `window.print()` does the same. Also macOS only for now.
+
 `ui.replace_menu(title, items)` rebuilds a whole menu, and `ui.submenu(title, items)` is an item
 that opens a submenu. Together they make the "Open Recent" of any document app, and `std/ui`
 keeps the list: `ui.note_recent(path)` every time you open or save, `ui.recent_documents()` to
@@ -580,4 +589,4 @@ subsystem out of a binary that opens no windows.
 
 The notes leave the device: a [**server-rendered site**](ssr.en.md).
 
-<!-- sync: sha256:8952ad3bbd6f -->
+<!-- sync: sha256:f3a2cd5184e7 -->

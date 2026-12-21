@@ -882,6 +882,47 @@ pub fn popup_menu_at(h: int, x: int, y: int, items: [MenuItem]) -> Result<int, s
     if (r[0] == "ok") { Result.Ok(0) } else { Result.Err(r[1]) }
 }
 
+/// Adds the app's own items to the context menu the WEBVIEW itself shows on a right click — the
+/// system's menu over text, with Look Up, Translate, Writing Tools, Spelling and Services
+/// (ray-sublime #615). A menu of your own (`popup_menu`, or one drawn in the page) replaces
+/// that menu and loses those entries; this keeps them and puts `items` after them, below a
+/// separator. `h` is a window or a view with a page. The choice arrives as the usual `"menu"`
+/// event with the item's tag. `[]` takes the items out again.
+///
+/// The items stay until the next call: set them BEFORE the right click (when the selection, the
+/// focused panel or the installed extensions change), not inside the page's `contextmenu`
+/// handler — the menu is already opening by then, and a message from the page would arrive too
+/// late. They show on every right click the page does not cancel with `preventDefault()`.
+/// Submenus, check marks and disabled items work as in `popup_menu`; a `shortcut` is shown and
+/// binds nothing here.
+///
+/// macOS only for now: `Err` on Linux, Windows, iOS and Android. Headless: `Ok`.
+///
+/// ```raylang
+/// let _ = ui.context_menu_items(w, [ui.item("color:convert", "Color: Convert at the Caret", "")]);
+/// ```
+pub fn context_menu_items(h: int, items: [MenuItem]) -> Result<int, string> {
+    var encoded: [string] = ["\u{1}context"];
+    encode_level(items, 0, encoded);
+    let r = __ui_popup_menu(h, encoded);
+    if (r[0] == "ok") { Result.Ok(0) } else { Result.Err(r[1]) }
+}
+
+/// Opens the system's print dialog for the page of the window `h`, or of a view with a page
+/// (ray-minutauro #613): the dialog with the printers, the page setup and "Save as PDF". It is
+/// a sheet of the window and this call returns as soon as it asks for it: what the user does
+/// there (print, save, cancel) is not reported. The page prints with its `@media print` styles.
+///
+/// The page's own `window.print()` opens the same dialog (the system webview ignores it
+/// otherwise); with `bridge = "off"` or `"script"` the page has no channel to the host and
+/// only this function prints.
+///
+/// macOS only for now: `Err` on Linux, Windows, iOS and Android. Headless: `Ok`, no effect.
+pub fn print(h: int) -> Result<int, string> {
+    let r = __ui_window(h, "print", "");
+    if (r[0] == "ok") { Result.Ok(0) } else { Result.Err(r[1]) }
+}
+
 /// The system navigation bar of a window (`nav_bar`): the `title`; `large_title` (iOS: the big
 /// title that shrinks as the page scrolls); `back` (shows the system's back button); the
 /// buttons on each side, as `MenuItem`s — one with an `icon` shows the icon, one without shows

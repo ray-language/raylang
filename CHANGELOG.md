@@ -6,6 +6,8 @@ Todas las versiones notables de raylang. El formato sigue el espíritu de
 
 ## Sin publicar
 
+## 1.27.138 — 2026-12-21
+
 - **`ui.print(h)`: el diálogo de impresión del sistema para la página de una ventana**
   (ray-minutauro #613, macOS). Abre la hoja de impresión, con «Guardar como PDF», sobre la
   ventana o sobre una vista con página. El `window.print()` de la página, que en la ventana

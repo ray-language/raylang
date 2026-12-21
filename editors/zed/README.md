@@ -40,6 +40,15 @@ la SPEC:
    npx tree-sitter query  ../zed-raylang/languages/raylang/highlights.scm prueba.ray
    ```
 
+   Para saber qué falta sin adivinar, pasa la gramática por todo el código del repo: ningún
+   archivo debe dar `ERROR` ni `MISSING`.
+
+   ```sh
+   find ~/Dev/Rayala/labs/raylang/{std,selfhost,examples,packages,benchmarks} -name '*.ray' \
+     -not -path '*/.ray-deps/*' > /tmp/ray-files.txt
+   npx tree-sitter parse --quiet --paths /tmp/ray-files.txt | grep -c 'ERROR\|MISSING'   # 0
+   ```
+
    (`tree-sitter` avisa de que no hay `parser directories` configurados: es inofensivo para
    `parse`/`query` dentro del directorio de la gramática.)
 
@@ -48,7 +57,7 @@ la SPEC:
 1. Commit y push en `tree-sitter-raylang` (incluye `src/parser.c` generado: Zed compila desde el
    repo, sin `npm`). Anota el sha.
 2. En `zed-raylang/extension.toml`: `rev = "<sha>"` bajo `[grammars.raylang]` y sube `version`
-   (semver propio de la extensión: 0.1.2 = gramática de raylang 1.20.0). Commit y push.
+   (semver propio de la extensión: 0.1.3 = gramática de raylang 1.27.138). Commit y push.
 3. Registro: en el clon del fork, `git -C extensions/raylang fetch origin <sha-de-zed-raylang> &&
    git -C extensions/raylang checkout <sha>`, sube `version` en la entrada `[raylang]` de
    `extensions.toml`, commit `Update raylang extension to vX.Y.Z` y push a la rama `add-raylang`:
@@ -69,6 +78,11 @@ Es un push a repos ajenos a este: al hacerlo desde una sesión automatizada, avi
 - 0.1.0 (ago 2026): primera versión; PR #7361 al registro.
 - 0.1.1 (12 sep 2026): sufijos `u8`/`u32`/`u64` en los literales enteros.
 - 0.1.2 (12 sep 2026): `break`/`continue` como sentencias; `///` como comentario de documentación.
+- 0.1.3 (21 dic 2026): la gramática al día con raylang 1.27.138. Brazos de `match` con `return`,
+  `break`, `continue` o una asignación; patrones literales y de tupla; `while let`; alias `type`;
+  etiquetas de bucle; `_` entre dígitos; supertraits y bounds con argumentos; `extern` con nombres
+  por plataforma; `import opaque`. Antes de esta versión, 30 de los 401 archivos `.ray` del repo
+  salían con errores de parseo; ahora ninguno.
 
 ## Icono de archivo `.ray` (sep 2026)
 

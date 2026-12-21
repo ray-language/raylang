@@ -2739,6 +2739,15 @@ fn check_ufcs(
                 );
             },
         }
+    } else if (bare_fn_rejects(c, name, recv_ty)) {
+        // rayq #605: el nombre pelado existe pero su primer parámetro no admite al receptor, y el
+        // módulo que declara el tipo del receptor tiene una función pública que sí: gana esa.
+        match (type_module_fn(c, name, recv_ty)) {
+            Option.Some(t) => {
+                target = t;
+            },
+            Option.None => { },
+        }
     }
     var all: [Expr] = [];
     all.push(obj);
@@ -2794,6 +2803,32 @@ fn type_module_fn(c: Checker, name: string, recv_ty: Type) -> Option<string> {
             }
         },
         Option.None => Option.None,
+    }
+}
+
+// rayq #605: ¿`name` es una función de nombre pelado (ni builtin ni local) cuyo primer parámetro
+// NO admite un receptor de tipo `recv_ty`? Espejo de `bare_fn_admits` en Rust, negado.
+fn bare_fn_rejects(c: Checker, name: string, recv_ty: Type) -> bool {
+    if (is_known_builtin(name)) {
+        return false;
+    }
+    match (lookup(c, name)) {
+        Option.Some(_) => {
+            return false;
+        },
+        Option.None => { },
+    }
+    match (get(c.funcs, name)) {
+        Option.Some(sig) => {
+            if (sig.params.len() == 0) {
+                return true;
+            }
+            match (unify(sig.params[0], recv_ty, Map.new(), sig.type_params)) {
+                Result.Ok(_) => false,
+                Result.Err(_) => true,
+            }
+        },
+        Option.None => false,
     }
 }
 

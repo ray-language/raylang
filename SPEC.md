@@ -501,7 +501,9 @@ receptor participa en la inferencia de genéricos), (5) **UFCS dirigido por el t
 parámetro admite el receptor, la llamada es `M.f(recv, args)` — sin importar `f` por nombre
 (`import M;` basta; el tipo dice dónde mirar, como un método inherente). No aplica a tipos del
 prelude (`Option`, `Result`, `Map`…) ni a primitivos, ni alcanza funciones privadas de `M`; una
-función libre en el ámbito con ese nombre (paso 4) sigue ganando. Si `M` es interno a una
+función libre en el ámbito con ese nombre (paso 4) sigue ganando **si su primer parámetro admite
+el receptor**; si no lo admite —el `get` de `Map` del prelude ante un `Deque`— gana `M.f`
+(rayq #605; un builtin o un local de tipo función ganan siempre, como en el paso 4). Si `M` es interno a una
 **cápsula** y la llamada está FUERA de ella, el paso 5 mira la cara pública de la cápsula (la más
 externa que contiene al tipo y no a la llamada): alcanza lo que la fachada declara o reexporta y
 nada más — los `pub` de un módulo interno son públicos dentro de su cápsula, no fuera. Lo mismo rige el paso 3: el método de un **trait declarado dentro de una cápsula que su fachada no exporta** no se alcanza desde fuera de ella (el de un trait que la fachada exporta, o de un trait de fuera de la cápsula, sí). Todo se resuelve

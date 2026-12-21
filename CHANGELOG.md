@@ -20,6 +20,16 @@ Todas las versiones notables de raylang. El formato sigue el espíritu de
 - **Documentación de `std/audio`**: la referencia dice que una entrada de baja latencia cae a
   bloques del ciclo del dispositivo cuando este va a otra frecuencia que la pedida (ray-daw #612).
 
+- **`d.get(i)` sobre un `Deque` ya no choca con el `get` de `Map`** (rayq #605). Una llamada en
+  estilo método cuyo nombre coincide con una función del prelude que no admite al receptor
+  resuelve ahora a la función pública del módulo que declara el tipo (`deque.get`), como ya
+  hacían `push_back` y `peek_front`. Antes era un error de tipos. SPEC §6.3.
+
+- **Binario nativo: un `match` sobre un enum cuyo payload es un `Map` o un arreglo ya tipa**
+  (rayq #604). `match (j) { Json.JObject(m) => m.keys(), _ => [] }` dejaba la función como un
+  stub (`could not infer the type of the match`), y con `--no-stubs` el build se negaba; en la
+  VM corría bien.
+
 - **macOS: el menú contextual del webview ya no ofrece «Reload»** (ray-sublime #614). El clic
   derecho sobre una zona de la página sin menú propio abría el menú de WebKit con «Reload» (y
   «Back» y «Forward» si había historial), que recargaba la página entera de la app y descartaba

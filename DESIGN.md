@@ -25568,3 +25568,29 @@ una ventana real, tanto `ui.print` como `window.print()` hacen aparecer una segu
 del proceso (la hoja, 780×281), contada con `CGWindowListCopyWindowInfo`. El clic derecho y la
 vista previa de la hoja los probó el usuario a mano con un programa de prueba (21 dic 2026): el
 menú sin «Reload», los elementos de la app tras los del sistema, el submenú y el evento `"menu"`.
+
+## 549. Dos fallos de rayq sobre la 1.27.134: `d.get(i)` de un `Deque` y un `match` sin tipo en nativo (rayq #604, #605)
+
+**#605, `d.get(i)` resolvía al `get` de `Map`.** El orden de `recv.f(args)` (SPEC §6.3) pone la
+función libre de nombre pelado (paso 4) antes que la función pública del módulo que declara el
+tipo del receptor (paso 5). `push_back` y `peek_front` no existen en el prelude y llegaban al
+paso 5; `get` sí existe, para `Map`, y ganaba aunque su primer parámetro no admitiera un
+`Deque`: error de tipos en una llamada que la documentación del módulo da por buena.
+
+El cambio: si el nombre pelado es visible pero su primer parámetro no admite al receptor
+(`bare_fn_admits`, la misma sonda de unificación que usa `type_module_fn`), y el paso 5 tiene
+candidata, gana la del tipo. Un builtin y un local de tipo función siguen ganando siempre, y la
+función propia del módulo del sitio también. Solo cambia programas que antes no compilaban. El
+espejo auto-alojado lleva la misma regla (`bare_fn_rejects` en `selfhost/checker.ray`).
+
+**#604, `match` sin tipo en el nativo.** El hallazgo lo leía como «el `match` no mira la rama
+hermana para tipar `[]`». La traza (`RAYLANG_TRANSPILE_DEBUG`) dice otra cosa: la rama que
+falla es la primera, `m.keys()`, con `keys on Struct("Map", …) is not supported`. Los tipos
+del payload de una variante se guardan crudos del AST, y `pattern_binding_types` se los daba
+así a los bindings del patrón: un `Map<string, Json>` llegaba como `Struct("Map")`, que
+`keys` no reconoce. Como la otra rama es un `[]` sin contexto, ninguna tipaba. Ahora el
+payload se normaliza, como ya hacía el acceso a campo de struct. Con `if` funcionaba porque
+ahí el `Map` no salía de un patrón.
+
+Pruebas en `tests/rayq_1_27_134_cli.rs`: los dos repros del hallazgo en la VM, el intérprete y
+el nativo, más un `Map` cuyo `get` sigue yendo al prelude.

@@ -3196,7 +3196,10 @@ impl Transpiler {
                         .and_then(|m| m.get(variant))
                         .map(|raw| {
                             let subst = enum_subst(&self.enum_tparams, enum_name, &expected);
-                            raw.iter().map(|p| subst_type(p, &subst)).collect()
+                            // rayq #604: el payload llega CRUDO del AST (`Map<string, Json>` como
+                            // `Struct("Map", …)`); sin normalizar, `m.keys()` sobre el binding no
+                            // tipaba y el match entero quedaba sin tipo.
+                            raw.iter().map(|p| subst_type(&normalize_type(p), &subst)).collect()
                         }),
                     _ => None,
                 };

@@ -3911,10 +3911,21 @@ impl Checker {
         // resuelve al alias `nombre#prelude`, M298.)
         let bare_visible = self.functions.contains_key(name)
             && (self.current_fn_is_root || !self.is_root_user_fn(name) || self.overridden_prelude.contains(name));
+        // rayq #605: el nombre pelado existe (el `get` de `Map` del prelude) pero su primer
+        // parámetro no admite al receptor, y el módulo que declara el tipo del receptor tiene una
+        // función pública con ese nombre que sí (`deque::get`): gana esa. Antes el pelado tapaba
+        // a la del tipo solo por llamarse igual, y la llamada era un error de tipos.
+        let by_type_over_bare = if bare_visible && !self.bare_fn_admits(name, recv_ty) {
+            self.type_module_fn(name, recv_ty, line)
+        } else {
+            None
+        };
         let target = if crate::builtins::is_builtin(name) || local_is_fn {
             name.to_string()
         } else if let Some(local) = self.module_local_fn(name, line, recv_ty) {
             local
+        } else if let Some(by_type) = by_type_over_bare {
+            by_type
         } else if bare_visible {
             // M298 (findings 1.27.11 #36): el override de la raíz es LÉXICO también aquí — un
             // `headers.get(k)` en un módulo/paquete va al alias `get#prelude`, como la llamada
@@ -4107,6 +4118,14 @@ impl Checker {
         }
         let Some((prefix, _)) = trait_name.rsplit_once("::") else { return false };
         self.capsule_boundary(prefix, line).is_some_and(|capsule| !self.capsule_types.get(capsule).is_some_and(|t| t.contains(trait_name)))
+    }
+
+    /// ¿El primer parámetro de la función de nombre pelado `name` admite un receptor de tipo
+    /// `recv_ty`? (sonda de unificación, como la de `type_module_fn`).
+    fn bare_fn_admits(&self, name: &str, recv_ty: &Type) -> bool {
+        let Some(first) = self.functions.get(name).and_then(|sig| sig.params.first()) else { return false };
+        let mut sigma: HashMap<String, Type> = HashMap::new();
+        unify(first, recv_ty, &mut sigma).is_ok()
     }
 
     fn type_module_fn(&self, name: &str, recv_ty: &Type, line: usize) -> Option<String> {

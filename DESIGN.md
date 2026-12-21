@@ -25565,5 +25565,6 @@ opciones de las extensiones instaladas) sin retener el menú; lo otro queda en I
 **Comprobado.** `context_menu_tests` añade elementos a un NSMenu real y mira orden, separador
 y acción. En headless, `tests/ui_cli.rs` cubre ambas funciones en la VM y el intérprete. En
 una ventana real, tanto `ui.print` como `window.print()` hacen aparecer una segunda ventana
-del proceso (la hoja, 780×281), contada con `CGWindowListCopyWindowInfo`. Sin ver: el contenido
-de la hoja y el clic derecho.
+del proceso (la hoja, 780×281), contada con `CGWindowListCopyWindowInfo`. El clic derecho y la
+vista previa de la hoja los probó el usuario a mano con un programa de prueba (21 dic 2026): el
+menú sin «Reload», los elementos de la app tras los del sistema, el submenú y el evento `"menu"`.

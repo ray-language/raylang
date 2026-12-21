@@ -6,10 +6,19 @@ Todas las versiones notables de raylang. El formato sigue el espíritu de
 
 ## Sin publicar
 
-- **Documentación de `std/ui` y `std/audio`**: la referencia dice que `window.print()` no abre
-  nada en la ventana nativa de macOS y que aún no hay `ui.print` (ray-minutauro #613), y que una
-  entrada de baja latencia cae a bloques del ciclo del dispositivo cuando este va a otra
-  frecuencia que la pedida (ray-daw #612).
+- **`ui.print(h)`: el diálogo de impresión del sistema para la página de una ventana**
+  (ray-minutauro #613, macOS). Abre la hoja de impresión, con «Guardar como PDF», sobre la
+  ventana o sobre una vista con página. El `window.print()` de la página, que en la ventana
+  nativa no hacía nada, abre ahora el mismo diálogo. En Linux, Windows y el teléfono `ui.print`
+  da `Err` por ahora.
+
+- **`ui.context_menu_items(h, items)`: elementos de la app en el menú contextual del sistema**
+  (ray-sublime #615, macOS). Añade tus elementos al final del menú propio del webview, el que
+  trae Look Up, Translate, Writing Tools y Services, en vez de sustituirlo por uno tuyo. La
+  elección llega como el evento `"menu"`. En Linux, Windows y el teléfono da `Err` por ahora.
+
+- **Documentación de `std/audio`**: la referencia dice que una entrada de baja latencia cae a
+  bloques del ciclo del dispositivo cuando este va a otra frecuencia que la pedida (ray-daw #612).
 
 - **macOS: el menú contextual del webview ya no ofrece «Reload»** (ray-sublime #614). El clic
   derecho sobre una zona de la página sin menú propio abría el menú de WebKit con «Reload» (y

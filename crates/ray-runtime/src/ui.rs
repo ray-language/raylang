@@ -112,6 +112,10 @@ pub(crate) const RAY_JS_SHIM: &str = r#"(function(){var p={},n=0;function e(t){r
 /// del sistema, para las ventanas `full_content`/`borderless` donde la página la sustituye.
 pub(crate) const SHIM_DRAG: &str = "\u{1}drag";
 pub(crate) const SHIM_ZOOM: &str = "\u{1}zoom";
+/// ray-minutauro #613: `window.print()` de la página, que WKWebView no atiende por sí solo: el
+/// shim de macOS lo manda por el canal y el host abre el diálogo de impresión de esa página.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub(crate) const SHIM_PRINT: &str = "\u{1}print";
 
 /// M225: el literal JS de `s` (entre comillas dobles), escapado en UNA pasada — `\\`, `"`,
 /// `\n`, `\r`, NUL (el NSString nace de un C-string) y los separadores U+2028/U+2029 que JS
@@ -840,7 +844,7 @@ fn injects_shim(id: i64) -> bool {
 /// comparte (`data-ray-drag` y un `mousedown` sintético): ahí se descartan siempre.
 #[allow(dead_code)] // en headless nadie recibe del canal nativo
 fn drops_page_message(id: i64, body: &str) -> bool {
-    if in_script_world(id) && (body == SHIM_DRAG || body == SHIM_ZOOM) {
+    if in_script_world(id) && (body == SHIM_DRAG || body == SHIM_ZOOM || body == SHIM_PRINT) {
         return true;
     }
     accepted_page_message(id, body).is_none()
@@ -1013,6 +1017,13 @@ fn mark_closed(id: i64) {
             }
         }
         drop(map);
+        {
+            let mut items = context_items().lock().unwrap();
+            items.remove(&id);
+            for v in &views {
+                items.remove(v);
+            }
+        }
         for v in views {
             push_event("closed", v, "");
         }
@@ -4253,6 +4264,88 @@ fn tab_bar_op(id: i64, op: &str, arg: &str) -> Result<(), String> {
 /// y los de las alertas; Android: la pestaña elegida). `""` = el de `[app] accent`, o el del sistema. En escritorio no
 /// hay nada que teñir: `Ok` sin efecto, para que la página lo llame sin mirar dónde corre —
 /// también con la ventana `0`, que ahí no es ninguna.
+/// ray-minutauro #613: abre el diálogo de impresión del sistema para la página de la ventana (o
+/// de la vista) `id`. Vuelve en cuanto lo pide: el diálogo es una hoja de la ventana y lo que
+/// el usuario haga en él (imprimir, guardar como PDF, cancelar) no llega al programa.
+fn print_op(id: i64) -> Result<(), String> {
+    let map = windows().lock().unwrap();
+    let state = match map.get(&id) {
+        Some(state) if !state.closed => state,
+        _ => return Err("ui: not an open window".to_string()),
+    };
+    if matches!(state.win, Win::View { has_page: false, .. }) {
+        return Err("ui: this view has no page to print".to_string());
+    }
+    if matches!(state.win, Win::Headless { .. }) || headless() {
+        if ui_trace() {
+            eprintln!("[ui] print {id}");
+        }
+        return Ok(());
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let webview = match &state.win {
+            Win::Mac { webview, .. } => Some(*webview),
+            Win::View { mac: Some(handles), .. } => Some(handles.webview),
+            _ => None,
+        };
+        if let Some(webview) = webview {
+            drop(map);
+            mac::print_page(webview);
+            return Ok(());
+        }
+    }
+    Err("ui: printing a window's page is not available on this platform yet (macOS only)".to_string())
+}
+
+/// ray-sublime #615: los elementos que la app añade al menú contextual PROPIO del webview de
+/// cada ventana o vista (el del sistema: Look Up, Translate, Services…), por id.
+fn context_items() -> &'static Mutex<HashMap<i64, Vec<MenuItemSpec>>> {
+    static ITEMS: OnceLock<Mutex<HashMap<i64, Vec<MenuItemSpec>>>> = OnceLock::new();
+    ITEMS.get_or_init(Default::default)
+}
+
+/// `ui.context_menu_items` manda sus items por el builtin de `popup_menu`, con esta marca como
+/// primer elemento, para no necesitar otro builtin (como `POPUP_AT`).
+const CONTEXT_ITEMS: &str = "\u{1}context";
+
+/// ray-sublime #615: fija los elementos que el host añade al final del menú contextual del
+/// webview de `id` desde el siguiente clic derecho (vacío = ninguno). La elección llega como el
+/// evento `"menu"` de siempre.
+fn set_context_items(id: i64, items: &[String]) -> Result<(), String> {
+    let decoded = decode_items(items)?;
+    let map = windows().lock().unwrap();
+    let state = match map.get(&id) {
+        Some(state) if !state.closed => state,
+        _ => return Err("ui: not an open window".to_string()),
+    };
+    if matches!(state.win, Win::View { has_page: false, .. }) {
+        return Err("ui: this view has no page, so it has no context menu".to_string());
+    }
+    let table_top = matches!(state.win, Win::Headless { .. }) || headless();
+    #[cfg(target_os = "macos")]
+    let native = matches!(state.win, Win::Mac { .. } | Win::View { mac: Some(_), .. });
+    #[cfg(not(target_os = "macos"))]
+    let native = false;
+    drop(map);
+    if !table_top && !native {
+        return Err("ui: adding items to the webview's own context menu is not available on this platform yet (macOS only)".to_string());
+    }
+    if table_top {
+        headless_menu_tags().lock().unwrap().extend(MenuItemSpec::tags(&decoded));
+        if ui_trace() {
+            eprintln!("[ui] context menu {id} items {}", decoded.len());
+        }
+    }
+    let mut all = context_items().lock().unwrap();
+    if decoded.is_empty() {
+        all.remove(&id);
+    } else {
+        all.insert(id, decoded);
+    }
+    Ok(())
+}
+
 fn accent_op(id: i64, arg: &str) -> Result<(), String> {
     let id = shell_window_alias(id);
     // ray-elements #546: cualquier color CSS; al shell le llega ya como `#rrggbb`.
@@ -4340,6 +4433,10 @@ fn share_op(id: i64, arg: &str) -> Result<(), String> {
 }
 
 pub fn window_op(id: i64, op: &str, arg: &str) -> Result<(), String> {
+    // ray-minutauro #613: imprimir vale para una ventana y para una vista con página.
+    if op == "print" {
+        return print_op(id);
+    }
     // ray-surf #550: una vista tiene sus propias órdenes.
     if let Some(done) = view_op(id, op, arg) {
         return done;
@@ -4737,6 +4834,10 @@ fn nav_bar_op(id: i64, op: &str, arg: &str) -> Result<(), String> {
 /// manda un `"message"` y el programa responde con `popup_menu`. `Err` con ventana
 /// cerrada/desconocida o item inválido. Headless: registra los tags + traza.
 pub fn popup_menu(id: i64, items: &[String]) -> Result<(), String> {
+    // ray-sublime #615: no abre nada: fija los elementos del menú contextual del webview.
+    if items.first().is_some_and(|first| first == CONTEXT_ITEMS) {
+        return set_context_items(id, &items[1..]);
+    }
     let id = shell_window_alias(id); // 0 = la ventana del shell móvil, como en `eval_js`
     // ray-elements #519: el punto de `popup_menu_at`, en coordenadas de la página.
     let (point, items) = match items.first().and_then(|first| first.strip_prefix(POPUP_AT)) {
@@ -6965,10 +7066,118 @@ mod mac {
             let sup = ObjcSuper { receiver: this, class: cls(b"WKWebView\0") };
             let call: unsafe extern "C" fn(*const ObjcSuper, Sel, Id, Id) = std::mem::transmute(objc_msgSendSuper as unsafe extern "C" fn() as *const c_void);
             call(&sup, cmd, menu, event);
-            if !menu.is_null() {
-                strip_navigation_items(menu);
+            if menu.is_null() {
+                return;
+            }
+            strip_navigation_items(menu);
+            // ray-sublime #615: los elementos de la app, al final del menú del sistema.
+            let id = {
+                let map = super::windows().lock().unwrap();
+                map.iter().find_map(|(id, w)| match &w.win {
+                    Win::Mac { webview, .. } if *webview == this as usize && !w.closed => Some(*id),
+                    Win::View { mac: Some(handles), .. } if handles.webview == this as usize && !w.closed => Some(*id),
+                    _ => None,
+                })
+            };
+            let specs = id.and_then(|id| super::context_items().lock().unwrap().get(&id).cloned()).unwrap_or_default();
+            append_context_items(menu, &specs);
+        }
+    }
+
+    /// Añade a `menu` (el contextual del webview, a punto de abrirse) los elementos de la app,
+    /// tras un separador si el menú traía algo. Los del clic anterior salen del registro por
+    /// tag: su menú ya se cerró.
+    unsafe fn append_context_items(menu: Id, specs: &[super::MenuItemSpec]) {
+        static PREVIOUS: std::sync::Mutex<Vec<usize>> = std::sync::Mutex::new(Vec::new());
+        let mut previous = PREVIOUS.lock().unwrap();
+        if !previous.is_empty() {
+            let mut reg = items_by_tag().lock().unwrap();
+            for v in reg.values_mut() {
+                v.retain(|p| !previous.contains(p));
+            }
+            reg.retain(|_, v| !v.is_empty());
+            previous.clear();
+        }
+        if specs.is_empty() {
+            return;
+        }
+        // SAFETY: `menu` es un NSMenu vivo en el hilo principal; mensajes estándar de AppKit.
+        unsafe {
+            let count: MsgI64 = std::mem::transmute(msg_send());
+            let get: MsgId = std::mem::transmute(msg_send());
+            let add: MsgVoidId = std::mem::transmute(msg_send());
+            let submenu_of: MsgId = std::mem::transmute(msg_send());
+            let set_action: unsafe extern "C" fn(Id, Sel, Sel) = std::mem::transmute(msg_send());
+            if count(menu, sel(b"numberOfItems\0")) > 0 {
+                add(menu, sel(b"addItem:\0"), get(cls(b"NSMenuItem\0"), sel(b"separatorItem\0")));
+            }
+            let target = menu_target();
+            for spec in specs {
+                let item = make_item(target, spec, sel(b"rayMenuAction:\0"));
+                // El menú de WebKit puede validar sus elementos por la acción: sin acción, un
+                // elemento apagado queda apagado valide o no.
+                if !spec.enabled && !spec.submenu {
+                    set_action(item, sel(b"setAction:\0"), std::ptr::null_mut());
+                }
+                add(menu, sel(b"addItem:\0"), item);
+                previous.push(item as usize);
+                let sub = submenu_of(item, sel(b"submenu\0"));
+                if !sub.is_null() {
+                    collect_items(sub, &mut previous);
+                }
             }
         }
+    }
+
+    /// ray-minutauro #613: el diálogo de impresión del sistema para la página de `webview`, como
+    /// hoja de su ventana. WKWebView da la operación (macOS 11+); la vista de la operación
+    /// necesita un marco o sale en blanco.
+    pub(super) fn print_page(webview: usize) {
+        on_main(move || {
+            // SAFETY: mensajes estándar de AppKit/WebKit en el hilo principal; el webview se
+            // comprueba vivo por su fila antes de tocarlo.
+            unsafe {
+                let alive = super::windows().lock().unwrap().values().any(|w| {
+                    !w.closed
+                        && match &w.win {
+                            Win::Mac { webview: wv, .. } => *wv == webview,
+                            Win::View { mac: Some(handles), .. } => handles.webview == webview,
+                            _ => false,
+                        }
+                });
+                if !alive {
+                    return;
+                }
+                let wv = webview as Id;
+                let get: MsgId = std::mem::transmute(msg_send());
+                let get_with: MsgIdId = std::mem::transmute(msg_send());
+                let responds: MsgBoolSel = std::mem::transmute(msg_send());
+                let rect_of: MsgRect = std::mem::transmute(msg_send());
+                let set_frame: unsafe extern "C" fn(Id, Sel, CGRect) = std::mem::transmute(msg_send());
+                let run: unsafe extern "C" fn(Id, Sel, Id, Id, Sel, *mut c_void) = std::mem::transmute(msg_send());
+                let window = get(wv, sel(b"window\0"));
+                if window.is_null() || responds(wv, sel(b"respondsToSelector:\0"), sel(b"printOperationWithPrintInfo:\0")) == 0 {
+                    return;
+                }
+                let info = get(cls(b"NSPrintInfo\0"), sel(b"sharedPrintInfo\0"));
+                let operation = get_with(wv, sel(b"printOperationWithPrintInfo:\0"), info);
+                if operation.is_null() {
+                    return;
+                }
+                let view = get(operation, sel(b"view\0"));
+                if !view.is_null() {
+                    set_frame(view, sel(b"setFrame:\0"), rect_of(wv, sel(b"bounds\0")));
+                }
+                run(
+                    operation,
+                    sel(b"runOperationModalForWindow:delegate:didRunSelector:contextInfo:\0"),
+                    window,
+                    std::ptr::null_mut(),
+                    std::ptr::null_mut(),
+                    std::ptr::null_mut(),
+                );
+            }
+        });
     }
 
     /// Quita de `menu` los elementos de navegación de WebKit y los separadores que dejan sueltos.
@@ -7119,6 +7328,63 @@ mod mac {
             );
             let untouched = ["WKMenuItemIdentifierCopy", "-", "WKMenuItemIdentifierPaste"];
             assert_eq!(left(&untouched), untouched);
+        }
+
+        /// ray-sublime #615: los elementos de la app van al final del menú del webview, tras un
+        /// separador solo si el menú traía algo; uno apagado queda sin acción.
+        #[test]
+        fn the_app_items_go_after_the_system_ones() {
+            let spec = |tag: &str, label: &str, enabled: bool| super::super::MenuItemSpec {
+                tag: tag.to_string(),
+                label: label.to_string(),
+                shortcut: String::new(),
+                icon: String::new(),
+                enabled,
+                checked: false,
+                submenu: false,
+                children: Vec::new(),
+                shortcut_label: String::new(),
+            };
+            // SAFETY: NSMenus construidos aquí, sin mostrarlos; mensajes estándar de AppKit.
+            unsafe {
+                let new: MsgId = std::mem::transmute(msg_send());
+                let add: MsgVoidId = std::mem::transmute(msg_send());
+                let set: MsgVoidId = std::mem::transmute(msg_send());
+                let count: MsgI64 = std::mem::transmute(msg_send());
+                let item_at: MsgIdI64 = std::mem::transmute(msg_send());
+                let get: MsgId = std::mem::transmute(msg_send());
+                let is: MsgBool = std::mem::transmute(msg_send());
+                let utf8: MsgCStr = std::mem::transmute(msg_send());
+                let action: unsafe extern "C" fn(Id, Sel) -> Sel = std::mem::transmute(msg_send());
+                let titles = |menu: Id| -> Vec<String> {
+                    (0..count(menu, sel(b"numberOfItems\0")))
+                        .map(|i| {
+                            let item = item_at(menu, sel(b"itemAtIndex:\0"), i);
+                            if is(item, sel(b"isSeparatorItem\0")) != 0 {
+                                return "-".to_string();
+                            }
+                            std::ffi::CStr::from_ptr(utf8(get(item, sel(b"title\0")), sel(b"UTF8String\0"))).to_string_lossy().into_owned()
+                        })
+                        .collect()
+                };
+                let specs = [spec("convert", "Convert", true), spec("off", "Unavailable", false)];
+                let system = new(cls(b"NSMenu\0"), sel(b"new\0"));
+                let look_up = new(cls(b"NSMenuItem\0"), sel(b"new\0"));
+                set(look_up, sel(b"setTitle:\0"), nsstring("Look Up"));
+                add(system, sel(b"addItem:\0"), look_up);
+                append_context_items(system, &specs);
+                assert_eq!(titles(system), ["Look Up", "-", "Convert", "Unavailable"]);
+                assert!(!action(item_at(system, sel(b"itemAtIndex:\0"), 2), sel(b"action\0")).is_null());
+                assert!(action(item_at(system, sel(b"itemAtIndex:\0"), 3), sel(b"action\0")).is_null());
+                // Un menú que se quedó vacío (solo traía «Reload») no gana un separador suelto.
+                let empty = new(cls(b"NSMenu\0"), sel(b"new\0"));
+                append_context_items(empty, &specs);
+                assert_eq!(titles(empty), ["Convert", "Unavailable"]);
+                // Sin elementos de la app el menú queda como estaba.
+                let plain = new(cls(b"NSMenu\0"), sel(b"new\0"));
+                append_context_items(plain, &[]);
+                assert!(titles(plain).is_empty());
+            }
         }
     }
 
@@ -7610,6 +7876,10 @@ mod mac {
                 // ray-surf #551: y en modo script, lo que no venga firmado.
                 // Sin fila (la ventana ya se cerró) tampoco se atiende nada.
                 if found.is_none_or(|id| super::drops_page_message(id, &body)) {
+                    return;
+                }
+                if body == super::SHIM_PRINT {
+                    print_page(wv as usize);
                     return;
                 }
                 if body == super::SHIM_DRAG || body == super::SHIM_ZOOM {
@@ -9252,7 +9522,13 @@ mod mac {
                 } else {
                     super::RAY_JS_SHIM.to_string()
                 };
-                let shim_src = if world.is_null() { shim_src } else { super::script_world_shim(&shim_src) };
+                // ray-minutauro #613: `window.print()` no hace nada en WKWebView; con el puente
+                // en el mundo de la página pasa por el canal y abre el diálogo del sistema.
+                let shim_src = if world.is_null() {
+                    format!("{shim_src}window.print=function(){{window.webkit.messageHandlers.ray.postMessage(\"\\u0001print\")}};")
+                } else {
+                    super::script_world_shim(&shim_src)
+                };
                 let script = init_script(
                     alloc(cls(b"WKUserScript\0"), sel(b"alloc\0")),
                     nsstring(&shim_src),

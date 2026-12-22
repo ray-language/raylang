@@ -519,3 +519,64 @@ fn underruns_are_counted_and_traced_by_the_null_sink_on_all_three_engines() {
         assert!(err.contains(TRACE), "nativo: la traza del sumidero nulo: {err}");
     }
 }
+
+/// ray-daw #612: `audio.set_sample_rate` fija la frecuencia nominal de un dispositivo y
+/// `devices()` la refleja. Con dispositivos de prueba no toca nada de la máquina.
+const SET_SAMPLE_RATE_PROG: &str = r#"import std/audio;
+
+fn rate_of(id: string) -> int {
+    for d in audio.devices() {
+        if (d.id == id) {
+            return d.sample_rate;
+        }
+    }
+    0
+}
+
+fn main() {
+    print("start: ${rate_of("mic")} ${rate_of("desk")}");
+    print("set: ${audio.set_sample_rate("mic", 44100)}");
+    print("after: ${rate_of("mic")} ${rate_of("desk")}");
+    print("default: ${audio.set_sample_rate("", 96000)} ${rate_of("desk")}");
+    print("unsupported: ${audio.set_sample_rate("mic", 22050)}");
+    print("unknown: ${audio.set_sample_rate("nope", 48000)}");
+    print("range: ${audio.set_sample_rate("mic", 100)}");
+}
+"#;
+
+#[test]
+fn set_sample_rate_sets_a_test_device_and_devices_reports_it_on_all_three_engines() {
+    const WANT: &str = "start: 48000 48000\n\
+        set: Result.Ok(44100)\n\
+        after: 44100 48000\n\
+        default: Result.Ok(96000) 96000\n\
+        unsupported: Result.Err(audio: the device does not support 22050 Hz (it supports: 44100, 48000, 88200, 96000))\n\
+        unknown: Result.Err(audio: no device with id 'nope' (was it disconnected?); list them with audio.devices())\n\
+        range: Result.Err(audio: sample rate 100 out of range (8000–768000))\n";
+    let base = tmp("set_sample_rate");
+    std::fs::write(base.join("prog.ray"), SET_SAMPLE_RATE_PROG).unwrap();
+    let run = |cmd: &mut Command| {
+        let out = cmd
+            .env("RAY_AUDIO_SINK", "null")
+            .env("RAY_AUDIO_DEVICES", "desk,mic")
+            .stdin(std::process::Stdio::null())
+            .output()
+            .expect("corre");
+        (String::from_utf8_lossy(&out.stdout).into_owned(), String::from_utf8_lossy(&out.stderr).into_owned())
+    };
+    for engine in ["--vm", "--interp"] {
+        let (out, err) = run(Command::new(env!("CARGO_BIN_EXE_ray")).args([engine, "prog.ray"]).current_dir(&base));
+        assert_eq!(out, WANT, "{engine}: {err}");
+    }
+    if Command::new("rustc").arg("--version").output().map(|o| o.status.success()).unwrap_or(false) {
+        let bin = base.join(format!("prog_bin{}", std::env::consts::EXE_SUFFIX));
+        let st = Command::new(env!("CARGO_BIN_EXE_ray"))
+            .args(["build", "prog.ray", "--native", "-o", bin.to_str().unwrap()])
+            .current_dir(&base)
+            .output()
+            .expect("native build");
+        assert!(st.status.success(), "build --native ok\n{}", String::from_utf8_lossy(&st.stderr));
+        let (out, err) = run(&mut Command::new(&bin));
+        assert_eq!(out, WANT, "nativo ≡ VM: {err}");
+    }
+}

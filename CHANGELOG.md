@@ -6,6 +6,13 @@ Todas las versiones notables de raylang. El formato sigue el espíritu de
 
 ## Sin publicar
 
+- **`audio.set_sample_rate(device, sample_rate)`** (ray-daw #612): fija la frecuencia nominal de
+  un dispositivo de audio y devuelve la que quedó, como hace un DAW al abrirlo. Sirve para que la
+  baja latencia no se pierda cuando otra app deja el dispositivo a otra frecuencia (a 44,1 kHz un
+  programa a 48 kHz pasaba a bloques de ~11 ms). Es el ajuste del sistema: lo comparten las
+  demás apps y se queda puesto. Solo macOS; en los demás sistemas devuelve `Err`. De paso,
+  `audio.next_change` avisa también cuando cambia la frecuencia de un dispositivo, así que el
+  programa ya no tiene que sondear `audio.devices()` para enterarse.
 - **`ui.print` y `ui.context_menu_items`, también en Linux y Windows** (ray-minutauro #613,
   ray-sublime #615). `ui.print(h)` abre el diálogo de impresión de GTK en Linux y la vista previa
   de impresión de WebView2 en Windows. `ui.context_menu_items(h, items)` añade tus elementos al

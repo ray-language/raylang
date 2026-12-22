@@ -194,7 +194,7 @@ pub fn devices() -> Result<Vec<DeviceInfo>, String> {
                 output_channels: 2,
                 default_input: i == 0,
                 default_output: i == 0,
-                sample_rate: 48000,
+                sample_rate: test_rates().lock().unwrap().get(id).copied().unwrap_or(48000),
                 transport: "virtual".to_string(),
             })
             .collect());
@@ -218,6 +218,51 @@ pub fn devices() -> Result<Vec<DeviceInfo>, String> {
     #[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "android", windows)))]
     {
         Ok(Vec::new())
+    }
+}
+
+/// Las frecuencias que el programa ha fijado en los dispositivos de PRUEBA (`RAY_AUDIO_DEVICES`).
+fn test_rates() -> &'static std::sync::Mutex<std::collections::HashMap<String, i64>> {
+    static RATES: std::sync::OnceLock<std::sync::Mutex<std::collections::HashMap<String, i64>>> = std::sync::OnceLock::new();
+    RATES.get_or_init(Default::default)
+}
+
+/// Las frecuencias que admite un dispositivo de prueba.
+const TEST_RATES: [i64; 4] = [44100, 48000, 88200, 96000];
+
+/// El mensaje de una frecuencia que el dispositivo no admite, con las que sí.
+fn unsupported_rate(rate: i64, supported: &[i64]) -> String {
+    let list: Vec<String> = supported.iter().map(i64::to_string).collect();
+    format!("audio: the device does not support {rate} Hz (it supports: {})", list.join(", "))
+}
+
+/// ray-daw #612: fija la frecuencia de muestreo NOMINAL del dispositivo `device` (un `id` de
+/// `devices`; "" = el de salida por defecto) y devuelve la que quedó. Es un ajuste del sistema,
+/// compartido con las demás apps (lo que hace un DAW al abrir un dispositivo): solo macOS lo
+/// ofrece; en los demás sistemas la frecuencia la decide el sistema o el propio flujo.
+pub fn set_sample_rate(device: &str, rate: i64) -> Result<i64, String> {
+    if !(8000..=768000).contains(&rate) {
+        return Err(format!("audio: sample rate {rate} out of range (8000–768000)"));
+    }
+    if let Some(ids) = test_devices() {
+        let id = if device.is_empty() { ids.first().cloned().unwrap_or_default() } else { device.to_string() };
+        if !ids.contains(&id) {
+            return Err(format!("audio: no device with id '{device}' (was it disconnected?); list them with audio.devices()"));
+        }
+        if !TEST_RATES.contains(&rate) {
+            return Err(unsupported_rate(rate, &TEST_RATES));
+        }
+        test_rates().lock().unwrap().insert(id, rate);
+        return Ok(rate);
+    }
+    #[cfg(target_os = "macos")]
+    {
+        coreaudio::set_rate(device, rate)
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = device;
+        Err("audio: set_sample_rate is not available on this platform (the system, or each stream, decides the device's rate)".to_string())
     }
 }
 
@@ -1498,17 +1543,19 @@ fn reader_alive(end: SourceEnd) -> bool {
 }
 
 /// ray-daw #441: un extremo de lectura que recibe un octeto cada vez que cambia la lista de
-/// dispositivos (se enchufó o se desenchufó uno, o cambió el por defecto). Ningún backend da
+/// dispositivos (se enchufó o se desenchufó uno, cambió el por defecto o, #612, la frecuencia
+/// de uno). Ningún backend da
 /// un aviso que sirva igual en todos los sistemas, así que un hilo compara la lista una vez por
 /// segundo — lo que hacía el programa por su cuenta — y termina cuando el programa cierra.
 pub fn watch() -> Result<std::fs::File, String> {
     let (reader, end) = input_pipe(4096)?;
     std::thread::spawn(move || {
-        let snapshot = || -> Vec<(String, i64, i64, bool, bool)> {
+        // ray-daw #612: la frecuencia también cuenta: otra app puede cambiársela al dispositivo.
+        let snapshot = || -> Vec<(String, i64, i64, bool, bool, i64)> {
             let mut all: Vec<_> = devices()
                 .unwrap_or_default()
                 .into_iter()
-                .map(|d| (d.id, d.input_channels, d.output_channels, d.default_input, d.default_output))
+                .map(|d| (d.id, d.input_channels, d.output_channels, d.default_input, d.default_output, d.sample_rate))
                 .collect();
             all.sort();
             all
@@ -2229,6 +2276,55 @@ mod coreaudio {
             rate
         }
 
+        /// ray-daw #612: las frecuencias nominales que el dispositivo admite, como rangos
+        /// `(mínima, máxima)` (casi siempre puntos: mínima = máxima).
+        fn rate_ranges(device: u32) -> Vec<(f64, f64)> {
+            const AVAILABLE_NOMINAL_SAMPLE_RATES: u32 = fourcc(b"nsr#"); // kAudioDevicePropertyAvailableNominalSampleRates
+            get_bytes(device, AVAILABLE_NOMINAL_SAMPLE_RATES, SCOPE_GLOBAL)
+                .chunks_exact(16)
+                .map(|b| (f64::from_ne_bytes(b[..8].try_into().unwrap()), f64::from_ne_bytes(b[8..].try_into().unwrap())))
+                .collect()
+        }
+
+        /// ray-daw #612: fija la frecuencia nominal del dispositivo de UID `uid` ("" = el de
+        /// salida por defecto) y devuelve la que quedó. El cambio es asíncrono: se espera a que
+        /// el dispositivo lo confirme (hasta 2 s).
+        pub fn set_rate(uid: &str, rate: i64) -> Result<i64, String> {
+            // El id puede ser de un dispositivo de entrada o de salida: `device_id` busca por UID
+            // entre todos; solo "" elige una dirección.
+            let Some(device) = device_id(uid, false) else {
+                return Err(format!("audio: no device with id '{uid}' (was it disconnected?); list them with audio.devices()"));
+            };
+            if device_rate(device) as i64 == rate {
+                return Ok(rate);
+            }
+            let ranges = rate_ranges(device);
+            if !ranges.is_empty() && !ranges.iter().any(|(lo, hi)| (*lo..=*hi).contains(&(rate as f64))) {
+                let mut supported: Vec<i64> = ranges.iter().flat_map(|(lo, hi)| [*lo as i64, *hi as i64]).collect();
+                supported.sort();
+                supported.dedup();
+                return Err(super::super::unsupported_rate(rate, &supported));
+            }
+            let wanted = rate as f64;
+            let address = PropertyAddress { selector: NOMINAL_SAMPLE_RATE, scope: SCOPE_GLOBAL, element: 0 };
+            // SAFETY: la propiedad es un f64; el puntero es a uno nuestro del tamaño declarado.
+            let status = unsafe { AudioObjectSetPropertyData(device, &address, 0, std::ptr::null(), 8, &wanted as *const f64 as *const c_void) };
+            if status != 0 {
+                return Err(format!("audio: the system refused to set the device to {rate} Hz (CoreAudio status {status})"));
+            }
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+            loop {
+                let now = device_rate(device) as i64;
+                if now == rate {
+                    return Ok(rate);
+                }
+                if std::time::Instant::now() >= deadline {
+                    return Err(format!("audio: the device did not change to {rate} Hz (it runs at {now} Hz)"));
+                }
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+        }
+
         /// ray-daw #475: la latencia que declara el dispositivo en una dirección, en µs: la
         /// del dispositivo, su margen de seguridad y la de su primer flujo (un dispositivo con
         /// varios flujos en una dirección puede declarar otra en los demás: no se sabe en cuál
@@ -2363,6 +2459,11 @@ mod coreaudio {
     #[cfg(target_os = "macos")]
     pub fn devices() -> Result<Vec<super::DeviceInfo>, String> {
         hal::devices()
+    }
+
+    #[cfg(target_os = "macos")]
+    pub fn set_rate(uid: &str, rate: i64) -> Result<i64, String> {
+        hal::set_rate(uid, rate)
     }
 
     /// M469 (ray-daw #431): el suelo de latencia de una salida Bluetooth.

@@ -1157,6 +1157,13 @@ pub(super) fn emit_runtime_features(out: &mut String, t: &mut Transpiler) {
             "            Err(e) => vec![Rc::<str>::from(\"err\"), Rc::<str>::from(e.as_str())],\n",
             "        }));\n",
             "    }\n",
+            // ray-daw #612: `rate@<dispositivo>` — fija la frecuencia nominal del dispositivo.
+            "    if let Some(device) = format.strip_prefix(\"rate@\") {\n",
+            "        return Rc::new(std::cell::RefCell::new(match ray_runtime::audio::set_sample_rate(device, rate) {\n",
+            "            Ok(hz) => vec![Rc::<str>::from(\"ok\"), Rc::<str>::from(hz.to_string().as_str())],\n",
+            "            Err(e) => vec![Rc::<str>::from(\"err\"), Rc::<str>::from(e.as_str())],\n",
+            "        }));\n",
+            "    }\n",
             // pepa #346: `duck:on` / `duck:off` — el volumen de lo que suena en otras apps.
             "    if let Some(state) = format.strip_prefix(\"duck:\") {\n",
             "        return Rc::new(std::cell::RefCell::new(match ray_runtime::audio::duck_others(state == \"on\") {\n",

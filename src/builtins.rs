@@ -1680,6 +1680,11 @@ pub fn audio_open(sample_rate: i64, channels: i64, latency_ms: i64, format: &str
     if let Some(state) = format.strip_prefix("duck:") {
         return ray_runtime::audio::duck_others(state == "on").map(|_| String::new());
     }
+    // ray-daw #612: `rate@<dispositivo>` tampoco abre nada: fija la frecuencia nominal del
+    // dispositivo en `sample_rate` Hz y vuelve la que quedó.
+    if let Some(device) = format.strip_prefix("rate@") {
+        return ray_runtime::audio::set_sample_rate(device, sample_rate).map(|hz| hz.to_string());
+    }
     // ray-daw #429: `queued` tampoco abre nada: `sample_rate` trae el handle de una salida y
     // vuelve lo que el programa ha escrito y aún no ha sonado, en ms.
     if format == "queued" {

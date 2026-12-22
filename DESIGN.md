@@ -25672,3 +25672,42 @@ uno entrega `menu: demo:wrap`; y `ui.print` y `window.print()` abren la vista pr
 impresión con «Microsoft Print to PDF». La regla tiene su prueba unitaria, y la traza headless
 de `tests/ui_cli.rs` no cambia.
 
+## 552. `audio.set_sample_rate`: el programa fija la frecuencia del dispositivo (ray-daw #612)
+
+ray-daw monitoriza la entrada con búferes de 5 ms. Con el micrófono y la salida a 48 kHz medía
+~42 ms; cuando otra app (GarageBand) dejó los dos dispositivos a 44,1 kHz, la misma app pasó a
+~61 ms: la vía de baja latencia solo existe cuando el flujo va a la frecuencia del dispositivo, y
+a otra el sistema convierte en bloques del ciclo del dispositivo (512 frames, 11,6 ms). El
+programa podía saberlo (`Device.sample_rate`) pero no hacer nada.
+
+El hallazgo proponía dos formas: fijar la frecuencia del dispositivo, o abrir «a la que tenga» y
+decir cuál. La segunda ya se puede hacer hoy (leer `devices()` y abrir a esa), pero obliga al
+programa a correr su motor a la frecuencia que otra app eligió. Se hace la primera, que es lo
+que hace un DAW: `audio.set_sample_rate(device, sample_rate) -> Result<int, string>`.
+
+- **Es un ajuste del sistema y se dice.** `kAudioDevicePropertyNominalSampleRate` es por
+  dispositivo, no por proceso: cambia para todas las apps y se queda puesto al salir. La
+  referencia lo dice con esas palabras; el runtime no lo restaura.
+- **Valida antes de pedir.** Lee `kAudioDevicePropertyAvailableNominalSampleRates` y, si la
+  frecuencia no está, devuelve `Err` con las que el dispositivo admite. Sin esto CoreAudio
+  acepta la llamada y no hace nada.
+- **Espera a que ocurra.** El cambio es asíncrono; la función sondea la propiedad cada 10 ms,
+  hasta 2 s, y devuelve la frecuencia confirmada. Medido en las bocinas internas de un MacBook
+  Pro M3: 48000 → 44100 en 169 ms y de vuelta en 183 ms.
+- **Un flujo abierto sobrevive.** Con una salida de baja latencia abierta a 48 kHz durante el
+  cambio, las 50 escrituras siguientes dieron `Ok` y `underruns` contó un corte. Sigue sonando,
+  ya convertida: por eso la documentación pide llamar antes de abrir.
+- **`next_change` avisa de la frecuencia.** El vigilante comparaba ids, canales y dispositivos
+  por defecto; ahora también `sample_rate`. En la misma prueba avisó de los dos cambios. Es lo
+  que sustituye al sondeo de `devices()` cada 2 s que ray-daw hacía por su cuenta.
+- **Solo macOS.** En Linux (ALSA) la frecuencia es de cada flujo `hw`, en Windows (WASAPI
+  compartido) es un ajuste del panel sin API pública, y en iOS y Android la decide el sistema:
+  `Err` con ese motivo. Lo de iOS (`setPreferredSampleRate`) queda en IDEAS sin caso.
+- **Plomería.** Como `queued`, `underruns` o `duck:`, va por `__audio_open` con el formato
+  `rate@<dispositivo>` y la frecuencia en su primer argumento: sin builtin nuevo, igual en la
+  VM, el intérprete y nativo.
+
+Pruebas: `tests/audio_cli.rs` fija y relee la frecuencia de un dispositivo de prueba
+(`RAY_AUDIO_DEVICES`), y comprueba la frecuencia no admitida, el id desconocido y el valor fuera
+de rango, en los tres motores. El cambio real se comprobó a mano en este Mac (no entra en CI:
+cambia un ajuste de la máquina).

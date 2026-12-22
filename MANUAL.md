@@ -1857,6 +1857,13 @@ y el programa abre otra. En los demás sistemas la salida no avisa: allí hay qu
 `next_change`. En los tests, `RAY_AUDIO_DEVICES=a,b` declara los dispositivos
 que lista `devices()`, y abrir otro id con el sumidero de pruebas es `Err`.
 
+La baja latencia necesita que el flujo vaya a la frecuencia del propio dispositivo
+(`Device.sample_rate`); si otra app se la cambia, el sistema convierte y los bloques pasan a ser
+los del ciclo del dispositivo. En macOS `audio.set_sample_rate(id, 48000)` la fija, como hace un
+DAW al abrir un dispositivo: es el ajuste del sistema, lo comparten las demás apps y se queda
+puesto. Se llama antes de abrir, y `next_change` avisa también cuando la frecuencia cambia. En
+los demás sistemas devuelve `Err`: allí se abre a la frecuencia que diga `devices()`.
+
 ### MIDI (`std/midi`)
 
 Un teclado, un controlador o un sintetizador conectados al equipo son puertos MIDI: `inputs()` y

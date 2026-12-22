@@ -284,6 +284,32 @@ pub fn devices() -> [Device] {
     out
 }
 
+/// Sets the NOMINAL sample rate of the device `device` (an `id` from `devices()`; `""` is the
+/// default output device) and returns the rate it runs at afterwards. It is the system's
+/// setting, shared with every other app (what Audio MIDI Setup shows, and what a DAW does when
+/// it opens a device), and it stays after the program exits. `Err` when the device does not
+/// support the rate (the message lists the ones it does) or the system refuses.
+///
+/// Use it BEFORE opening the device: a stream opened at the device's own rate (`Device.sample_rate`)
+/// is not converted, and that is what the low-latency path needs (see `open_latency` and
+/// `open_input`). Another app can change the rate later; `watch` / `next_change` report it.
+///
+/// macOS only: on Linux, Windows, iOS and Android the system (or each stream) decides the
+/// device's rate, and this returns `Err`. Under `RAY_AUDIO_DEVICES=a,b` the test devices accept
+/// 44100, 48000, 88200 and 96000, and `devices()` reports the rate that was set.
+// ray-daw #612.
+pub fn set_sample_rate(device: string, sample_rate: int) -> Result<int, string> {
+    let r = __audio_open(sample_rate, 0, 0, "rate@" + device);
+    if (r[0] == "ok") {
+        match (parse_int(r[1])) {
+            Option.Some(hz) => Result.Ok(hz),
+            Option.None => Result.Err("invalid sample rate"),
+        }
+    } else {
+        Result.Err(r[1])
+    }
+}
+
 /// Like `open_format`, on the output device `device` (an `id` from `devices()`) instead of the
 /// default one. An unknown or disconnected device is `Err`. If the device disappears while the
 /// output is open, the output ends: `write` (and `played_ms`, `queued_ms`, `flush`, `drain`)
@@ -391,8 +417,9 @@ pub fn watch() -> Result<int, string> {
     }
 }
 
-/// Parks the fiber until a device is plugged in or unplugged, or the default device changes;
-/// then call `devices()` again. The list is compared once per second.
+/// Parks the fiber until a device is plugged in or unplugged, the default device changes, or a
+/// device's sample rate changes (this program or another app set it); then call `devices()`
+/// again. The list is compared once per second.
 pub fn next_change(h: int) -> Result<int, string> {
     let r = __audio_read(h);
     if (r[0] != b"ok") {

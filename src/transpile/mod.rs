@@ -33,6 +33,19 @@ use runtime::*;
 use types::*;
 use emit::*;
 
+/// ray-sublime #584: una clausura local inmutable, tal como se definió, para reconstruirla dentro
+/// de una fibra. `free` son los nombres de su cuerpo que eran locales en ámbito al definirla (sus
+/// capturas), cada uno con la profundidad del ámbito que lo declara; `depth` es el ámbito donde
+/// vive el `let` y `seq` su orden de declaración.
+#[derive(Clone)]
+struct FnLet {
+    value: Expr,
+    ty: Type,
+    free: Vec<(String, usize)>,
+    depth: usize,
+    seq: usize,
+}
+
 /// Firma de una función del usuario: params, retorno y sus parámetros de tipo (para inferir las
 /// llamadas genéricas por unificación).
 #[derive(Clone)]
@@ -92,6 +105,13 @@ struct Transpiler {
     /// Nombres de los params marcados de la FUNCIÓN EN CURSO (para las capturas de spawn: se clonan,
     /// no se convierten — su bound ya garantiza Send).
     send_fn_params: std::collections::HashSet<String>,
+    /// ray-sublime #584: las clausuras locales `let f = fn(…) { … };` de la función en curso que un
+    /// `spawn` puede RECONSTRUIR dentro de la fibra en vez de moverlas (un `Rc<dyn Fn>` no cruza
+    /// de hilo). Por nombre, una pila por profundidad de ámbito; ver [`FnLet`] y
+    /// `Emitter::rebuildable_fn`.
+    fn_lets: HashMap<String, Vec<FnLet>>,
+    /// Contador de declaración de `fn_lets` (orden de definición = orden de reconstrucción).
+    fn_let_seq: usize,
     /// Arco de rendimiento (nov 2026): función → índices de sus params DICCIONARIO (los ocultos
     /// `T#Trait#metodo` del bound) que se emiten como genérico de Rust `__D{i}: Fn(…) + Clone`:
     /// rustc monomorfiza la llamada al método del trait en vez de reservar un `Rc<dyn Fn>` por
@@ -479,6 +499,8 @@ pub fn transpile_entry(prog: &Program, exclude: &[String], fast: bool, fibers: b
         match_temp: 0,
         fn_marks: marks,
         send_fn_params: std::collections::HashSet::new(),
+        fn_lets: HashMap::new(),
+        fn_let_seq: 0,
         dict_marks,
         dict_params: std::collections::HashSet::new(),
         cast_fn_literals: false,

@@ -56,14 +56,21 @@ impl Transpiler {
     /// locales del ámbito envolvente y cuyo tipo debe cruzar por deep copy. Excluye canales/Tasks
     /// (se clonan: son el conducto compartido) y los escalares Copy (el move los copia). Una captura
     /// de tipo FUNCIÓN no puede cruzar (aún, N5c) → error claro en vez del E0277 de rustc.
-    pub(super) fn spawn_captures(&mut self, body: &Block) -> Result<(Vec<(String, Type, bool)>, Vec<String>), String> {
+    #[allow(clippy::type_complexity)]
+    pub(super) fn spawn_captures(&mut self, body: &Block) -> Result<(Vec<(String, Type, bool)>, Vec<String>, Vec<(String, FnLet)>), String> {
         let mut ids = std::collections::HashSet::new();
         idents_of_block(body, &mut ids);
-        let mut names: Vec<String> = ids.into_iter().collect();
+        let mut names: Vec<String> = ids.iter().cloned().collect();
         names.sort(); // orden determinista de emisión
         let mut out = Vec::new();
         let mut clones: Vec<String> = Vec::new();
-        for name in names {
+        // ray-sublime #584: las clausuras locales que el cuerpo usa y que se reconstruyen dentro
+        // de la fibra. Lo que ELLAS capturan pasa a ser captura del `spawn`: `names` crece.
+        let mut rebuilds: Vec<(String, FnLet)> = Vec::new();
+        let mut next = 0;
+        while next < names.len() {
+            let name = names[next].clone();
+            next += 1;
             let Some(ty) = self.lookup(&name) else { continue }; // global/función/builtin → no es local
             let ty = ty.clone();
             match normalize_type(&ty) {
@@ -81,6 +88,15 @@ impl Transpiler {
                 // pre-clona como los canales (el bound ya garantiza que cruza). Uno NO marcado no
                 // debería llegar aquí (el marcado por punto fijo lo habría marcado) — defensivo.
                 Type::Fn(..) if self.send_fn_params.contains(&name) => clones.push(name),
+                // ray-sublime #584: una clausura local `let f = fn(…) { … };` no se mueve: se
+                // vuelve a construir dentro de la fibra, y cruza lo que captura.
+                Type::Fn(..) if self.rebuildable_fn(&name).is_some() => {
+                    let def = self.rebuildable_fn(&name).unwrap();
+                    let mut added: Vec<String> = def.free.iter().filter(|(f, _)| ids.insert(f.clone())).map(|(f, _)| f.clone()).collect();
+                    added.sort();
+                    names.extend(added);
+                    rebuilds.push((name, def));
+                }
                 Type::Fn(..) => {
                     return Err(format!(
                         "'{}': a function value captured by 'spawn' cannot cross threads in the native backend yet \
@@ -104,7 +120,11 @@ impl Transpiler {
                 }
             }
         }
-        Ok((out, clones))
+        rebuilds.sort_by_key(|(_, def)| def.seq);
+        // Las capturas que llegaron por una clausura reconstruida se emiten en orden estable.
+        out.sort_by(|a, b| a.0.cmp(&b.0));
+        clones.sort();
+        Ok((out, clones, rebuilds))
     }
 
     /// M309 (findings #59): ¿el tipo contiene un valor-función en alguna posición (campos de struct,
@@ -326,6 +346,13 @@ impl Transpiler {
                 // closure escrito inline en la llamada, una función nombrada, o una fábrica
                 // (`serve_raw_with`) sí cruzan. Un param fn marcado de la función actual (reenvío
                 // transitivo) sí puede pasar: ya lleva el bound.
+                // ray-sublime #584: una clausura local `let f = fn(…) { … };` se emite como si
+                // estuviera escrita en la llamada (misma definición, mismas capturas).
+                ExprKind::Ident(n) if !self.send_fn_params.contains(n) && self.rebuildable_fn(n).is_some() => {
+                    let def = self.rebuildable_fn(n).unwrap();
+                    let ExprKind::Func(fx) = &def.value.kind else { unreachable!("fn_lets solo guarda literales de función") };
+                    return self.emit_func_literal(out, fx, false);
+                }
                 ExprKind::Ident(n) if matches!(self.lookup(n), Some(Type::Fn(..))) && !self.send_fn_params.contains(n) => {
                     return Err(format!(
                         "'{n}': a closure stored in a variable cannot be passed here in the native binary (this parameter crosses to other fibers); write the closure inline in the call, name a top-level function, or use a handler factory (e.g. serve_raw_with)"
@@ -2863,6 +2890,7 @@ impl Transpiler {
                 // se CLONAN antes; el closure mueve un clon, el original sigue). Una fn nombrada es
                 // top-level y no captura nada.
                 let mut captures: Vec<(String, Type, bool)> = Vec::new();
+                let mut rebuilds: Vec<(String, FnLet)> = Vec::new();
                 if named.is_none() {
                     for name in self.in_scope_channels() {
                         write!(out, "let {n} = {n}.clone(); ", n = mangle(&name)).unwrap();
@@ -2873,9 +2901,10 @@ impl Transpiler {
                     if is_spawn {
                         let mut fn_clones: Vec<String> = Vec::new();
                         if let ExprKind::Func(fnexpr) = &eff[0].kind {
-                            let (caps, cls) = self.spawn_captures(&fnexpr.body)?;
+                            let (caps, cls, rebuilt) = self.spawn_captures(&fnexpr.body)?;
                             captures = caps;
                             fn_clones = cls;
+                            rebuilds = rebuilt;
                         }
                         for n in &fn_clones {
                             write!(out, "let {n} = {n}.clone(); ", n = mangle(n)).unwrap();
@@ -2910,7 +2939,8 @@ impl Transpiler {
                 } else {
                     write!(out, "{}(|| ", runtime).unwrap();
                 }
-                if !captures.is_empty() {
+                let inner_block = !captures.is_empty() || !rebuilds.is_empty();
+                if inner_block {
                     out.push_str("{ ");
                     for (i, (name, ty, is_cell)) in captures.iter().enumerate() {
                         let conv = self.from_send_expr(ty, &format!("__snd_{i}"))?;
@@ -2922,6 +2952,7 @@ impl Transpiler {
                             write!(out, "let {} = {conv}; ", mangle(name)).unwrap();
                         }
                     }
+                    self.emit_fn_rebuilds(out, &rebuilds)?;
                 }
                 // spawn: el closure corre en OTRO hilo → devuelve la repr SEND (string/bytes → Arc;
                 // compuestos → __RaySend); el cuerpo produce la repr del programa, se envuelve. scope
@@ -2974,7 +3005,7 @@ impl Transpiler {
                     out.push_str(suf);
                 }
                 self.exit_cells(body_cells);
-                if !captures.is_empty() {
+                if inner_block {
                     out.push_str(" }");
                 }
                 out.push_str(") }");

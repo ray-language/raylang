@@ -25711,3 +25711,49 @@ Pruebas: `tests/audio_cli.rs` fija y relee la frecuencia de un dispositivo de pr
 (`RAY_AUDIO_DEVICES`), y comprueba la frecuencia no admitida, el id desconocido y el valor fuera
 de rango, en los tres motores. El cambio real se comprobó a mano en este Mac (no entra en CI:
 cambia un ajuste de la máquina).
+
+## 553. Nativo: una clausura local capturada por `spawn` se reconstruye dentro de la fibra (ray-sublime #584)
+
+**Por qué se reabre.** §536 dejó el caso como límite conocido y adelantó el aviso a `ray check`.
+ray-sublime lo volvió a medir con la 1.27.138 y sigue abierto: el binario se construye y se cae
+al pasar por la función. El aviso no cambia que un programa que la VM corre, el nativo no. Se
+revierte la decisión de §536 de no implementarlo; el aviso al comprobar se queda para los casos
+que siguen fuera.
+
+**La idea.** Una clausura es `Rc<dyn Fn>` y no cruza de hilo, pero su TEXTO sí se puede volver a
+emitir. Para un `let f = fn(…) { … };` inmutable, el emisor recuerda el literal (`FnLet`: la
+expresión, su tipo, sus variables libres con la profundidad en que se declararon). Cuando el
+cuerpo de un `spawn` captura `f`, no se captura `f`: se capturan sus variables libres —datos,
+que ya cruzan como copia profunda— y dentro de la fibra se emite otra vez `let f = …` desde el
+literal. Es lo que el rodeo «define la clausura dentro de la lanzada» hacía a mano.
+
+**Cuándo NO vale, y se sigue rechazando con el diagnóstico de antes.** La reconstrucción solo
+es fiel si el literal vería dentro de la fibra los mismos valores que vio fuera:
+
+- `var f`: puede haberse reasignado.
+- `let f = make();`: no hay literal que repetir.
+- Una captura de la clausura redeclarada entre el `let f` y el `spawn` (`let n = 1; let f =
+  fn() { n }; let n = 2; spawn(…f…)`): el literal reemitido vería el `n` nuevo. `declare()`
+  poda la entrada en cuanto se redeclara una de sus libres a su misma profundidad, así que el
+  caso cae en el rechazo, no en un programa mal compilado. Tiene su prueba.
+
+Las capturas son inmutables o canales, así que copiar su valor en el momento del `spawn` da lo
+mismo que la VM, que copia la clausura con sus upvalues.
+
+**Alcance.** `spawn`, `spawn_local`, `spawn_isolated`; una clausura que contiene un `spawn` y
+usa otra clausura local; y la clausura guardada que se pasa a un parámetro marcado como «cruza
+de fibra» (se emite como literal en el sitio de la llamada).
+
+**Medido** (nativo release, mediana; inline = la clausura escrita dentro de la lanzada):
+
+| | inline | clausura local (nuevo) |
+|---|---|---|
+| 2 M `spawn`+`join` | 3150 ms | 3170 ms |
+| 200 M llamadas dentro de una fibra | 267 ns/llamada | 267 ns/llamada |
+| RSS, de 200 k a 2 M fibras | 6,8–6,9 MB | 6,8–6,9 MB |
+
+13 de 14 programas de casos límite dan lo mismo en la VM y en el nativo, con fibras y con
+`--without mimalloc,ahash,fibers`; el número 14 es el de la captura redeclarada, rechazado a
+propósito. El Rust emitido para los 194 archivos del repo que ya transpilaban no cambia, y
+ninguno pasa a rechazarse. No se añade `unsafe`.
+

@@ -16,6 +16,12 @@ Todas las versiones notables de raylang. El formato sigue el espíritu de
   Tampoco «Back», «Forward» ni, en Linux, «Stop»: recargaban o cambiaban la página entera de la
   app. El resto del menú (copiar, pegar, «Inspect Element» con devtools) sigue igual. En macOS
   ya era así desde la 1.27.138.
+- **`std/collections/heap`: una cola de prioridad en la biblioteca estándar** (rayvec #607).
+  `Heap<T>` es un montículo binario con comparador: `heap.new(fn(a: int, b: int) -> bool { a < b })`
+  da uno de mínimos y con `>` uno de máximos. Tiene `push`, `pop`, `peek`, `replace_top` (cambia
+  la cima en una sola criba, el paso de un top-k acotado), `from_array` en O(n), `into_sorted`,
+  `len`, `is_empty` y `clear`. Sirve para un planificador por fecha, Dijkstra o los k mejores
+  sin ordenar todo; igual en la VM, el intérprete y el binario nativo.
 
 ## 1.27.138 — 2026-12-21
 

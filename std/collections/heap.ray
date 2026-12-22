@@ -1,0 +1,140 @@
+// std/collections/heap — montículo binario / cola de prioridad (rayvec #607).
+//
+// Un arreglo en orden de montículo más el comparador `before`: `before(a, b)` dice si `a` sale
+// ANTES que `b`. Con `fn(a: int, b: int) -> bool { a < b }` es un montículo de mínimos; con `>`,
+// de máximos. `push`/`pop`/`replace_top` son O(log n); `peek` y `len`, O(1); `from_array`, O(n).
+// Las dos cribas mueven un HUECO en vez de intercambiar pares: una escritura por nivel en lugar
+// de tres (en rayvec, la versión con intercambios gastaba el 30 % de la búsqueda en eso).
+// Con leaf-binding (`import std/collections/heap;`) se usa calificado: `heap.new(before)`,
+// `heap.push(h, x)`, `heap.pop(h)`…
+/// A binary heap (priority queue) ordered by a comparator: `before(a, b)` says whether `a` comes
+/// out before `b`. Import with `import std/collections/heap;` and operate with `heap.new`,
+/// `heap.push`, `heap.pop`, …
+pub struct Heap<T> {
+    data: [T],
+    before: fn(T, T) -> bool,
+}
+
+/// Creates an empty heap. `before(a, b)` returns true when `a` must come out before `b`:
+/// `fn(a: int, b: int) -> bool { a < b }` gives a min-heap, `>` a max-heap.
+pub fn new<T>(before: fn(T, T) -> bool) -> Heap<T> {
+    var d: [T] = [];
+    Heap { data: d, before: before }
+}
+
+/// Builds a heap from the elements of `xs` in O(n). `xs` itself is not modified.
+pub fn from_array<T>(xs: [T], before: fn(T, T) -> bool) -> Heap<T> {
+    var d: [T] = [];
+    for x in xs {
+        d.push(x);
+    }
+    let h = Heap { data: d, before: before };
+    var i = d.len() / 2 - 1;
+    while (i >= 0) {
+        sift_down(h, i, d[i]);
+        i = i - 1;
+    }
+    h
+}
+
+/// Returns the number of elements in the heap.
+pub fn len<T>(h: Heap<T>) -> int { h.data.len() }
+
+/// Returns true if the heap has no elements.
+pub fn is_empty<T>(h: Heap<T>) -> bool { h.data.len() == 0 }
+
+// Sube `x` desde el hueco `start` hasta su sitio.
+fn sift_up<T>(h: Heap<T>, start: int, x: T) {
+    var i = start;
+    while (i > 0) {
+        let parent = (i - 1) / 2;
+        if (!h.before(x, h.data[parent])) {
+            break;
+        }
+        h.data[i] = h.data[parent];
+        i = parent;
+    }
+    h.data[i] = x;
+}
+
+// Baja `x` desde el hueco `start` hasta su sitio.
+fn sift_down<T>(h: Heap<T>, start: int, x: T) {
+    let n = h.data.len();
+    var i = start;
+    while (true) {
+        var child = 2 * i + 1;
+        if (child >= n) {
+            break;
+        }
+        if (child + 1 < n && h.before(h.data[child + 1], h.data[child])) {
+            child = child + 1;
+        }
+        if (!h.before(h.data[child], x)) {
+            break;
+        }
+        h.data[i] = h.data[child];
+        i = child;
+    }
+    h.data[i] = x;
+}
+
+/// Adds `x` to the heap (O(log n)).
+pub fn push<T>(h: Heap<T>, x: T) {
+    h.data.push(x);
+    sift_up(h, h.data.len() - 1, x);
+}
+
+/// Returns the top element (the one `pop` would return) without removing it, or `None` if the
+/// heap is empty.
+pub fn peek<T>(h: Heap<T>) -> Option<T> {
+    if (h.data.len() > 0) { Option.Some(h.data[0]) } else { Option.None }
+}
+
+/// Removes and returns the top element, or `None` if the heap is empty (O(log n)).
+pub fn pop<T>(h: Heap<T>) -> Option<T> {
+    match (builtin.pop(h.data)) {
+        Option.None => Option.None,
+        Option.Some(last) => {
+            if (h.data.len() == 0) {
+                Option.Some(last)
+            } else {
+                let top = h.data[0];
+                sift_down(h, 0, last);
+                Option.Some(top)
+            }
+        },
+    }
+}
+
+/// Replaces the top element with `x` and returns the old top, in one sift instead of the two of a
+/// `pop` followed by a `push`. On an empty heap it just adds `x` and returns `None`. This is the
+/// step of a bounded top-k: when `x` beats the top of a full heap, `replace_top(h, x)`.
+pub fn replace_top<T>(h: Heap<T>, x: T) -> Option<T> {
+    if (h.data.len() == 0) {
+        h.data.push(x);
+        Option.None
+    } else {
+        let top = h.data[0];
+        sift_down(h, 0, x);
+        Option.Some(top)
+    }
+}
+
+/// Removes every element and returns them in the order `pop` would give them, the top first.
+/// The heap is left empty.
+pub fn into_sorted<T>(h: Heap<T>) -> [T] {
+    var out: [T] = [];
+    while (h.data.len() > 0) {
+        match (pop(h)) {
+            Option.Some(x) => out.push(x),
+            Option.None => { },
+        }
+    }
+    out
+}
+
+/// Removes every element.
+pub fn clear<T>(h: Heap<T>) {
+    var d: [T] = [];
+    h.data = d;
+}

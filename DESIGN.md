@@ -25781,3 +25781,50 @@ posteriores por cwd o por archivo no lo pisan). El archivo se sigue resolviendo 
 y solo ANTES del primer argumento `.ray` y de `--`: `ray run prog.ray --project x` le pasa
 `--project x` al programa, como hasta ahora.
 
+## 555. `db/sqlite`: la conexión sale del registro mientras corre su consulta (ray-sublime #582)
+
+**Por qué se reabre.** §537 documentó que una consulta larga retiene su hilo. ray-sublime lo
+sigue teniendo abierto, y al medirlo para decidir si mandar las consultas al pool de
+bloqueantes apareció otra cosa: el freno grande no era el hilo, era el registro de handles.
+
+**Lo que pasaba.** `with_sqlite` (VM) y los `__ray_sqlite_*` (nativo) ejecutaban la consulta
+con el `Mutex` del registro global tomado, porque la conexión vive dentro de él y no se puede
+clonar como un socket. Mientras SQLite trabajaba, cualquier operación que tomara el registro
+—otra consulta en OTRA conexión, abrir o cerrar un archivo o un socket— se quedaba bloqueada
+en el mutex, y con ella su hilo del scheduler y las fibras de su cola. Todo SQLite del proceso
+iba en serie.
+
+**Lo que se hace.** La conexión se toma PRESTADA: el hueco del registro es
+`Sqlite(Option<Conn>)`; la llamada lo vacía con el registro tomado, lo suelta, ejecuta, y un
+guardián (`SqliteLoan`, `__RaySqliteLoan`) la devuelve en su `Drop` —también si la consulta
+desenrolla—. El registro solo se toma para sacarla y para devolverla.
+
+- **La misma conexión desde dos fibras.** Quien encuentra el hueco vacío espera en una
+  `Condvar` asociada al registro, que se avisa en cada devolución. Bloquea su hilo, como antes
+  lo bloqueaba el mutex: no es una regresión, y evita una lista de espera de fibras para un
+  caso (compartir una conexión entre fibras con consultas largas) que ya era en serie. Quien
+  tiene el préstamo nunca se aparca con él, así que no hay interbloqueo ni con un solo hilo.
+- **Cerrar el handle durante su consulta.** `close` quita el hueco; el guardián no lo encuentra
+  al volver y cierra la conexión ahí, ya sin el registro tomado. La consulta termina bien.
+- **La reserva de §491** (una llamada que espera un candado conserva su conexión) no cambia:
+  se toma dentro de la llamada, con la conexión prestada, igual de atómica que antes.
+
+**Medido** (Mac, 11 hilos; 24 sondas con conexión propia y 24 que solo duermen 1 ms, ya en
+marcha cuando llegan las consultas de ~1,1 s):
+
+| nativo release | antes | ahora |
+|---|---|---|
+| 1 consulta larga: sondas frenadas más de 100 ms | 48 de 48 | 8 de 48 |
+| 16 consultas largas en 16 conexiones | 17,5 s | 3,6 s |
+| INSERT en una transacción | ~1,0 µs | ~1,05–1,3 µs |
+| SELECT por clave primaria | ~1,26 µs | ~1,33 µs |
+
+En la VM: 16 consultas, de 19,7 s a 3,8 s; con una sola, ninguna sonda frenada; las consultas
+cortas, igual (1,49 / 2,05 µs frente a 1,48 / 1,98 µs).
+
+**Lo que NO arregla, y queda en IDEAS.** La fibra que hace la consulta sigue ocupando su hilo:
+en nativo esperan las fibras de la cola de ESE hilo (las 8 de 48), y con tantas consultas
+largas como hilos, todas. Solo el pool de bloqueantes lo quita, y se midió: una consulta corta
+pasa de ~1,3 µs a 5–8 µs. Por eso no va por defecto; la propuesta es un interruptor por
+conexión.
+

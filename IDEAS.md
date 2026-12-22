@@ -130,15 +130,12 @@ defecto, macOS primero) y la decisión es solo de riesgo: usar SPI en apps que v
   Opciones: que las llamadas de sqlite vayan al pool de bloqueantes (como `process.run` y los
   `extern … blocking`), o un `spawn_blocking(f)` general. Lo primero cambia el coste de cada
   consulta corta (un salto de hilo); lo segundo es superficie nueva. Impacto: aditivo.
-  **Medido (22 dic 2026, nativo release, Mac, sqlite en memoria):** una consulta corta cuesta
-  ~1,0 µs (INSERT dentro de una transacción) y ~1,25 µs (SELECT por clave primaria); el salto
-  al pool de bloqueantes, 3,6–3,7 µs por llamada (un `extern … blocking` trivial frente a
-  70 ns sin `blocking`). Mandar TODAS las consultas al pool las dejaría en ~4,9 µs: unas
-  cuatro veces más lentas, para ganar solo en las largas (un SELECT de 1000 filas ya cuesta
-  145 µs, y ahí el salto es un 2,5 %). **Conclusión: por defecto no.** Tiene que ser a
-  elección de quien sabe que su consulta puede tardar: un interruptor por conexión
-  (`sqlite.offload(c, true)`, lo más barato y sin superficie en el lenguaje) o el
-  `spawn_blocking(f)` general. Sin decidir cuál.
+  **22 dic 2026:** el freno grande era otro —la consulta corría con el registro de handles
+  tomado— y ya está quitado (DESIGN §555). Lo que queda es solo el hilo de la propia consulta.
+  Medido en la rama `exp/sqlite-offload`: con el pool, ninguna fibra ajena se frena ni con un
+  solo hilo, pero una consulta corta pasa de ~1,3 µs a 5–8 µs (INSERT 4,8–5,9; SELECT por
+  clave 7,9). **Por defecto no.** Propuesta: un interruptor por conexión, apagado por defecto,
+  para servicios que corren SQL ajeno. Sin decidir.
 - **Que el proyecto del archivo mande sobre el del directorio actual** (ray-sublime #580).
   Hoy manda el `ray.toml` de encima del cwd (M366, deliberado: un archivo suelto dentro de
   un proyecto es un módulo de ese proyecto). Un editor que lanza `ray run <archivo>` desde

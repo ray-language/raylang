@@ -6,6 +6,16 @@ Todas las versiones notables de raylang. El formato sigue el espíritu de
 
 ## Sin publicar
 
+- **`db/sqlite`: una consulta ya no para al resto del programa** (ray-sublime #582). Una
+  consulta corría con el registro interno de handles tomado, así que mientras duraba no
+  avanzaba ninguna otra consulta —ni en otra conexión— ni nadie que abriera o cerrara un
+  archivo, un socket o una base. Ahora la conexión sale del registro mientras corre su
+  consulta. Medido en un binario nativo: 16 consultas de 1,1 s en 16 conexiones pasan de 17,5 s
+  (en serie) a 3,6 s, y con una consulta larga en curso se frenan 4 de 24 fibras ajenas en vez
+  de las 24. En la VM, de 19,7 s a 3,8 s. Las consultas cortas cuestan lo mismo. Dos fibras
+  sobre la MISMA conexión siguen turnándose, y la fibra que hace la consulta sigue ocupando su
+  hilo hasta que SQLite vuelve.
+
 - **`audio.set_sample_rate(device, sample_rate)`** (ray-daw #612): fija la frecuencia nominal de
   un dispositivo de audio y devuelve la que quedó, como hace un DAW al abrirlo. Sirve para que la
   baja latencia no se pierda cuando otra app deja el dispositivo a otra frecuencia (a 44,1 kHz un

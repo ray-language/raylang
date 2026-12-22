@@ -25822,9 +25822,41 @@ marcha cuando llegan las consultas de ~1,1 s):
 En la VM: 16 consultas, de 19,7 s a 3,8 s; con una sola, ninguna sonda frenada; las consultas
 cortas, igual (1,49 / 2,05 µs frente a 1,48 / 1,98 µs).
 
-**Lo que NO arregla, y queda en IDEAS.** La fibra que hace la consulta sigue ocupando su hilo:
-en nativo esperan las fibras de la cola de ESE hilo (las 8 de 48), y con tantas consultas
-largas como hilos, todas. Solo el pool de bloqueantes lo quita, y se midió: una consulta corta
-pasa de ~1,3 µs a 5–8 µs. Por eso no va por defecto; la propuesta es un interruptor por
-conexión.
+**Lo que eso no arregla.** La fibra que hace la consulta sigue ocupando su hilo: en nativo
+esperan las fibras de la cola de ESE hilo (las 8 de 48), y con tantas consultas largas como
+hilos, o con un solo hilo, todas. Solo el pool de bloqueantes lo quita, y se midió: una
+consulta corta pasa de ~1,3 µs a 5–10 µs. Por eso no va por defecto.
 
+**El interruptor: `sqlite.offload(c, on)`** (paquete `db` 0.14.0). Es por conexión y lo pide
+quien sabe que sus consultas pueden tardar (un servicio que corre SQL ajeno). Va como el modo
+aparcado de §491: una sentencia exacta, `PRAGMA ray_offload = on|off`, que `Conn::run`
+intercepta y guarda en la conexión; un runtime anterior se la pasa a SQLite, que ignora un
+PRAGMA que no conoce, así que el paquete nuevo sobre una toolchain vieja no rompe nada. Sin
+builtin nuevo ni superficie en el lenguaje.
+
+En nativo con fibras, `__ray_sqlite_run` manda el PRÉSTAMO entero al pool
+(`fibers::run_blocking`) y la fibra se aparca. Dos decisiones que salieron de fallos reales
+al probarlo:
+
+- **Quien devuelve la conexión es el hilo del pool**, con el dominio de la fibra puesto (el
+  registro es por dominio). La primera versión la devolvía la fibra al despertar y se
+  interbloqueaba: las fibras que esperaban esa conexión ocupaban todos los hilos y la dueña
+  no tenía dónde correr.
+- **Quien pide una conexión que está en el pool aparca la fibra y reintenta** (cada 1 ms), en
+  vez de esperar en la `Condvar`: esa espera puede ser de segundos y bloquearía su hilo. Para
+  saberlo, el runtime anota qué handles están en el pool (`note_offloaded`). Una conexión sin
+  interruptor sigue con la `Condvar`, que para consultas de microsegundos es lo correcto.
+
+En la VM y en el intérprete el interruptor no hace nada: no tienen pool de bloqueantes.
+
+| nativo release, interruptor | apagado | encendido |
+|---|---|---|
+| 1 consulta larga: sondas frenadas | 8 de 48 | 0 de 48 |
+| 16 consultas largas: sondas frenadas | 48 de 48 | 0 de 48 (peor vuelta 29 ms) |
+| 1 hilo, 1 consulta larga: sondas frenadas | 48 de 48 | 0 de 48 |
+| INSERT en una transacción | ~1,1 µs | 5,6–10 µs |
+| SELECT por clave primaria | ~1,3 µs | 6,5–8,4 µs |
+| SELECT de 1000 filas | 145–155 µs | 170–190 µs |
+
+Queda abierto: la espera de una conexión en el pool es un reintento cada 1 ms, no una lista
+de espera; y una consulta en el pool no se interrumpe si se cancela su fibra (tampoco antes).

@@ -30,6 +30,13 @@ Dentro del monorepo de raylang, los ejemplos y tests pueden usar la ruta (`db = 
 > `ray run` siempre lo acotó. Con la toolchain corregida no hace falta cambiar nada en el código
 > que usa el paquete.
 
+**0.14.0**: `sqlite.offload(c, true)` (ray-sublime #582): las llamadas de ESA conexión corren
+en el pool de bloqueantes y la fibra se aparca, así que una consulta de segundos no retiene a
+las fibras de su hilo. Cuesta un salto de hilo por llamada (una consulta corta pasa de ~1 µs a
+5–10 µs): es para la conexión que corre SQL ajeno o consultas que se saben largas. Solo hace algo
+en un binario nativo con raylang ≥ 1.27.139; en la VM y con una toolchain anterior no cambia
+nada.
+
 **0.13.0**: `Rows` (lo que devuelve `query_rows`) trae además el TIPO de cada columna,
 `types: [string]`, en el orden de `columns` (ray-sublime #585): el nombre que le da el motor,
 en minúsculas — `int4`, `numeric`, `timestamptz`, `int4[]` de PostgreSQL; `int`, `bigint
@@ -298,7 +305,12 @@ fn main() -> int {
   como un script de migración, y descarta las filas de un `PRAGMA` o `SELECT`; con parámetros
   exige una sola y lo comprueba antes de ejecutar nada. Antes corría solo la primera y devolvía
   `Ok`. Si una falla, las anteriores quedan aplicadas: envuelve el script en `BEGIN; …; COMMIT;`.
-- **Una consulta larga retiene su hilo** (ray-sublime #582): `query`, `exec` y las demás corren
+- **Una consulta larga retiene su hilo, salvo con `sqlite.offload(c, true)`** (ray-sublime
+  #582, db 0.14.0). Encendido en una conexión, cada llamada suya corre en el pool de
+  bloqueantes y la fibra se aparca: el hilo queda libre para las demás fibras, también con un
+  solo hilo. Cuesta un salto de hilo por llamada (una consulta corta pasa de ~1 µs a 5–10 µs),
+  así que es para la conexión que corre SQL ajeno o consultas que se saben largas. Solo hace
+  algo en un binario nativo; en la VM no cambia nada. Sin él: `query`, `exec` y las demás corren
   dentro de SQLite hasta que vuelve; la fibra NO se aparca mientras tanto (solo se aparca la
   espera de un candado, abajo). Las fibras de los otros hilos del scheduler siguen; las que
   estén en la cola del MISMO hilo esperan a la consulta, y con un solo hilo

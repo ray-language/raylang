@@ -18,10 +18,17 @@ fn slow(c: sqlite.Conn, rows: int) -> string {
     }
 }
 
+fn open() -> sqlite.Conn {
+    let c = sqlite.connect(":memory:").unwrap();
+    // Con OFFLOAD=1 todas las conexiones piden el pool de bloqueantes: el resultado es el mismo.
+    if (env("OFFLOAD").unwrap_or("") == "1") { sqlite.offload(c, true); }
+    c
+}
+
 fn main() -> int {
     // 1. Dos conexiones: la consulta corta no espera a la larga.
-    let a = sqlite.connect(":memory:").unwrap();
-    let b = sqlite.connect(":memory:").unwrap();
+    let a = open();
+    let b = open();
     let started: Channel<bool> = Channel.new();
     let t0 = time.monotonic();
     let long = spawn(fn() -> int {
@@ -42,7 +49,7 @@ fn main() -> int {
 
     // 2. Varias fibras sobre la MISMA conexión, con una consulta larga en medio: se turnan y
     //    todas reciben su respuesta.
-    let shared = sqlite.connect(":memory:").unwrap();
+    let shared = open();
     let _ = sqlite.exec(shared, "CREATE TABLE t (n INTEGER)", []).unwrap();
     let heavy = spawn(fn() -> string { slow(shared, 1500000) });
     var tasks: [Task<int>] = [];
@@ -66,7 +73,7 @@ fn main() -> int {
 
     // 3. Cerrar el handle mientras su consulta corre: la consulta termina bien y el handle
     //    queda cerrado.
-    let c = sqlite.connect(":memory:").unwrap();
+    let c = open();
     let going: Channel<bool> = Channel.new();
     let last = spawn(fn() -> string {
         send(going, true);
@@ -92,7 +99,7 @@ shared rows: 800 319600\n\
 closed during a query: ok 6000000\n\
 after close: invalid or already closed handle\n";
 
-fn project(name: &str) -> std::path::PathBuf {
+fn project(name: &str, program: &str) -> std::path::PathBuf {
     let base = std::env::temp_dir().join(format!("ray_sqlite_loan_{name}_{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&base);
     std::fs::create_dir_all(base.join("src")).unwrap();
@@ -102,7 +109,7 @@ fn project(name: &str) -> std::path::PathBuf {
         format!("[package]\nname = \"loan\"\nversion = \"0.1.0\"\n\n[dependencies]\ndb = \"path:{repo}/packages/db\"\n"),
     )
     .unwrap();
-    std::fs::write(base.join("src/main.ray"), PROGRAM).unwrap();
+    std::fs::write(base.join("src/main.ray"), program).unwrap();
     base
 }
 
@@ -112,11 +119,15 @@ fn has_rustc() -> bool {
 
 #[test]
 fn a_query_does_not_hold_the_handle_registry_on_the_vm_and_natively() {
-    let d = project("both");
+    let d = project("both", PROGRAM);
     // Cuatro hilos: la prueba va de que OTRO hilo no espera; con uno solo no hay otro.
     let out = Command::new(BIN).arg("run").current_dir(&d).env("RAYLANG_THREADS", "4").output().unwrap();
     assert!(out.status.success(), "VM: {}", String::from_utf8_lossy(&out.stderr));
     assert_eq!(String::from_utf8_lossy(&out.stdout), EXPECTED, "VM");
+    // En la VM `sqlite.offload` no hace nada: mismo resultado.
+    let out = Command::new(BIN).arg("run").current_dir(&d).env("RAYLANG_THREADS", "4").env("OFFLOAD", "1").output().unwrap();
+    assert!(out.status.success(), "VM con offload: {}", String::from_utf8_lossy(&out.stderr));
+    assert_eq!(String::from_utf8_lossy(&out.stdout), EXPECTED, "VM con offload");
     if !has_rustc() {
         return;
     }
@@ -126,5 +137,61 @@ fn a_query_does_not_hold_the_handle_registry_on_the_vm_and_natively() {
     let out = Command::new(&bin).env("RAYLANG_THREADS", "4").output().unwrap();
     assert!(out.status.success(), "nativo: {}", String::from_utf8_lossy(&out.stderr));
     assert_eq!(String::from_utf8_lossy(&out.stdout), EXPECTED, "nativo");
+    // Con `sqlite.offload` en todas las conexiones, lo mismo: en nativo corren en el pool.
+    let out = Command::new(&bin).env("RAYLANG_THREADS", "4").env("OFFLOAD", "1").output().unwrap();
+    assert!(out.status.success(), "nativo con offload: {}", String::from_utf8_lossy(&out.stderr));
+    assert_eq!(String::from_utf8_lossy(&out.stdout), EXPECTED, "nativo con offload");
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+// Un solo hilo: sin el pool, la fibra que late no corre mientras SQLite trabaja.
+const TICKER: &str = r#"import db/sqlite;
+import std/time;
+
+fn main() -> int {
+    let c = sqlite.connect(":memory:").unwrap();
+    sqlite.offload(c, env("OFFLOAD").unwrap_or("1") == "1");
+    let done: Channel<int> = Channel.new();
+    let ticks: Channel<int> = Channel.new();
+    let _q = spawn(fn() -> unit {
+        let sql = "WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM c WHERE x < 6000000) SELECT count(*) FROM c";
+        let r = sqlite.query(c, sql, []).unwrap();
+        send(done, parse_int(r[0][0]).unwrap_or(0));
+    });
+    let _t = spawn(fn() -> unit {
+        var n = 0;
+        var going = true;
+        while (going) {
+            time.sleep(5);
+            match (try_recv(done)) {
+                Received.Got(_) => { going = false; },
+                Received.Empty => { n = n + 1; },
+                Received.Closed => { going = false; },
+            }
+        }
+        send(ticks, n);
+    });
+    let n = recv(ticks).unwrap_or(0);
+    print("ticked while the query ran: ${n >= 5}");
+    0
+}
+"#;
+
+#[test]
+fn an_offloaded_connection_parks_the_fiber_in_a_native_binary() {
+    if !has_rustc() {
+        return;
+    }
+    let d = project("ticker", TICKER);
+    let bin = d.join("ticker_bin");
+    let b = Command::new(BIN).args(["build", "--native", "-o", bin.to_str().unwrap()]).current_dir(&d).output().unwrap();
+    assert!(b.status.success(), "build nativo: {}", String::from_utf8_lossy(&b.stderr));
+    let out = Command::new(&bin).env("RAYLANG_THREADS", "1").output().unwrap();
+    assert!(out.status.success(), "con offload: {}", String::from_utf8_lossy(&out.stderr));
+    assert_eq!(String::from_utf8_lossy(&out.stdout), "ticked while the query ran: true\n");
+    // Apagado, con un solo hilo la consulta lo ocupa entero: la otra fibra no late.
+    let out = Command::new(&bin).env("RAYLANG_THREADS", "1").env("OFFLOAD", "0").output().unwrap();
+    assert!(out.status.success(), "sin offload: {}", String::from_utf8_lossy(&out.stderr));
+    assert_eq!(String::from_utf8_lossy(&out.stdout), "ticked while the query ran: false\n");
     let _ = std::fs::remove_dir_all(&d);
 }

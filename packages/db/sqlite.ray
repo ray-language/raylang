@@ -100,6 +100,18 @@ pub fn busy_timeout(c: Conn, ms: int) {
     let _ = __sqlite_exec(c.handle, "PRAGMA busy_timeout = " + to_string(bounded), no_args);
 }
 
+/// Runs this connection's calls off the scheduler thread (`on = true`) or back on it (`false`,
+/// the default). With it on, in a native binary each `query`/`exec` runs in the blocking pool and
+/// the calling fiber parks until it returns, so a query that takes seconds does not hold up the
+/// fibers queued on its thread. It costs a thread hop per call (a short query goes from about
+/// 1 µs to 5–10 µs): turn it on for a connection that runs SQL you do not control or queries
+/// known to be long, and leave it off for short ones. On the VM (`ray run`) it changes nothing.
+pub fn offload(c: Conn, on: bool) {
+    let no_args: [string] = [];
+    let switch = if (on) { "PRAGMA ray_offload = on" } else { "PRAGMA ray_offload = off" };
+    let _ = __sqlite_exec(c.handle, switch, no_args);
+}
+
 // El plazo de la conexión, que lleva el runtime (es quien ve cada `PRAGMA busy_timeout`, llegue
 // por donde llegue). Solo se pregunta cuando una llamada se topa con un candado.
 fn busy_ms(c: Conn) -> int {

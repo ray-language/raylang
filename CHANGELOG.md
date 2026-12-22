@@ -6,6 +6,17 @@ Todas las versiones notables de raylang. El formato sigue el espíritu de
 
 ## Sin publicar
 
+- **`ui.print` y `ui.context_menu_items`, también en Linux y Windows** (ray-minutauro #613,
+  ray-sublime #615). `ui.print(h)` abre el diálogo de impresión de GTK en Linux y la vista previa
+  de impresión de WebView2 en Windows. `ui.context_menu_items(h, items)` añade tus elementos al
+  final del menú contextual del webview, con submenús, marcas y elementos deshabilitados. En las
+  dos salieron en la 1.27.138 solo para macOS y daban `Err` en el resto.
+
+- **Linux y Windows: el menú contextual del webview ya no ofrece «Reload»** (ray-sublime #614).
+  Tampoco «Back», «Forward» ni, en Linux, «Stop»: recargaban o cambiaban la página entera de la
+  app. El resto del menú (copiar, pegar, «Inspect Element» con devtools) sigue igual. En macOS
+  ya era así desde la 1.27.138.
+
 ## 1.27.138 — 2026-12-21
 
 - **`ui.print(h)`: el diálogo de impresión del sistema para la página de una ventana**

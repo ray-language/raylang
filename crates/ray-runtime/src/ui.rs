@@ -4295,7 +4295,61 @@ fn print_op(id: i64) -> Result<(), String> {
             return Ok(());
         }
     }
-    Err("ui: printing a window's page is not available on this platform yet (macOS only)".to_string())
+    // WebKitGTK y WebView2 ya atienden el `window.print()` de la página con el diálogo de
+    // impresión del sistema (en WebView2, la vista previa del navegador): se pide por ahí.
+    #[cfg(any(target_os = "linux", windows))]
+    {
+        drop(map);
+        return eval_js(id, "window.print()");
+    }
+    #[cfg(not(any(target_os = "linux", windows)))]
+    Err("ui: printing a window's page is not available on this platform yet".to_string())
+}
+
+/// ray-sublime #614: qué quitar del menú contextual del webview en Linux y Windows, descrito
+/// por (¿es de navegación?, ¿es un separador?): los elementos de navegación (atrás, adelante,
+/// detener, recargar) y los separadores que quedan sueltos — al principio, al final o repetidos.
+#[cfg(any(target_os = "linux", windows, test))]
+fn context_menu_removals(items: &[(bool, bool)]) -> Vec<usize> {
+    let mut out = Vec::new();
+    let mut last_kept_separator = true; // el principio cuenta como separador
+    let mut last_kept = None;
+    for (i, (navigation, separator)) in items.iter().enumerate() {
+        if *navigation || (*separator && last_kept_separator) {
+            out.push(i);
+            continue;
+        }
+        last_kept_separator = *separator;
+        last_kept = Some(i);
+    }
+    if last_kept_separator && let Some(i) = last_kept {
+        out.push(i);
+    }
+    out.sort_unstable();
+    out
+}
+
+#[cfg(test)]
+mod context_menu_removal_tests {
+    use super::context_menu_removals;
+
+    const NAV: (bool, bool) = (true, false);
+    const SEP: (bool, bool) = (false, true);
+    const ITEM: (bool, bool) = (false, false);
+
+    #[test]
+    fn navigation_goes_and_no_separator_is_left_dangling() {
+        // Página lisa: atrás, adelante, detener, recargar → no queda nada.
+        assert_eq!(context_menu_removals(&[NAV, NAV, NAV, NAV]), vec![0, 1, 2, 3]);
+        // Con el inspector: navegación, separador, Inspect Element → queda solo el inspector.
+        assert_eq!(context_menu_removals(&[NAV, NAV, NAV, SEP, ITEM]), vec![0, 1, 2, 3]);
+        // Sobre un enlace no hay navegación: no se toca nada.
+        assert_eq!(context_menu_removals(&[ITEM, ITEM, SEP, ITEM]), Vec::<usize>::new());
+        // Navegación al final: se va con el separador que la precedía.
+        assert_eq!(context_menu_removals(&[ITEM, SEP, NAV]), vec![1, 2]);
+        // Navegación en medio: de los dos separadores que quedan juntos, uno.
+        assert_eq!(context_menu_removals(&[ITEM, SEP, NAV, SEP, ITEM]), vec![2, 3]);
+    }
 }
 
 /// ray-sublime #615: los elementos que la app añade al menú contextual PROPIO del webview de
@@ -4325,11 +4379,15 @@ fn set_context_items(id: i64, items: &[String]) -> Result<(), String> {
     let table_top = matches!(state.win, Win::Headless { .. }) || headless();
     #[cfg(target_os = "macos")]
     let native = matches!(state.win, Win::Mac { .. } | Win::View { mac: Some(_), .. });
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(target_os = "linux")]
+    let native = matches!(state.win, Win::Gtk { .. } | Win::View { gtk: Some(_), .. }) && gtk::context_menu_available();
+    #[cfg(windows)]
+    let native = matches!(state.win, Win::Windows { .. } | Win::View { win: Some(_), .. });
+    #[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
     let native = false;
     drop(map);
     if !table_top && !native {
-        return Err("ui: adding items to the webview's own context menu is not available on this platform yet (macOS only)".to_string());
+        return Err("ui: adding items to the webview's own context menu is not available on this platform yet".to_string());
     }
     if table_top {
         headless_menu_tags().lock().unwrap().extend(MenuItemSpec::tags(&decoded));
@@ -11817,6 +11875,180 @@ mod gtk {
         });
     }
 
+    /// ray-sublime #614, #615: el menú contextual PROPIO del webview (señal `context-menu` de
+    /// WebKitGTK). Símbolos opcionales: sin alguno, el menú queda como lo arma WebKit.
+    struct ContextApi {
+        get_items: unsafe extern "C" fn(*mut c_void) -> *mut GList,
+        remove: unsafe extern "C" fn(*mut c_void, *mut c_void),
+        append: unsafe extern "C" fn(*mut c_void, *mut c_void),
+        menu_new: unsafe extern "C" fn() -> *mut c_void,
+        item_stock_action: unsafe extern "C" fn(*mut c_void) -> i32,
+        item_is_separator: unsafe extern "C" fn(*mut c_void) -> i32,
+        item_separator: unsafe extern "C" fn() -> *mut c_void,
+        item_from_gaction: unsafe extern "C" fn(*mut c_void, *const std::ffi::c_char, *mut c_void) -> *mut c_void,
+        item_with_submenu: unsafe extern "C" fn(*const std::ffi::c_char, *mut c_void) -> *mut c_void,
+        action_new: unsafe extern "C" fn(*const std::ffi::c_char, *const c_void) -> *mut c_void,
+        action_new_stateful: unsafe extern "C" fn(*const std::ffi::c_char, *const c_void, *mut c_void) -> *mut c_void,
+        action_set_enabled: unsafe extern "C" fn(*mut c_void, i32),
+        variant_new_boolean: unsafe extern "C" fn(i32) -> *mut c_void,
+    }
+    unsafe impl Send for ContextApi {}
+    unsafe impl Sync for ContextApi {}
+
+    fn context_api() -> Option<&'static ContextApi> {
+        static API: std::sync::OnceLock<Option<ContextApi>> = std::sync::OnceLock::new();
+        API.get_or_init(|| {
+            // SAFETY: literales NUL-terminados; las libs ya las cargó `api()` (mismo orden: 4.1,
+            // o 4.0 de respaldo); dlsym no retiene nada. Las firmas son las documentadas de
+            // WebKitGTK (2.18+ para `new_from_gaction`) y GIO/GLib.
+            unsafe {
+                let webkit = {
+                    let w = dlopen(c"libwebkit2gtk-4.1.so.0".as_ptr(), RTLD_NOW | RTLD_GLOBAL);
+                    if w.is_null() { dlopen(c"libwebkit2gtk-4.0.so.37".as_ptr(), RTLD_NOW | RTLD_GLOBAL) } else { w }
+                };
+                let gio = dlopen(c"libgio-2.0.so.0".as_ptr(), RTLD_NOW | RTLD_GLOBAL);
+                let glib = dlopen(c"libglib-2.0.so.0".as_ptr(), RTLD_NOW | RTLD_GLOBAL);
+                let sym = |lib: *mut c_void, name: &std::ffi::CStr| -> Option<*mut c_void> {
+                    if lib.is_null() {
+                        return None;
+                    }
+                    let p = dlsym(lib, name.as_ptr());
+                    (!p.is_null()).then_some(p)
+                };
+                Some(ContextApi {
+                    get_items: std::mem::transmute::<*mut c_void, unsafe extern "C" fn(*mut c_void) -> *mut GList>(sym(webkit, c"webkit_context_menu_get_items")?),
+                    remove: std::mem::transmute::<*mut c_void, unsafe extern "C" fn(*mut c_void, *mut c_void)>(sym(webkit, c"webkit_context_menu_remove")?),
+                    append: std::mem::transmute::<*mut c_void, unsafe extern "C" fn(*mut c_void, *mut c_void)>(sym(webkit, c"webkit_context_menu_append")?),
+                    menu_new: std::mem::transmute::<*mut c_void, unsafe extern "C" fn() -> *mut c_void>(sym(webkit, c"webkit_context_menu_new")?),
+                    item_stock_action: std::mem::transmute::<*mut c_void, unsafe extern "C" fn(*mut c_void) -> i32>(sym(webkit, c"webkit_context_menu_item_get_stock_action")?),
+                    item_is_separator: std::mem::transmute::<*mut c_void, unsafe extern "C" fn(*mut c_void) -> i32>(sym(webkit, c"webkit_context_menu_item_is_separator")?),
+                    item_separator: std::mem::transmute::<*mut c_void, unsafe extern "C" fn() -> *mut c_void>(sym(webkit, c"webkit_context_menu_item_new_separator")?),
+                    item_from_gaction: std::mem::transmute::<*mut c_void, unsafe extern "C" fn(*mut c_void, *const std::ffi::c_char, *mut c_void) -> *mut c_void>(sym(webkit, c"webkit_context_menu_item_new_from_gaction")?),
+                    item_with_submenu: std::mem::transmute::<*mut c_void, unsafe extern "C" fn(*const std::ffi::c_char, *mut c_void) -> *mut c_void>(sym(webkit, c"webkit_context_menu_item_new_with_submenu")?),
+                    action_new: std::mem::transmute::<*mut c_void, unsafe extern "C" fn(*const std::ffi::c_char, *const c_void) -> *mut c_void>(sym(gio, c"g_simple_action_new")?),
+                    action_new_stateful: std::mem::transmute::<*mut c_void, unsafe extern "C" fn(*const std::ffi::c_char, *const c_void, *mut c_void) -> *mut c_void>(sym(gio, c"g_simple_action_new_stateful")?),
+                    action_set_enabled: std::mem::transmute::<*mut c_void, unsafe extern "C" fn(*mut c_void, i32)>(sym(gio, c"g_simple_action_set_enabled")?),
+                    variant_new_boolean: std::mem::transmute::<*mut c_void, unsafe extern "C" fn(i32) -> *mut c_void>(sym(glib, c"g_variant_new_boolean")?),
+                })
+            }
+        })
+        .as_ref()
+    }
+
+    /// ¿Puede este sistema añadir elementos al menú contextual del webview?
+    pub(super) fn context_menu_available() -> bool {
+        api().is_ok() && context_api().is_some()
+    }
+
+    /// `WebKitContextMenuAction`: atrás, adelante, detener y recargar.
+    const NAVIGATION_ACTIONS: [i32; 4] = [10, 11, 12, 13];
+
+    struct ContextCtx {
+        id: i64,
+    }
+
+    extern "C" fn drop_context_ctx(data: *mut c_void, _closure: *mut c_void) {
+        // SAFETY: `data` es el Box<ContextCtx> de `connect_context_menu`; GLib lo llama una vez.
+        drop(unsafe { Box::from_raw(data as *mut ContextCtx) });
+    }
+
+    /// `context-menu(webview, WebKitContextMenu*, GdkEvent*, WebKitHitTestResult*, data)`:
+    /// FALSE = se muestra el menú (ya retocado).
+    extern "C" fn on_context_menu(_webview: Widget, menu: *mut c_void, _event: *mut c_void, _hit: *mut c_void, data: *mut c_void) -> i32 {
+        let (Some(ca), Ok(api)) = (context_api(), api().as_ref()) else { return 0 };
+        // SAFETY: `data` es el ContextCtx de `connect_context_menu`; vive hasta el GClosureNotify.
+        let id = unsafe { &*(data as *const ContextCtx) }.id;
+        // SAFETY: hilo gtk, dentro de la señal: `menu` y sus items están vivos. La lista de
+        // `get_items` es del menú (no se libera) y se copia antes de quitar nada.
+        unsafe {
+            let mut items = Vec::new();
+            let mut node = (ca.get_items)(menu);
+            while !node.is_null() {
+                items.push((*node).data);
+                node = (*node).next;
+            }
+            let described: Vec<(bool, bool)> =
+                items.iter().map(|&it| (NAVIGATION_ACTIONS.contains(&(ca.item_stock_action)(it)), (ca.item_is_separator)(it) != 0)).collect();
+            let removed = super::context_menu_removals(&described);
+            for &i in &removed {
+                (ca.remove)(menu, items[i]);
+            }
+            let specs = super::context_items().lock().unwrap().get(&id).cloned().unwrap_or_default();
+            if specs.is_empty() {
+                return 0;
+            }
+            if removed.len() < items.len() {
+                (ca.append)(menu, (ca.item_separator)());
+            }
+            append_context_items(ca, api, menu, &specs, id);
+        }
+        0
+    }
+
+    /// Añade los elementos de la app a un `WebKitContextMenu`. Cada uno es una `GSimpleAction`
+    /// (con estado booleano si va marcado: WebKit la pinta como casilla) cuyo `activate` emite
+    /// el evento `"menu"`; el item se queda con la acción y el contexto muere con ella.
+    unsafe fn append_context_items(ca: &ContextApi, api: &Api, menu: *mut c_void, specs: &[super::MenuItemSpec], id: i64) {
+        unsafe {
+            for spec in specs {
+                if spec.is_separator() {
+                    (ca.append)(menu, (ca.item_separator)());
+                    continue;
+                }
+                let label = std::ffi::CString::new(spec.label.replace('\0', "")).unwrap();
+                if spec.submenu {
+                    let sub = (ca.menu_new)();
+                    append_context_items(ca, api, sub, &spec.children, id);
+                    (ca.append)(menu, (ca.item_with_submenu)(label.as_ptr(), sub));
+                    continue;
+                }
+                // Un nombre por acción: WebKit las reúne en un grupo por nombre, y con uno
+                // repetido todos los items acaban siendo el último.
+                static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+                let name = std::ffi::CString::new(format!("ray-context-{}", NEXT.fetch_add(1, Ordering::Relaxed))).unwrap();
+                let action = if spec.checked {
+                    (ca.action_new_stateful)(name.as_ptr(), std::ptr::null(), (ca.variant_new_boolean)(1))
+                } else {
+                    (ca.action_new)(name.as_ptr(), std::ptr::null())
+                };
+                if action.is_null() {
+                    continue;
+                }
+                if !spec.enabled {
+                    (ca.action_set_enabled)(action, 0);
+                }
+                let ctx = Box::into_raw(Box::new(MenuCtx { tag: spec.tag.clone(), window: id }));
+                (api.signal_connect3)(action, c"activate".as_ptr(), on_context_action, ctx as *mut c_void, drop_menu_ctx, 0);
+                (ca.append)(menu, (ca.item_from_gaction)(action, label.as_ptr(), std::ptr::null_mut()));
+                (api.g_object_unref)(action);
+            }
+        }
+    }
+
+    /// `activate(GSimpleAction*, GVariant*, data)` de un elemento de la app.
+    extern "C" fn on_context_action(_action: Widget, _parameter: *mut c_void, data: *mut c_void) {
+        // SAFETY: `data` es el MenuCtx de `append_context_items`; vive hasta el GClosureNotify.
+        let ctx = unsafe { &*(data as *const MenuCtx) };
+        super::push_event("menu", ctx.window, &ctx.tag);
+    }
+
+    /// Conecta `context-menu` al webview recién creado de la ventana o vista `id`.
+    unsafe fn connect_context_menu(api: &Api, webview: Widget, id: i64) {
+        if context_api().is_none() {
+            return;
+        }
+        let ctx = Box::into_raw(Box::new(ContextCtx { id }));
+        // SAFETY: mismo símbolo `g_signal_connect_data`; el handler recibe cinco argumentos y
+        // devuelve gboolean: se castea al alias de la llamada, que solo transporta el puntero.
+        unsafe {
+            let handler = std::mem::transmute::<
+                extern "C" fn(Widget, *mut c_void, *mut c_void, *mut c_void, *mut c_void) -> i32,
+                extern "C" fn(Widget, *mut c_void, *mut c_void) -> i32,
+            >(on_context_menu);
+            (api.signal_connect_ret)(webview, c"context-menu".as_ptr(), handler, ctx as *mut c_void, drop_context_ctx, 0);
+        }
+    }
+
     /// M259: el contexto del `deactivate` de un menú contextual — el menú y sus items, para
     /// purgar el registro por tag y destruir el menú (en un idle: nunca dentro de su propia señal).
     struct PopupCtx {
@@ -12745,6 +12977,7 @@ mod gtk {
                     (api.signal_connect3)(webview, c"notify::title".as_ptr(), on_page_title, ctx(), drop_page_ctx, 0);
                     (api.signal_connect3)(webview, c"notify::uri".as_ptr(), on_page_uri, ctx(), drop_page_ctx, 0);
                 }
+                connect_context_menu(api, webview, id);
                 Ok(webview)
             }
         }
@@ -15249,6 +15482,7 @@ mod win {
     use windows::Win32::UI::Input::KeyboardAndMouse::{GetKeyState, VK_CONTROL, VK_MENU, VK_SHIFT};
     use webview2_com::{
         AddScriptToExecuteOnDocumentCreatedCompletedHandler, CallDevToolsProtocolMethodCompletedHandler, CoTaskMemPWSTR,
+        ContextMenuRequestedEventHandler, CustomItemSelectedEventHandler,
         CreateCoreWebView2ControllerCompletedHandler, CreateCoreWebView2EnvironmentCompletedHandler,
         ContentLoadingEventHandler, DocumentTitleChangedEventHandler, ExecuteScriptCompletedHandler, FocusChangedEventHandler, NavigationCompletedEventHandler, NavigationStartingEventHandler,
         SourceChangedEventHandler, WebMessageReceivedEventHandler, WebResourceRequestedEventHandler,
@@ -16544,7 +16778,125 @@ mod win {
             let url = wide(url);
             let _ = webview.Navigate(PCWSTR(url.as_ptr()));
         }
+        // ray-sublime #614, #615: el menú contextual propio de WebView2, sin navegación y con
+        // los elementos de la app al final. Con un runtime anterior a estas interfaces, el
+        // menú queda como lo arma WebView2.
+        // SAFETY: registro de un handler del crate sobre un webview vivo (el token no se usa).
+        unsafe {
+            use windows::core::Interface;
+            let environment = webview.cast::<ICoreWebView2_2>().and_then(|w| w.Environment()).and_then(|e| e.cast::<ICoreWebView2Environment9>());
+            if let (Ok(webview11), Ok(environment)) = (webview.cast::<ICoreWebView2_11>(), environment) {
+                let mut token = 0i64;
+                let _ = webview11.add_ContextMenuRequested(
+                    &ContextMenuRequestedEventHandler::create(Box::new(move |_sender, args: Option<ICoreWebView2ContextMenuRequestedEventArgs>| {
+                        let Some(args) = args else { return Ok(()) };
+                        // (`args` es el del evento en curso; hilo de la interfaz.)
+                        let menu = args.MenuItems()?;
+                        let kept = strip_navigation(&menu)?;
+                        let specs = super::context_items().lock().unwrap().get(&id).cloned().unwrap_or_default();
+                        if specs.is_empty() {
+                            return Ok(());
+                        }
+                        if kept > 0 {
+                            append_context_separator(&environment, &menu)?;
+                        }
+                        append_context_items(&environment, &menu, &specs, id)
+                    })),
+                    &mut token,
+                );
+            }
+        }
         Ok((controller, webview))
+    }
+
+    fn context_item_count(menu: &ICoreWebView2ContextMenuItemCollection) -> windows::core::Result<u32> {
+        let mut count = 0u32;
+        // SAFETY: colección viva; `count` es un local.
+        unsafe { menu.Count(&mut count)? };
+        Ok(count)
+    }
+
+    /// ray-sublime #614: quita «Back», «Forward» y «Refresh» del menú de WebView2 (por el
+    /// nombre estable de cada item) y los separadores que quedan sueltos. Devuelve cuántos
+    /// elementos quedan.
+    unsafe fn strip_navigation(menu: &ICoreWebView2ContextMenuItemCollection) -> windows::core::Result<u32> {
+        let count = context_item_count(menu)?;
+        let mut described = Vec::with_capacity(count as usize);
+        // SAFETY: índices dentro de `Count`; `Name` entrega una cadena de CoTaskMem que
+        // `CoTaskMemPWSTR` libera.
+        unsafe {
+            for i in 0..count {
+                let item = menu.GetValueAtIndex(i)?;
+                let mut name = PWSTR::null();
+                item.Name(&mut name)?;
+                let name = CoTaskMemPWSTR::from(name).to_string();
+                let mut kind = COREWEBVIEW2_CONTEXT_MENU_ITEM_KIND_COMMAND;
+                item.Kind(&mut kind)?;
+                described.push((matches!(name.as_str(), "back" | "forward" | "reload"), kind == COREWEBVIEW2_CONTEXT_MENU_ITEM_KIND_SEPARATOR));
+            }
+            let removed = super::context_menu_removals(&described);
+            for &i in removed.iter().rev() {
+                menu.RemoveValueAtIndex(i as u32)?;
+            }
+            Ok(count - removed.len() as u32)
+        }
+    }
+
+    unsafe fn append_context_separator(environment: &ICoreWebView2Environment9, menu: &ICoreWebView2ContextMenuItemCollection) -> windows::core::Result<()> {
+        // SAFETY: entorno y colección vivos (el evento en curso).
+        unsafe {
+            let separator = environment.CreateContextMenuItem(&wide(""), None::<&windows::Win32::System::Com::IStream>, COREWEBVIEW2_CONTEXT_MENU_ITEM_KIND_SEPARATOR)?;
+            menu.InsertValueAtIndex(context_item_count(menu)?, &separator)
+        }
+    }
+
+    /// ray-sublime #615: añade los elementos de la app al final de un menú de WebView2. La
+    /// elección de cada uno emite el evento `"menu"` de la ventana o vista `id`.
+    unsafe fn append_context_items(
+        environment: &ICoreWebView2Environment9,
+        menu: &ICoreWebView2ContextMenuItemCollection,
+        specs: &[super::MenuItemSpec],
+        id: i64,
+    ) -> windows::core::Result<()> {
+        // SAFETY: entorno y colección vivos (el evento en curso); los items recién creados.
+        unsafe {
+            for spec in specs {
+                if spec.is_separator() {
+                    append_context_separator(environment, menu)?;
+                    continue;
+                }
+                let label = wide(&spec.label);
+                let kind = if spec.submenu {
+                    COREWEBVIEW2_CONTEXT_MENU_ITEM_KIND_SUBMENU
+                } else if spec.checked {
+                    COREWEBVIEW2_CONTEXT_MENU_ITEM_KIND_CHECK_BOX
+                } else {
+                    COREWEBVIEW2_CONTEXT_MENU_ITEM_KIND_COMMAND
+                };
+                let item = environment.CreateContextMenuItem(&label, None::<&windows::Win32::System::Com::IStream>, kind)?;
+                if spec.submenu {
+                    append_context_items(environment, &item.Children()?, &spec.children, id)?;
+                } else {
+                    if spec.checked {
+                        item.SetIsChecked(true)?;
+                    }
+                    let tag = spec.tag.clone();
+                    let mut token = 0i64;
+                    item.add_CustomItemSelected(
+                        &CustomItemSelectedEventHandler::create(Box::new(move |_item, _args| {
+                            super::push_event("menu", id, &tag);
+                            Ok(())
+                        })),
+                        &mut token,
+                    )?;
+                }
+                if !spec.enabled {
+                    item.SetIsEnabled(false)?;
+                }
+                menu.InsertValueAtIndex(context_item_count(menu)?, &item)?;
+            }
+        }
+        Ok(())
     }
 
     // ── ray-surf #550: vistas dentro de una ventana ─────────────────────────────────────────

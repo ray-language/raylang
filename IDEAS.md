@@ -5659,14 +5659,11 @@ Entregado de esta tanda: `audio.underruns` y la traza del sumidero de pruebas (#
 §546), el menú contextual sin navegación en macOS (#614, DESIGN §547) y dos frases en la
 referencia (#612, #613). Lo que sigue pide superficie nueva o trabajo en tres plataformas.
 
-- **`ui.print` fuera de macOS y `ui.print_to_pdf`** (resto del #613). `ui.print(h)` y el
-  `window.print()` de la página están hechos en macOS (DESIGN §548). Falta mirar qué hace
-  `window.print()` en WebView2 y WebKitGTK (puede que ya imprima) y dar ahí `ui.print`
-  (`ShowPrintUI`, `webkit_print_operation_run_dialog`). `ui.print_to_pdf(h, path)` (`createPDF`
-  en WKWebView) exportaría sin pasar por el diálogo; el hallazgo lo daba como opcional.
-- **`ui.context_menu_items` en Windows y Linux** (resto del #615; hecho en macOS, DESIGN §548):
-  `ContextMenuRequested` de WebView2 y la señal `context-menu` de WebKitGTK. Con el mismo
-  gancho se quitaría «Reload» allí (resto del #614), que sigue sin caso medido.
+- **`ui.print_to_pdf`** (resto del #613). `ui.print(h)` y el `window.print()` de la página están
+  hechos en macOS (DESIGN §548) y en Linux y Windows (DESIGN §551). `ui.print_to_pdf(h, path)`
+  (`createPDF` en WKWebView, `PrintToPdf` en WebView2, `webkit_print_operation_print` con un
+  archivo de destino en WebKitGTK) exportaría sin pasar por el diálogo; el hallazgo lo daba como
+  opcional.
 - **Elementos del menú contextual según dónde se hizo el clic.** Hoy son fijos por ventana y
   hay que ponerlos antes del clic derecho. Que la página los decida en su `contextmenu`
   pediría retener el menú hasta que conteste; sin caso todavía.

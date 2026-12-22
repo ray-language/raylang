@@ -25594,3 +25594,43 @@ ahí el `Map` no salía de un patrón.
 
 Pruebas en `tests/rayq_1_27_134_cli.rs`: los dos repros del hallazgo en la VM, el intérprete y
 el nativo, más un `Map` cuyo `get` sigue yendo al prelude.
+
+## 551. `ui.print`, `ui.context_menu_items` y el menú sin navegación, en Linux y Windows (ray-minutauro #613, ray-sublime #614, #615)
+
+**De dónde viene.** La 1.27.138 dio las tres cosas solo en macOS (§547, §548) y dejó el resto
+de escritorios en IDEAS, con la duda de qué hacía `window.print()` en WebKitGTK y WebView2.
+
+**Imprimir.** Los dos webviews ya atienden el `window.print()` de la página: WebKitGTK emite su
+señal `print`, cuyo manejador por defecto abre el diálogo de GTK, y WebView2 abre su vista previa
+de impresión. Así que ahí no hay nada que arreglar en la página, y `ui.print(h)` es un
+`eval_js(h, "window.print()")`. Se descartó llamar a `webkit_print_operation_run_dialog` y a
+`ShowPrintUI` directamente: el primero corre un bucle anidado dentro de un trabajo de la cola
+del hilo de GTK, y ninguno de los dos da nada que la página no dé ya. El precio es que una
+página que reemplace `window.print` decide qué pasa; la referencia lo dice. En macOS sigue el
+camino de §548 (ahí el webview ignora `window.print()` y lo atiende el host).
+
+**El menú contextual.** Un solo gancho por plataforma hace las dos cosas, quitar la navegación
+y añadir los elementos de la app:
+
+- **Linux**: la señal `context-menu` del `WebKitWebView`, conectada en `new_webview` (ventanas
+  y vistas). Se quitan los items cuya acción de serie es atrás, adelante, detener o recargar.
+  Los de la app son `GSimpleAction` (con estado booleano si van marcados, que WebKit pinta
+  como casilla) envueltas con `webkit_context_menu_item_new_from_gaction`; su `activate` emite
+  el evento `"menu"`. Cada acción lleva un nombre único: WebKit las reúne en un grupo por
+  nombre, y con uno repetido todos los items resultaban ser el último (marcado y activo).
+- **Windows**: `ContextMenuRequested` de `ICoreWebView2_11`. Se quitan los items de nombre
+  `back`, `forward` y `reload`; los de la app se crean con `CreateContextMenuItem` del entorno
+  (`ICoreWebView2Environment9`) y avisan por `CustomItemSelected`. Con un runtime de WebView2
+  anterior a esas interfaces el menú queda como lo arma WebView2 y nada falla.
+
+La regla de qué quitar (`context_menu_removals`) es común a los dos y es pura: además de la
+navegación, los separadores que quedarían sueltos al principio, al final o repetidos. En macOS
+sigue la de §547, que trabaja sobre el `NSMenu`.
+
+**Verificación.** Linux, en la VM con una ventana real bajo un compositor sin pantalla: el menú
+sobre la página sale solo con los elementos de la app (uno marcado, uno deshabilitado y un
+submenú, cada cual con su aspecto), sobre texto seleccionado conserva «Copy» y los añade tras un
+separador, elegir uno entrega `menu: demo:convert`, y tanto `ui.print` como el botón de la
+página con `window.print()` abren el diálogo «Imprimir». La regla tiene su prueba unitaria, y
+la traza headless de `tests/ui_cli.rs` no cambia.
+

@@ -896,7 +896,7 @@ pub fn popup_menu_at(h: int, x: int, y: int, items: [MenuItem]) -> Result<int, s
 /// Submenus, check marks and disabled items work as in `popup_menu`; a `shortcut` is shown and
 /// binds nothing here.
 ///
-/// macOS only for now: `Err` on Linux, Windows, iOS and Android. Headless: `Ok`.
+/// macOS, Linux and Windows; `Err` on iOS and Android. Headless: `Ok`.
 ///
 /// ```raylang
 /// let _ = ui.context_menu_items(w, [ui.item("color:convert", "Color: Convert at the Caret", "")]);
@@ -913,11 +913,15 @@ pub fn context_menu_items(h: int, items: [MenuItem]) -> Result<int, string> {
 /// a sheet of the window and this call returns as soon as it asks for it: what the user does
 /// there (print, save, cancel) is not reported. The page prints with its `@media print` styles.
 ///
-/// The page's own `window.print()` opens the same dialog (the system webview ignores it
-/// otherwise); with `bridge = "off"` or `"script"` the page has no channel to the host and
-/// only this function prints.
+/// The page's own `window.print()` opens the same dialog. On macOS the system webview ignores
+/// it by itself and the host answers it, so with `bridge = "off"` or `"script"` (no channel
+/// from the page to the host) only this function prints there.
 ///
-/// macOS only for now: `Err` on Linux, Windows, iOS and Android. Headless: `Ok`, no effect.
+/// On Linux the dialog is GTK's (with "Print to File" for a PDF) and on Windows it is
+/// WebView2's print preview (with "Save as PDF"); in both, this asks the page for its
+/// `window.print()`, so a page that replaces that function decides what happens.
+///
+/// `Err` on iOS and Android. Headless: `Ok`, no effect.
 pub fn print(h: int) -> Result<int, string> {
     let r = __ui_window(h, "print", "");
     if (r[0] == "ok") { Result.Ok(0) } else { Result.Err(r[1]) }

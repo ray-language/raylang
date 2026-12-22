@@ -613,8 +613,11 @@ own); RAY_AUDIO_SOURCE=tone or =null for tests;
 choosing the device: audio.devices() lists Device { id, name, input_channels, output_channels,
 default_input, default_output, sample_rate, transport } and audio.open_device(id, rate,
 channels, format, latency_ms) / audio.open_input_device(id, …) open one (empty list on iOS;
-audio.watch() + audio.next_change(h) park until a device is plugged/unplugged or the default
-changes — then call devices() again; if an open output's device is unplugged (macOS only; on
+audio.set_sample_rate(id, hz) -> Result<int,_> sets the device's NOMINAL rate (macOS only, `Err`
+elsewhere and for a rate the device lacks; system-wide and it stays; call it BEFORE opening so the
+stream is not converted — low latency needs the device's own rate; "" = default output);
+audio.watch() + audio.next_change(h) park until a device is plugged/unplugged, the default
+changes or a device's sample rate changes — then call devices() again; if an open output's device is unplugged (macOS only; on
 other systems rely on next_change): an output opened without choosing a device moves to the new
 default by itself (positions keep counting), one from open_device ends and write returns
 Err("audio: the output device was disconnected"); tests: RAY_AUDIO_DEVICES=a,b makes devices() list those and

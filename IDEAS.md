@@ -5667,11 +5667,9 @@ referencia (#612, #613). Lo que sigue pide superficie nueva o trabajo en tres pl
 - **Elementos del menú contextual según dónde se hizo el clic.** Hoy son fijos por ventana y
   hay que ponerlos antes del clic derecho. Que la página los decida en su `contextmenu`
   pediría retener el menú hasta que conteste; sin caso todavía.
-- **Frecuencia de muestreo del dispositivo** (ray-daw #612). Cuando otra app deja el
-  dispositivo a 44,1 kHz, la entrada de baja latencia de un programa a 48 kHz cae a bloques de
-  ~11 ms. Propuesta: `audio.set_sample_rate(device_id, rate)`
-  (`kAudioDevicePropertyNominalSampleRate`, que el runtime ya lee) o abrir «a la frecuencia
-  que tenga el dispositivo» y decir cuál. Cambiar la frecuencia afecta a las demás apps: decidir
-  antes cuál de las dos formas. Impacto: MEDIO, solo macOS de entrada.
+- **Frecuencia de muestreo del dispositivo** (ray-daw #612): hecho en macOS con
+  `audio.set_sample_rate(device, rate)` (DESIGN §552). Queda abierto, sin caso: lo equivalente
+  en iOS (`AVAudioSession.setPreferredSampleRate`, que es una preferencia y no una orden) y un
+  `audio.sample_rates(device)` que liste las admitidas (hoy van en el mensaje de `Err`).
 - **`audio.underruns` en ALSA, AAudio y WASAPI** (resto del #611): hoy dan `Err`. ALSA avisa
   con `EPIPE` y AAudio tiene `getXRunCount`; sin caso de usuario todavía.

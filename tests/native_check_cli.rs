@@ -25,9 +25,11 @@ fn rustc_available() -> bool {
     found
 }
 
-/// El repro del hallazgo: una clausura local capturada por la de `spawn`.
+/// Lo que sigue fuera del subconjunto: una función guardada en una variable REASIGNABLE y
+/// capturada por la de `spawn` (la de un `let`, el repro del hallazgo, ya se reconstruye dentro
+/// de la fibra: `tests/native_spawn_fn_capture_cli.rs`).
 const CAPTURED: &str = r#"fn show(ch: Channel<string>) -> unit {
-    let later = fn(text: string) -> unit { send(ch, text); };
+    var later = fn(text: string) -> unit { send(ch, text); };
     let _f = spawn(fn() -> unit { later("from the fiber"); });
 }
 

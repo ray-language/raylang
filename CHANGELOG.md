@@ -13,6 +13,15 @@ Todas las versiones notables de raylang. El formato sigue el espíritu de
   demás apps y se queda puesto. Solo macOS; en los demás sistemas devuelve `Err`. De paso,
   `audio.next_change` avisa también cuando cambia la frecuencia de un dispositivo, así que el
   programa ya no tiene que sondear `audio.devices()` para enterarse.
+- **Nativo: una clausura local capturada por `spawn` ya compila** (ray-sublime #584).
+  `let later = fn(text: string) -> unit { send(ch, text); }; spawn(fn() -> unit { later("hi"); });`
+  funcionaba en la VM y en el binario nativo dejaba la función como stub, que abortaba al pasar
+  por ahí. Ahora el binario hace lo mismo que la VM: la clausura se vuelve a construir dentro de
+  la fibra y cruza lo que captura. Vale para `spawn`, `spawn_local` y `spawn_isolated`, y para
+  una clausura guardada que se pasa a un parámetro que cruza de fibra. Siguen fuera, con el
+  mismo aviso de antes: una función guardada en un `var`, la que devuelve una llamada, y la
+  clausura cuyas capturas se redeclaran antes del `spawn`.
+
 - **`ui.print` y `ui.context_menu_items`, también en Linux y Windows** (ray-minutauro #613,
   ray-sublime #615). `ui.print(h)` abre el diálogo de impresión de GTK en Linux y la vista previa
   de impresión de WebView2 en Windows. `ui.context_menu_items(h, items)` añade tus elementos al

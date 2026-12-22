@@ -2413,7 +2413,8 @@ upvalues* y `vm/transfer.rs` copia `Obj::Closure` en profundidad entre heaps (M3
 vivo. Es una **divergencia del backend nativo**, hoy degradada a fallo limpio y guiado:
 
 - fn **suelta** capturada por `spawn` → error en transpilación ("cannot cross threads… yet"),
-  salvo por la vía N5c (abajo).
+  salvo por la vía N5c (abajo) y, desde DESIGN §553 (ray-sublime #584), salvo la clausura local
+  inmutable `let f = fn(…) { … };`, que se reconstruye dentro de la fibra.
 - fn **dentro de un compuesto** que cruza → el conversor `__to_send_N` del tipo entero se emite
   como stub que **panica en runtime** ("value of a type holding functions cannot cross a thread
   boundary… rebuild it inside the fiber").

@@ -464,7 +464,7 @@ fn serve_raw_handlers_with_state_natively() {
 
 fn main() -> int {
     let hits: Channel<int> = Channel.bounded(8);
-    let handler = fn(req: webserver.Request, conn: int) {
+    var handler = fn(req: webserver.Request, conn: int) {
         send(hits, 1);
         let _ = webserver.send_response(conn, webserver.text(200, "hi"));
     };

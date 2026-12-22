@@ -38,6 +38,7 @@ impl Transpiler {
         let prev_cells = std::mem::take(&mut self.cells);
         let prev_marked = std::mem::take(&mut self.send_fn_params);
         let prev_dicts = std::mem::take(&mut self.dict_params);
+        let prev_fn_lets = std::mem::take(&mut self.fn_lets);
         // Estado de emisión que es de UNA función: si esta falla a medias (y sale como stub), ni el
         // cast de closures ni los préstamos izados deben llegar a la siguiente.
         let prev_cast = std::mem::take(&mut self.cast_fn_literals);
@@ -53,6 +54,7 @@ impl Transpiler {
         self.cells = prev_cells;
         self.send_fn_params = prev_marked;
         self.dict_params = prev_dicts;
+        self.fn_lets = prev_fn_lets;
         self.cast_fn_literals = prev_cast;
         self.hoisted_borrows = prev_hoisted;
         self.struct_guard = prev_struct_guard;
@@ -812,7 +814,63 @@ impl Transpiler {
             Type::Struct(n, a) if self.enums.contains(n) => Type::Enum(n.clone(), a.clone()),
             _ => t,
         };
+        // ray-sublime #584: una declaración nueva de `name` en este ámbito deja sin valor lo
+        // anotado de una clausura local con ese nombre (aquí o en un ámbito ya cerrado), y de las
+        // que capturaban la variable de este ámbito que ahora queda sombreada.
+        if !self.fn_lets.is_empty() {
+            let depth = self.scopes.len();
+            if let Some(own) = self.fn_lets.get_mut(name) {
+                own.retain(|def| def.depth < depth);
+            }
+            for defs in self.fn_lets.values_mut() {
+                defs.retain(|def| !def.free.iter().any(|(f, d)| f == name && *d == depth));
+            }
+        }
         self.scopes.last_mut().unwrap().insert(name.to_string(), t);
+    }
+
+    /// Profundidad (1 = el ámbito más externo) de la declaración más interna de `name`.
+    fn decl_depth(&self, name: &str) -> Option<usize> {
+        self.scopes.iter().rposition(|s| s.contains_key(name)).map(|i| i + 1)
+    }
+
+    /// ray-sublime #584: anota `let name = fn(…) { … };` (inmutable) como clausura que un `spawn`
+    /// puede reconstruir dentro de su fibra. Se llama justo tras declarar `name`.
+    fn note_fn_let(&mut self, name: &str, value: &Expr, ty: &Type) {
+        let ExprKind::Func(f) = &value.kind else { return };
+        let mut ids = std::collections::HashSet::new();
+        idents_of_block(&f.body, &mut ids);
+        let mut free: Vec<(String, usize)> = ids
+            .into_iter()
+            .filter(|n| n != name && !f.params.iter().any(|p| &p.name == n))
+            .filter_map(|n| self.decl_depth(&n).map(|d| (n, d)))
+            .collect();
+        free.sort();
+        self.fn_let_seq += 1;
+        let def = FnLet { value: value.clone(), ty: ty.clone(), free, depth: self.scopes.len(), seq: self.fn_let_seq };
+        self.fn_lets.entry(name.to_string()).or_default().push(def);
+    }
+
+    /// ray-sublime #584: la definición de la clausura local `name`, si AQUÍ sigue nombrando a la
+    /// que se anotó y a las mismas variables: la declaración más interna de `name` en ámbito es
+    /// la de su `let`, y la de cada captura es la que la clausura vio (una homónima posterior del
+    /// mismo ámbito borró la entrada en `declare`; una de un ámbito interior se ve aquí).
+    pub(super) fn rebuildable_fn(&self, name: &str) -> Option<FnLet> {
+        let depth = self.decl_depth(name)?;
+        let def = self.fn_lets.get(name)?.iter().rev().find(|def| def.depth == depth)?;
+        def.free.iter().all(|(f, d)| self.decl_depth(f) == Some(*d)).then(|| def.clone())
+    }
+
+    /// ray-sublime #584: dentro de una fibra, vuelve a definir las clausuras locales que su cuerpo
+    /// usa (`let f = Rc::new(move |…| …);`), en el orden en que se definieron fuera. Sus capturas
+    /// ya están reconstruidas en el bloque como locales del mismo nombre.
+    pub(super) fn emit_fn_rebuilds(&mut self, out: &mut String, rebuilds: &[(String, FnLet)]) -> Result<(), String> {
+        for (name, def) in rebuilds {
+            write!(out, "let {} = ", mangle(name)).unwrap();
+            self.emit_typed(out, &def.value, &def.ty)?;
+            out.push_str("; ");
+        }
+        Ok(())
     }
 
     pub(super) fn lookup(&self, name: &str) -> Option<&Type> {
@@ -1031,7 +1089,10 @@ impl Transpiler {
                 out.push_str(" = ");
                 self.emit_typed(out, value, &vty)?; // pina el tipo sized de un literal (`u8`/`u32`/`u64`)
                 out.push_str(";\n");
-                self.declare(name, vty);
+                self.declare(name, vty.clone());
+                if !*mutable {
+                    self.note_fn_let(name, value, &vty);
+                }
             }
             // Desestructuración de tupla: `let (a, b) = e;` → `let (a, b) = e;` (`_` descarta; `var`→mut).
             StmtKind::LetTuple { names, value, mutable } => {
@@ -1531,6 +1592,20 @@ impl Transpiler {
         // ámbito exterior pueda seguir usándolas y la mutación se comparta (M4).
         let mut refd = std::collections::HashSet::new();
         idents_of_block(&fnexpr.body, &mut refd);
+        // ray-sublime #584: si el cuerpo lanza fibras, una clausura local de FUERA que use puede
+        // reconstruirse dentro de ellas, y entonces lo que ESA captura también se usa aquí.
+        if ["spawn", "spawn_local", "spawn_isolated"].iter().any(|s| refd.contains(*s)) {
+            let mut pending: Vec<String> = refd.iter().cloned().collect();
+            while let Some(n) = pending.pop() {
+                if let Some(def) = self.rebuildable_fn(&n) {
+                    for (f, _) in def.free {
+                        if refd.insert(f.clone()) {
+                            pending.push(f);
+                        }
+                    }
+                }
+            }
+        }
         // M356 (raylb L12): `cells` va por NOMBRE en toda la función. Un parámetro de la closure
         // que se llame como una `var` declarada MÁS ABAJO (otro ámbito) no es una captura — el
         // parámetro la sombrea, y la celda ni siquiera existe aún (`let i = i.clone();` → E0425).
@@ -1569,9 +1644,15 @@ impl Transpiler {
         // (`.clone()` del árbol: la closure es Fn, no FnOnce) — deep copy, semántica M38. Los
         // canales/Tasks y los params fn marcados se pre-clonan (son Send de por sí).
         let mut send_caps: Vec<(String, Type, bool)> = Vec::new();
+        let mut rebuilds: Vec<(String, FnLet)> = Vec::new();
         if !boxed {
-            let (caps, clones) = self.spawn_captures(&fnexpr.body)?;
+            let (caps, clones, rebuilt) = self.spawn_captures(&fnexpr.body)?;
             send_caps = caps;
+            rebuilds = rebuilt;
+            // Lo que nombran las clausuras a reconstruir también se usa dentro.
+            for (_, def) in &rebuilds {
+                refd.extend(def.free.iter().map(|(f, _)| f.clone()));
+            }
             out.push_str("{ ");
             for n in self.in_scope_channels() {
                 if refd.contains(&n) {
@@ -1635,7 +1716,8 @@ impl Transpiler {
         for p in &fnexpr.params {
             self.declare(&p.name, p.ty.clone());
         }
-        if !send_caps.is_empty() {
+        let inner_block = !send_caps.is_empty() || !rebuilds.is_empty();
+        if inner_block {
             out.push_str("{ ");
             for (i, (name, ty, is_cell)) in send_caps.iter().enumerate() {
                 let conv = self.from_send_expr(ty, &format!("__snd_{i}.clone()"))?;
@@ -1645,6 +1727,7 @@ impl Transpiler {
                     write!(out, "let {} = {conv}; ", mangle(name)).unwrap();
                 }
             }
+            self.emit_fn_rebuilds(out, &rebuilds)?;
         }
         // Las celdas propias de esta closure (una var suya capturada por una closure aún más interna).
         let added = self.enter_cells(&fnexpr.body);
@@ -1653,7 +1736,7 @@ impl Transpiler {
         self.scopes.pop();
         self.depth_active = saved_depth.0;
         self.tail_sites = saved_depth.1;
-        if !send_caps.is_empty() {
+        if inner_block {
             out.push_str(" }");
         }
         out.push_str(" }"); // M295: cierra el bloque del prólogo de profundidad

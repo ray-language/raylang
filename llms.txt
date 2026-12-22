@@ -372,8 +372,11 @@ What does NOT compile to a native binary (`ray build --native`; `ray check` and 
 it — the native backend reports it, `--release` rejects it): (1) a closure STORED IN A VARIABLE
 passed to a parameter that crosses to other fibers (`let h = fn(...) {...}; serve(host, port, h)`)
 — write the closure inline in the call, name a top-level function, or use the factory form
-(`serve_with(fn() -> handler { ... })`); (2) a function VALUE captured by `spawn` (`let f = ...;
-spawn(fn() { f() })`) — call a named function or pass data, not functions, over channels;
+(`serve_with(fn() -> handler { ... })`); (2) a function VALUE captured by `spawn` that is not a plain local closure — a `var`, a
+function returned by a call (`let f = make(); spawn(fn() { f() })`), or a closure whose captures
+are redeclared before the `spawn` — call a named function or pass data, not functions, over
+channels (an immutable `let f = fn(...) { ... };` captured by `spawn` DOES compile: it is rebuilt
+inside the fiber and what it captures crosses instead);
 (3) a value whose type holds functions (a struct with a `fn` field, a `Map<string, fn(...)>`)
 captured by `spawn`; (4) a `dyn Trait` value captured by `spawn` (`let p = mk(); spawn(fn() {
 p.go() })` with `fn mk() -> dyn Port`) — build the object inside the fiber. Rule of thumb: what

@@ -270,10 +270,11 @@ Un menú tuyo sustituye al del sistema. Sobre texto, el del webview trae Buscar,
 Herramientas de Escritura y Servicios, y con `popup_menu` se pierden. Para sumar elementos a ese
 menú en vez de reemplazarlo, `ui.context_menu_items(w, elementos)`: van al final, tras un
 separador, y la elección llega como el mismo evento `"menu"`. Se ponen antes del clic derecho y
-quedan hasta la siguiente llamada (`[]` los quita). Solo en macOS por ahora; en el resto da `Err`.
+quedan hasta la siguiente llamada (`[]` los quita). En el teléfono da `Err`.
 
 `ui.print(w)` abre el diálogo de impresión del sistema para la página de la ventana, con «Guardar
-como PDF», y el `window.print()` de la página hace lo mismo. También solo en macOS por ahora.
+como PDF», y el `window.print()` de la página hace lo mismo. En Linux el diálogo es el de GTK y
+en Windows la vista previa de impresión de WebView2.
 
 `ui.replace_menu(título, elementos)` rehace un menú entero, y `ui.submenu(título, elementos)` es un
 elemento que abre un submenú. Con los dos se hace el «Abrir reciente» de cualquier app de

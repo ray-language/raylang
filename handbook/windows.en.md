@@ -269,10 +269,11 @@ A menu of your own replaces the system's. Over text, the webview's menu carries 
 Translate, Writing Tools and Services, and `popup_menu` loses them. To add items to that menu
 instead of replacing it, `ui.context_menu_items(w, items)`: they go at the end, below a
 separator, and the choice arrives as the same `"menu"` event. Set them before the right click;
-they stay until the next call (`[]` takes them out). macOS only for now; `Err` elsewhere.
+they stay until the next call (`[]` takes them out). `Err` on the phone.
 
 `ui.print(w)` opens the system's print dialog for the window's page, with "Save as PDF", and the
-page's `window.print()` does the same. Also macOS only for now.
+page's `window.print()` does the same. On Linux the dialog is GTK's and on Windows it is
+WebView2's print preview.
 
 `ui.replace_menu(title, items)` rebuilds a whole menu, and `ui.submenu(title, items)` is an item
 that opens a submenu. Together they make the "Open Recent" of any document app, and `std/ui`
@@ -589,4 +590,4 @@ subsystem out of a binary that opens no windows.
 
 The notes leave the device: a [**server-rendered site**](ssr.en.md).
 
-<!-- sync: sha256:f3a2cd5184e7 -->
+<!-- sync: sha256:b884aa52e41c -->

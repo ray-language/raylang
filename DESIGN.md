@@ -25757,3 +25757,27 @@ de fibra» (se emite como literal en el sitio de la llamada).
 propósito. El Rust emitido para los 194 archivos del repo que ya transpilaban no cambia, y
 ninguno pasa a rechazarse. No se añade `unsafe`.
 
+## 554. `--project <dir>`: el proyecto se puede decir (ray-sublime #580)
+
+**Por qué se reabre.** §537 documentó la regla —manda el `ray.toml` de encima del directorio
+actual; solo sin él, el de encima del archivo (M366)— y ray-sublime lo sigue teniendo abierto:
+su modo de desarrollo lanza `ray run server/sqlite.ray` con el cwd en la carpeta que el lector
+tiene abierta, que puede ser otro proyecto, y el servicio no encuentra sus dependencias.
+Documentar la regla no le da al editor una forma de cumplirla: no siempre puede cambiar el cwd
+del proceso (el servicio resuelve rutas relativas contra él).
+
+**Lo que no se hace: invertir la regla.** Que mande el proyecto del archivo rompería el uso
+que M366 protege a propósito: un archivo suelto (un script, un ejemplo) compilado desde dentro
+de un proyecto es un módulo de ese proyecto y usa sus dependencias.
+
+**Lo que se hace.** Un flag que lo dice: `--project <dir>`. El proyecto es el de `<dir>` con
+la misma resolución que un directorio dado de argumento (`adopt_project_dir`: el `ray.toml` más
+cercano por encima, o el directorio si tiene `src/main.ray`; si no es un proyecto, 64). Se
+extrae en `run()` antes del dispatch (`take_project_flag`) y fija los dos `PROJECT_DIR` (el del
+CLI y el de la FFI, que son `OnceLock`: la primera llamada gana, así que las adopciones
+posteriores por cwd o por archivo no lo pisan). El archivo se sigue resolviendo contra el cwd.
+
+**Dónde se reconoce.** En `run`, `build`, `check`, `test`, `dev`, `profile`, `bundle` y `doc`,
+y solo ANTES del primer argumento `.ray` y de `--`: `ray run prog.ray --project x` le pasa
+`--project x` al programa, como hasta ahora.
+

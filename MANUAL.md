@@ -3513,6 +3513,8 @@ ray check [archivo|dir]  # alias de `ray build`: chequea sin ejecutar (un direct
                          # qué proyecto usa un comando: el ray.toml más cercano subiendo desde el DIRECTORIO ACTUAL; si no hay,
                          # el más cercano al archivo. Un archivo de un proyecto ANIDADO se corre desde dentro de él
                          # (`cd server && ray run sqlite.ray`) o por su directorio (`ray run server/`)
+ray run --project server server/sqlite.ray   # o se dice cuál: --project <dir> fija el proyecto sin importar el directorio actual
+                         # (también build/check/test/dev/profile/bundle/doc); va ANTES del archivo: detrás son argumentos del programa
 ray check --native       # además avisa de lo que el binario nativo no soporta, sin compilar (automático si el ray.toml declara [native])
 ray serve [dir]          # sirve un directorio estático por HTTP para previsualizar (127.0.0.1:8000; --host/--port)
 ray build --templates-only vistas/        # compila templates .ray.html a funciones raylang tipadas (ver abajo)

@@ -133,8 +133,8 @@ defecto, macOS primero) y la decisión es solo de riesgo: usar SPI en apps que v
 - **Que el proyecto del archivo mande sobre el del directorio actual** (ray-sublime #580).
   Hoy manda el `ray.toml` de encima del cwd (M366, deliberado: un archivo suelto dentro de
   un proyecto es un módulo de ese proyecto). Un editor que lanza `ray run <archivo>` desde
-  otra carpeta espera lo contrario. Cambiarlo rompe el uso actual; alternativa aditiva: un
-  flag `--project <dir>`. Rodeo documentado: `ray run <dir>` o correr desde dentro.
+  otra carpeta espera lo contrario. Cambiarlo rompe el uso actual. **Hecho por la vía aditiva**
+  (DESIGN §554): el flag `--project <dir>`. La regla por defecto no cambia.
 
 ## Resumen de impacto
 

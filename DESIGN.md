@@ -25631,6 +25631,11 @@ sigue la de §547, que trabaja sobre el `NSMenu`.
 sobre la página sale solo con los elementos de la app (uno marcado, uno deshabilitado y un
 submenú, cada cual con su aspecto), sobre texto seleccionado conserva «Copy» y los añade tras un
 separador, elegir uno entrega `menu: demo:convert`, y tanto `ui.print` como el botón de la
-página con `window.print()` abren el diálogo «Imprimir». La regla tiene su prueba unitaria, y
-la traza headless de `tests/ui_cli.rs` no cambia.
+página con `window.print()` abren el diálogo «Imprimir». Windows, en la VM (arm64) con la
+sesión de escritorio abierta, la ventana lanzada desde una tarea programada y los clics con
+NirCmd: el menú sobre la página trae «Save as», «Print» y «More tools» y, tras un separador, los
+elementos de la app, sin «Back» ni «Refresh»; sobre texto seleccionado conserva «Copy»; elegir
+uno entrega `menu: demo:wrap`; y `ui.print` y `window.print()` abren la vista previa de
+impresión con «Microsoft Print to PDF». La regla tiene su prueba unitaria, y la traza headless
+de `tests/ui_cli.rs` no cambia.
 

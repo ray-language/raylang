@@ -105,6 +105,24 @@ desaparecer en cualquier versión del sistema.
 Fuentes del hallazgo: alastair.is («Apple has a private CSS property to add Liquid Glass
 effects to web content»), bug 294497 de WebKit.
 
+**Revisión del 22 dic 2026.** Dos cosas nuevas:
+
+- *Qué cubre ya lo público.* El caso que motivó el hallazgo es la barra inferior de
+  ray-elements (`ray-bottom-nav glass`). En iOS esa barra ya puede ser la del sistema, que en
+  iOS 26 se pinta con el material real: `ui.tab_bar`, `ui.nav_bar` (con buscador y botones),
+  `ui.popup_menu_at`, `ui.share` y las alertas (DESIGN §495–§500), todo ejercitado en la app
+  de ejemplo `ray-apps/raynative`. Lo que NO cubre: el material sobre un elemento HTML
+  cualquiera (una tarjeta, un panel flotante de la página) y todo macOS, donde esas barras
+  devuelven `Err`.
+- *Qué ajuste lo activa* (sonda en macOS 26.6, `WKWebView` pelado): con
+  `-[WKWebView _setUseSystemAppearance:YES]` la página pasa de `CSS.supports('-apple-visual-effect',
+  '-apple-system-glass-material') == false` a `true` (también `-apple-system-blur-material`).
+  `WKPreferences` responde al mismo selector, pero ponerlo ahí no basta. Es SPI de WebKit:
+  la pregunta de la App Store sigue sin respuesta, y en iOS no se ha sondeado.
+
+Con esto, lo que quedaría por hacer es pequeño en código (una opción de ventana apagada por
+defecto, macOS primero) y la decisión es solo de riesgo: usar SPI en apps que van a la tienda.
+
 ## Dos propuestas que dejan los hallazgos #580 y #582 (dic 2026) — sin decidir
 
 - **Trabajo bloqueante fuera del hilo del scheduler** (ray-sublime #582). Una consulta larga
@@ -4905,6 +4923,53 @@ el programa importa el módulo, y decidir cómo comparten estado la app y la ext
 le serviría a rayfocus (pomodoro y temporizadores).
 
 **Impacto: aditivo** en la superficie (módulo nuevo); grande en `ray bundle --ios`.
+
+**Estudio de coste (22 dic 2026), sobre el código de `src/bundle_ios.rs` — sin prototipo.**
+
+Lo que resulta más barato de lo que decía la nota de arriba:
+
+- *No hace falta estado compartido.* El contenido viaja por ActivityKit (`Activity.request` /
+  `update` con un `ContentState` codificable): con plantilla fija no hay App Group ni
+  entitlement. Para actividades locales basta `NSSupportsLiveActivities` en el Info.plist.
+- *El sistema mueve la cuenta atrás.* `Text(timerInterval:)` y `ProgressView(timerInterval:)`
+  avanzan solos; el programa actualiza solo al cambiar de fase, pausar o saltar.
+- *Swift ya está en el shell.* `RayAlarm.swift` (419 líneas) ya importa ActivityKit, usa
+  `LiveActivityIntent` para sus botones y habla con el runtime por el canal de peticiones
+  (`ray_ui_set_request_handler`). El lado de la app es el mismo patrón.
+- *API pública*: sin riesgo de revisión en la tienda.
+
+Lo que cuesta de verdad:
+
+| Pieza | Tamaño estimado | Riesgo |
+|---|---|---|
+| `std/activity` + runtime (`shell_request`, `"unsupported"` en escritorio, backend de prueba) + pruebas | ~400 líneas, como `alarm.rs` + `std/alarm.ray` (635) | bajo |
+| Lado app en Swift (`start`/`update`/`end`, reconexión tras relanzar, atributos compartidos) | ~250 líneas | bajo |
+| Extensión: `WidgetBundle` + `ActivityConfiguration` con la plantilla (pantalla de bloqueo y las cuatro presentaciones de la Dynamic Island), su Info.plist y su xcconfig | ~250 líneas de SwiftUI | medio: el diseño de la plantilla se juzga a ojo, en dispositivo |
+| **Segundo target en `pbxproj`** (hoy una cadena a mano con ids fijos y UN target): `PBXNativeTarget` de tipo app-extension, sus fases, `PBXTargetDependency` + `PBXContainerItemProxy`, la fase «Embed Foundation Extensions» en la app, cuatro configuraciones más; todo condicional al import | ~200 líneas + pruebas de generación | **alto**: solo `xcodebuild` dice si está bien, y el CI no compila el shell de iOS |
+| Firma: id `<app>.activity`, mismo equipo; con firma automática Xcode crea el perfil; quien firme con perfiles manuales necesita un segundo perfil | poco código, documentación | medio |
+| Botones (pausar, saltar; iOS 17+) como eventos de `std/ui` | ~100 líneas, patrón de AlarmKit | bajo; separable |
+| Android: notificación continua con cronómetro (`setUsesChronometer` + cuenta atrás; Live Updates en Android 16) | ~200 líneas en el shell | bajo; separable |
+| Documentación (REFERENCE, MANUAL, handbook, llms) | — | — |
+
+Referencia de tamaño: el arco de `std/alarm` fueron dos PRs y ~2200 líneas (#630, #632). Este
+es parecido más el segundo target: **tres PRs** — (1) módulo + iOS con plantilla, comprobado en
+el simulador; (2) botones; (3) Android.
+
+Límites que hay que documentar, no resolver: iOS 16.2+ para la extensión (el shell sigue en
+15.0 y contesta `"unsupported"` por debajo); Dynamic Island solo en iPhone 14 Pro o posterior
+(el resto ve la pantalla de bloqueo); una actividad dura 8 h como mucho; actualizar con la app
+suspendida exige push (APNs), fuera de alcance — rayround sigue viva por `background_audio`,
+rayfocus no, y ahí la cuenta atrás avanza sola pero el cambio de fase no llega hasta que la app
+vuelve.
+
+La decisión de diseño que condiciona todo es la **plantilla fija**: cubre temporizadores
+(rayround, rayfocus) con título, subtítulo, símbolo, color, cuenta atrás y progreso. Cada app
+nueva pedirá otra disposición; conviene fijar de entrada que no habrá SwiftUI del usuario y
+que la plantilla crece por campos opcionales.
+
+Primer paso recomendado si se hace: un prototipo SOLO del segundo target (proyecto generado
+a mano que compile y muestre una actividad en el simulador), porque es la única pieza cuyo
+coste no se puede leer del código.
 
 ## 123. Dos huecos del binario nativo vistos en el arco de rendimiento (nov 2026) — PENDIENTE
 

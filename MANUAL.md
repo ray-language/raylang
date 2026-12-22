@@ -557,7 +557,7 @@ for (nombre, edad) in edades { print("${nombre}: ${edad}"); }
 edades.remove("luis");                 // -> Option<V>
 ```
 
-### `Set<T>`, `Dict<K,V>`, `Deque<T>`, `StringBuilder`
+### `Set<T>`, `Dict<K,V>`, `Deque<T>`, `Heap<T>`, `StringBuilder`
 
 En `std/collections` (se usan calificados por el leaf):
 
@@ -586,6 +586,33 @@ fn main() -> int {
     var sb = stringbuilder.new();              // evita el O(n²) de `+` en bucle
     for i in 0..3 { stringbuilder.push(sb, to_string(i)); }
     print(stringbuilder.build(sb));            // "012"
+    0
+}
+```
+
+`std/collections/heap` es la cola de prioridad: un montículo binario al que le dices quién sale
+antes. Sirve para un planificador por fecha, Dijkstra o quedarte con los k mejores sin ordenar todo.
+
+```rust
+import std/collections/heap;
+
+fn main() -> int {
+    // before(a, b): ¿`a` sale antes que `b`? Con `<`, el menor arriba.
+    let pendientes: heap.Heap<int> = heap.new(fn(a: int, b: int) -> bool { a < b });
+    for x in [5, 3, 9, 1] { pendientes.push(x); }
+    print(pendientes.pop());                   // Some(1)
+
+    // Los 3 mayores de una lista: el montículo guarda 3, con el menor de ellos arriba;
+    // un candidato mejor que la cima la reemplaza (una criba, no pop + push).
+    let top: heap.Heap<int> = heap.new(fn(a: int, b: int) -> bool { a < b });
+    for x in [12, 5, 40, 7, 33, 21, 2] {
+        if (top.len() < 3) {
+            top.push(x);
+        } else if (x > top.peek().unwrap_or(x)) {
+            let _ = top.replace_top(x);
+        }
+    }
+    print(top.into_sorted());                  // [21, 33, 40]
     0
 }
 ```

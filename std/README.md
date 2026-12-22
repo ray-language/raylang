@@ -55,7 +55,8 @@ con `ray doc std/math.ray` (que lee el archivo directamente).
 - **`std/collections/{set,deque,stringbuilder}`** (M50.2) — estructuras de datos puras en raylang, en
   submódulos (leaf-binding): `import std/collections/set;` → `set.new`/`add`/`has`/`remove`/`size`/`items`
   (hash set sobre `Hash`+`Eq`); `import std/collections/deque;` → `deque.new`/`push_back`/`push_front`/
-  `pop_back`/`pop_front`/`peek_front`/`len`/`is_empty`; `import std/collections/stringbuilder;` (o `as sb`)
+  `pop_back`/`pop_front`/`peek_front`/`len`/`is_empty`; `import std/collections/heap;` → `heap.new(before)`/
+  `push`/`pop`/`peek`/`replace_top`/`into_sorted` (montículo binario con comparador); `import std/collections/stringbuilder;` (o `as sb`)
   → `sb.new`/`push`/`build`/`count`. Los tipos se namespacan al submódulo (`set.Set`/`deque.Deque`/
   `stringbuilder.StringBuilder`).
 

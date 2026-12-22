@@ -28,6 +28,7 @@ const MODULES: &[(&str, &str)] = &[
     // M50.2: colecciones puras en raylang, en submódulos (leaf-binding: set.new/deque.push_back/sb.push).
     ("std/collections/set", include_str!("../std/collections/set.ray")),
     ("std/collections/deque", include_str!("../std/collections/deque.ray")),
+    ("std/collections/heap", include_str!("../std/collections/heap.ray")), // rayvec #607
     ("std/collections/stringbuilder", include_str!("../std/collections/stringbuilder.ray")),
     ("std/collections/bytesbuilder", include_str!("../std/collections/bytesbuilder.ray")), // M395
     // M194 (plan ray-remote C2): cripto LEGADA en raylang puro — para hablar con protocolos que la

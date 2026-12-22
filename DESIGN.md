@@ -25595,6 +25595,39 @@ ahí el `Map` no salía de un patrón.
 Pruebas en `tests/rayq_1_27_134_cli.rs`: los dos repros del hallazgo en la VM, el intérprete y
 el nativo, más un `Map` cuyo `get` sigue yendo al prelude.
 
+## 550. `std/collections/heap`: un montículo binario con comparador (rayvec #607)
+
+**El hallazgo.** rayvec (HNSW) necesita dos colas de prioridad por búsqueda y `std` no tenía
+ninguna: escribió `src/heap.ray` a mano, y su primera versión, con intercambios de pares,
+gastaba el 30 % de la búsqueda en `swap` + `before`. Es código que cada app repite (rayq ordena
+sus retrasos con un arreglo) y que es fácil hacer lento.
+
+**Lo que se hizo.** `std/collections/heap`, en raylang puro como `deque` y `set`: `Heap<T>` con
+el arreglo y el comparador `before: fn(T, T) -> bool` como campos.
+
+- **Un comparador y no un bound `Ord`.** Las dos colas de HNSW ordenan el mismo tipo en
+  sentidos opuestos, y un planificador ordena un struct por un campo. Con `before(a, b)` = «`a`
+  sale antes que `b`», mínimos y máximos son el mismo tipo con `<` o `>`; con `Ord` harían falta
+  un envoltorio para invertir y un `impl` por cada criterio.
+- **Las cribas mueven un hueco.** `sift_up`/`sift_down` reciben el valor a colocar y desplazan
+  padres o hijos hasta su sitio: una escritura por nivel en vez de las tres de un intercambio,
+  que es justo lo que rayvec midió.
+- **`replace_top`** cambia la cima y criba una vez; `pop` + `push` cribarían dos. Es el paso del
+  top-k acotado. En un montículo vacío añade el valor y da `None`, para que el bucle de quien lo
+  usa no tenga un caso aparte.
+- **`from_array`** copia y ordena en O(n) (Floyd), sin tocar el arreglo de origen: los arreglos
+  de raylang son por referencia y quedarse con el del llamador lo desordenaría a sus espaldas.
+- **El orden entre empates no se define** (un montículo binario no es estable); la referencia lo
+  dice. Quien lo necesite desempata en el comparador con un contador.
+
+**Fuera de alcance.** Una versión en Rust dentro del runtime nativo, como pedía el hallazgo
+(«como `deque`», que en realidad también es raylang puro). Medido en este Mac, un millón de
+`push` más un millón de `pop` de enteros tardan unos 380 ms en el nativo de release y 4,8 s en
+la VM; si una app muestra que el montículo es su cuello de botella, ese es el dato para decidirlo.
+
+Pruebas en `tests/heap_cli.rs`, en la VM, el intérprete y el nativo sin stubs: la superficie
+entera (con un struct y las llamadas estilo método), y 2 000 enteros de un generador fijo contra
+`sort`, más 3 000 operaciones mezcladas contra un arreglo que hace de modelo.
 ## 551. `ui.print`, `ui.context_menu_items` y el menú sin navegación, en Linux y Windows (ray-minutauro #613, ray-sublime #614, #615)
 
 **De dónde viene.** La 1.27.138 dio las tres cosas solo en macOS (§547, §548) y dejó el resto

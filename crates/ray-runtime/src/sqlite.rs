@@ -130,6 +130,29 @@ pub fn expecting_panic() -> bool {
     EXPECTED_PANIC.with(|flag| flag.get())
 }
 
+// ray-sublime #582: las conexiones que AHORA MISMO están fuera del registro corriendo una
+// llamada en el pool de bloqueantes (`sqlite.offload`). Quien pide una de ellas no debe bloquear
+// su hilo esperándola —la llamada puede tardar segundos—: aparca la fibra y reintenta.
+fn offloaded_out() -> &'static std::sync::Mutex<std::collections::HashSet<i64>> {
+    static OUT: std::sync::OnceLock<std::sync::Mutex<std::collections::HashSet<i64>>> = std::sync::OnceLock::new();
+    OUT.get_or_init(Default::default)
+}
+
+/// Anota (o borra) que la conexión del handle `h` está en el pool de bloqueantes.
+pub fn note_offloaded(h: i64, out: bool) {
+    let mut set = offloaded_out().lock().unwrap_or_else(|e| e.into_inner());
+    if out {
+        set.insert(h);
+    } else {
+        set.remove(&h);
+    }
+}
+
+/// ¿Está la conexión del handle `h` corriendo una llamada en el pool de bloqueantes?
+pub fn is_offloaded(h: i64) -> bool {
+    offloaded_out().lock().unwrap_or_else(|e| e.into_inner()).contains(&h)
+}
+
 #[cfg(feature = "sqlite")]
 mod imp {
     use super::Fail;
@@ -156,6 +179,9 @@ mod imp {
         /// Modo aparcado: ms que una llamada espera un candado antes de fallar; 0 = en el acto.
         wait_ms: std::cell::Cell<i64>,
         reserved: std::cell::RefCell<Option<Reservation>>,
+        /// ray-sublime #582: las llamadas de esta conexión van al pool de bloqueantes (ver
+        /// [`OFFLOAD_ON`]). Lo lee el motor antes de cada llamada; aquí solo se guarda.
+        offload: std::cell::Cell<bool>,
     }
 
     struct Reservation {
@@ -176,6 +202,12 @@ mod imp {
     /// La sentencia EXACTA con que `db/sqlite` pide el modo aparcado. Un runtime anterior se la
     /// pasa a SQLite, que ignora un PRAGMA que no conoce: el paquete sigue esperando como antes.
     pub const PARK_SWITCH: &str = "PRAGMA ray_busy_wait = park";
+
+    /// Las sentencias EXACTAS con que `db/sqlite` (`sqlite.offload`) pide que las llamadas de la
+    /// conexión corran en el pool de bloqueantes, y que dejen de hacerlo. Como [`PARK_SWITCH`]:
+    /// un runtime anterior se las pasa a SQLite, que ignora un PRAGMA que no conoce.
+    pub const OFFLOAD_ON: &str = "PRAGMA ray_offload = on";
+    pub const OFFLOAD_OFF: &str = "PRAGMA ray_offload = off";
 
     /// Lo que sigue al prefijo de una reserva para soltarla sin ejecutar nada (plazo vencido).
     pub const RELEASE: &str = "PRAGMA ray_busy_wait = release";
@@ -360,6 +392,11 @@ mod imp {
         }
 
         /// Ejecuta SQL sin devolver filas; ver [`Conn::exec_opt`].
+        /// ¿Pidió esta conexión que sus llamadas corran en el pool de bloqueantes?
+        pub fn offloads(&self) -> bool {
+            self.offload.get()
+        }
+
         pub fn exec(&self, sql: &str, params: &[String]) -> Result<i64, Fail> {
             self.run(sql, params)
         }
@@ -385,6 +422,11 @@ mod imp {
             // rusqlite 0.41: `Batch` itera por el trait `FallibleIterator` (re-exportado).
             use rusqlite::fallible_iterator::FallibleIterator;
             let conn = &self.inner;
+            if sql == OFFLOAD_ON || sql == OFFLOAD_OFF {
+                // Configuración de la conexión, como el plazo: no pasa por la reserva.
+                self.offload.set(sql == OFFLOAD_ON);
+                return Ok(0);
+            }
             if sql == PARK_SWITCH {
                 // El plazo que SQLite tuviera (los 5 s con que abre el binding) pasa a ser el nuestro.
                 let current = conn.query_row("PRAGMA busy_timeout", [], |r| r.get::<_, i64>(0)).unwrap_or(0);
@@ -614,6 +656,7 @@ mod imp {
             parked: std::cell::Cell::new(false),
             wait_ms: std::cell::Cell::new(0),
             reserved: std::cell::RefCell::new(None),
+            offload: std::cell::Cell::new(false),
         })
     }
 
@@ -727,6 +770,9 @@ pub use imp::{open, Conn};
 mod stub {
     pub struct Conn(std::convert::Infallible);
     impl Conn {
+        pub fn offloads(&self) -> bool {
+            false
+        }
         pub fn exec(&self, _sql: &str, _params: &[String]) -> Result<i64, super::Fail> {
             match self.0 {}
         }

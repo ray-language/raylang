@@ -827,7 +827,7 @@ pub(super) fn emit_runtime_features(out: &mut String, t: &mut Transpiler) {
         } else {
             ""
         };
-        let sqlite_variant = if t.needs_rt_sqlite { ", Sqlite(ray_runtime::sqlite::Conn)" } else { "" };
+        let sqlite_variant = if t.needs_rt_sqlite { ", Sqlite(Option<ray_runtime::sqlite::Conn>)" } else { "" };
         // M100 v2: los handles del streaming de procesos — el pipe de lectura (Arc: se clona para
         // leer FUERA del lock, como Tcp) y el Child (vive aquí, no un pid crudo: try_wait que
         // cosecha lo elimina bajo el lock → kill posterior es no-op, jamás a un pid reusado).
@@ -2114,7 +2114,7 @@ pub(super) fn emit_runtime_features(out: &mut String, t: &mut Transpiler) {
     // Helpers de SQLite (P2.b Paso 2), solo si el programa usa SQLite. Los primitivos devuelven arreglos
     // ETIQUETADOS que los wrappers de `db/sqlite.ray` parsean: open → ["ok", handle]/["err", msg]; exec →
     // ["ok", n_afectadas]/["err", msg]; query → ["ok", ncols, celda0, celda1, …]/["err", msg]. La conexión
-    // vive en el registro (variante Sqlite); exec/query la operan reteniendo el lock global (I/O local).
+    // vive en el registro (variante Sqlite); exec/query la toman PRESTADA (`__ray_sqlite_call`).
     if t.needs_rt_sqlite {
         out.push_str(concat!(
             "fn __ray_sqlite_tag(v: Vec<Rc<str>>) -> Rc<std::cell::RefCell<Vec<Rc<str>>>> { Rc::new(std::cell::RefCell::new(v)) }\n",
@@ -2123,30 +2123,105 @@ pub(super) fn emit_runtime_features(out: &mut String, t: &mut Transpiler) {
             // misma que usa la VM): aquí solo se envuelve cada campo.
             "fn __ray_sqlite_fields(v: Vec<String>) -> Rc<std::cell::RefCell<Vec<Rc<str>>>> { __ray_sqlite_tag(v.into_iter().map(Rc::<str>::from).collect()) }\n",
             "fn __ray_sqlite_open(path: &str) -> Rc<std::cell::RefCell<Vec<Rc<str>>>> {\n",
-            "    match ray_runtime::sqlite::open(path) { Ok(c) => { let id = __ray_reg_insert(__RayHandle::Sqlite(c)); __ray_sqlite_tag(vec![Rc::<str>::from(\"ok\"), Rc::<str>::from(id.to_string())]) } Err(e) => __ray_sqlite_err(e) } }\n",
+            "    match ray_runtime::sqlite::open(path) { Ok(c) => { let id = __ray_reg_insert(__RayHandle::Sqlite(Some(c))); __ray_sqlite_tag(vec![Rc::<str>::from(\"ok\"), Rc::<str>::from(id.to_string())]) } Err(e) => __ray_sqlite_err(e) } }\n",
             // Colecta los parámetros [string] a Vec<String> para la firma de ray_runtime::sqlite.
             "fn __ray_sqlite_params(params: &Rc<std::cell::RefCell<Vec<Rc<str>>>>) -> Vec<String> { params.borrow().iter().map(|s| s.to_string()).collect() }\n",
+            // ray-sublime #582: el gemelo de `with_sqlite` de la VM. La conexión SALE del registro
+            // mientras corre la consulta y vuelve al acabar (también si desenrolla); el registro
+            // solo se toma para sacarla y devolverla. Quien pide una conexión prestada espera a
+            // que vuelva; un handle cerrado durante la consulta cierra la conexión al volver.
+            "static __RAY_SQLITE_RETURNED: std::sync::Condvar = std::sync::Condvar::new();\n",
+            "struct __RaySqliteLoan { handle: i64, conn: Option<ray_runtime::sqlite::Conn>, offloaded: bool }\n",
+            "impl Drop for __RaySqliteLoan {\n",
+            "    fn drop(&mut self) {\n",
+            "        let mut conn = self.conn.take();\n",
+            "        {\n",
+            "            let mut reg = __ray_reg().lock().unwrap_or_else(|e| e.into_inner());\n",
+            "            if let Some(__RayHandle::Sqlite(slot)) = reg.open.get_mut(&self.handle) { *slot = conn.take(); }\n",
+            "        }\n",
+            "        if self.offloaded { ray_runtime::sqlite::note_offloaded(self.handle, false); }\n",
+            "        __RAY_SQLITE_RETURNED.notify_all();\n",
+            "        drop(conn);\n",
+            "    }\n",
+            "}\n",
+            "fn __ray_sqlite_call(h: i64, sql: &str, call: impl FnOnce(&ray_runtime::sqlite::Conn, &str) -> Vec<String> + Send + 'static) -> Rc<std::cell::RefCell<Vec<Rc<str>>>> {\n",
+            "    let loan = {\n",
+            "        let mut reg = __ray_reg().lock().unwrap();\n",
+            "        loop {\n",
+            "            match reg.open.get_mut(&h) {\n",
+            "                Some(__RayHandle::Sqlite(slot)) => match slot.take() {\n",
+            "                    Some(conn) => {\n",
+            "                        let offloaded = __ray_sqlite_offloads(&conn);\n",
+            "                        if offloaded { ray_runtime::sqlite::note_offloaded(h, true); }\n",
+            "                        break __RaySqliteLoan { handle: h, conn: Some(conn), offloaded };\n",
+            "                    }\n",
+            // Prestada a una llamada que corre en el pool (puede tardar segundos): la fibra
+            // se aparca y reintenta, en vez de bloquear su hilo.
+            "                    None if __ray_sqlite_parks(h) => { drop(reg); __ray_sqlite_pause(); reg = __ray_reg().lock().unwrap(); }\n",
+            "                    None => reg = __RAY_SQLITE_RETURNED.wait(reg).unwrap(),\n",
+            "                },\n",
+            "                Some(_) => return __ray_sqlite_err(\"the handle is not a SQLite connection\".to_string()),\n",
+            "                None => return __ray_sqlite_err(\"invalid or already closed handle\".to_string()),\n",
+            "            }\n",
+            "        }\n",
+            "    };\n",
+            "    __ray_sqlite_fields(__ray_sqlite_run(loan, sql, call))\n",
+            "}\n",
             "fn __ray_sqlite_exec(h: i64, sql: &str, params: &Rc<std::cell::RefCell<Vec<Rc<str>>>>) -> Rc<std::cell::RefCell<Vec<Rc<str>>>> {\n",
-            "    let p = __ray_sqlite_params(params); let reg = __ray_reg().lock().unwrap();\n",
-            "    match reg.open.get(&h) { Some(__RayHandle::Sqlite(c)) => __ray_sqlite_fields(c.exec_tagged(sql, &p)), Some(_) => __ray_sqlite_err(\"the handle is not a SQLite connection\".to_string()), None => __ray_sqlite_err(\"invalid or already closed handle\".to_string()) } }\n",
+            "    let p = __ray_sqlite_params(params);\n",
+            "    __ray_sqlite_call(h, sql, move |c, sql| c.exec_tagged(sql, &p)) }\n",
             // rayreq #248: exec con parámetros NULL (máscara 'n'/'v' por parámetro).
             "fn __ray_sqlite_exec_opt(h: i64, sql: &str, params: &Rc<std::cell::RefCell<Vec<Rc<str>>>>, nulls: &str) -> Rc<std::cell::RefCell<Vec<Rc<str>>>> {\n",
             "    let p = __ray_sqlite_params(params); if nulls.len() != p.len() { return __ray_sqlite_err(\"sqlite: the NULL mask does not match the parameters\".to_string()); }\n",
             "    let opt: Vec<Option<String>> = p.into_iter().zip(nulls.bytes()).map(|(v, m)| if m == b'n' { None } else { Some(v) }).collect();\n",
-            "    let reg = __ray_reg().lock().unwrap();\n",
-            "    match reg.open.get(&h) { Some(__RayHandle::Sqlite(c)) => __ray_sqlite_fields(c.exec_opt_tagged(sql, &opt)), Some(_) => __ray_sqlite_err(\"the handle is not a SQLite connection\".to_string()), None => __ray_sqlite_err(\"invalid or already closed handle\".to_string()) } }\n",
+            "    __ray_sqlite_call(h, sql, move |c, sql| c.exec_opt_tagged(sql, &opt)) }\n",
             // M347 (rayauth R6): la variante con máscara de NULL ('n'/'v' por celda), misma etiqueta que la VM.
             "fn __ray_sqlite_query_nulls(h: i64, sql: &str, params: &Rc<std::cell::RefCell<Vec<Rc<str>>>>) -> Rc<std::cell::RefCell<Vec<Rc<str>>>> {\n",
-            "    let p = __ray_sqlite_params(params); let reg = __ray_reg().lock().unwrap();\n",
-            "    match reg.open.get(&h) { Some(__RayHandle::Sqlite(c)) => __ray_sqlite_fields(c.query_nulls_tagged(sql, &p)), Some(_) => __ray_sqlite_err(\"the handle is not a SQLite connection\".to_string()), None => __ray_sqlite_err(\"invalid or already closed handle\".to_string()) } }\n",
+            "    let p = __ray_sqlite_params(params);\n",
+            "    __ray_sqlite_call(h, sql, move |c, sql| c.query_nulls_tagged(sql, &p)) }\n",
             // ray-sublime #581: la variante con los nombres de las columnas delante de la máscara.
             "fn __ray_sqlite_query_columns(h: i64, sql: &str, params: &Rc<std::cell::RefCell<Vec<Rc<str>>>>) -> Rc<std::cell::RefCell<Vec<Rc<str>>>> {\n",
-            "    let p = __ray_sqlite_params(params); let reg = __ray_reg().lock().unwrap();\n",
-            "    match reg.open.get(&h) { Some(__RayHandle::Sqlite(c)) => __ray_sqlite_fields(c.query_columns_tagged(sql, &p)), Some(_) => __ray_sqlite_err(\"the handle is not a SQLite connection\".to_string()), None => __ray_sqlite_err(\"invalid or already closed handle\".to_string()) } }\n",
+            "    let p = __ray_sqlite_params(params);\n",
+            "    __ray_sqlite_call(h, sql, move |c, sql| c.query_columns_tagged(sql, &p)) }\n",
             "fn __ray_sqlite_query(h: i64, sql: &str, params: &Rc<std::cell::RefCell<Vec<Rc<str>>>>) -> Rc<std::cell::RefCell<Vec<Rc<str>>>> {\n",
-            "    let p = __ray_sqlite_params(params); let reg = __ray_reg().lock().unwrap();\n",
-            "    match reg.open.get(&h) { Some(__RayHandle::Sqlite(c)) => __ray_sqlite_fields(c.query_tagged(sql, &p)), Some(_) => __ray_sqlite_err(\"the handle is not a SQLite connection\".to_string()), None => __ray_sqlite_err(\"invalid or already closed handle\".to_string()) } }\n",
+            "    let p = __ray_sqlite_params(params);\n",
+            "    __ray_sqlite_call(h, sql, move |c, sql| c.query_tagged(sql, &p)) }\n",
         ));
+        // ray-sublime #582: una conexión con `sqlite.offload(c, true)` corre sus llamadas en el
+        // pool de bloqueantes y aparca la fibra (como `process.run` y un `extern … blocking`).
+        // El PRÉSTAMO entero viaja al hilo del pool, que es quien devuelve la conexión al acabar
+        // (con el dominio de la fibra puesto, porque el registro es por dominio). No la puede
+        // devolver la fibra al despertar: otras fibras que esperan esa conexión bloquean su hilo
+        // en la `Condvar`, y si ocuparan todos los hilos la fibra dueña no tendría dónde correr.
+        if t.fibers {
+            out.push_str(concat!(
+                "fn __ray_sqlite_offloads(conn: &ray_runtime::sqlite::Conn) -> bool { conn.offloads() && ray_runtime::fibers::in_fiber() }\n",
+                "fn __ray_sqlite_parks(h: i64) -> bool { ray_runtime::fibers::in_fiber() && ray_runtime::sqlite::is_offloaded(h) }\n",
+                "fn __ray_sqlite_pause() { ray_runtime::fibers::sleep_ms(1) }\n",
+                "struct __RayDomainSwap(u64);\n",
+                "impl Drop for __RayDomainSwap { fn drop(&mut self) { __ray_set_domain(self.0); } }\n",
+                "fn __ray_sqlite_run(loan: __RaySqliteLoan, sql: &str, call: impl FnOnce(&ray_runtime::sqlite::Conn, &str) -> Vec<String> + Send + 'static) -> Vec<String> {\n",
+                "    if !loan.offloaded { return match &loan.conn { Some(conn) => call(conn, sql), None => unreachable!() }; }\n",
+                "    let sql = sql.to_string();\n",
+                "    let domain = __ray_domain();\n",
+                "    ray_runtime::fibers::run_blocking(move || {\n",
+                "        let _restore = __RayDomainSwap(__ray_domain());\n",
+                "        __ray_set_domain(domain);\n",
+                "        let loan = loan;\n",
+                "        match &loan.conn { Some(conn) => call(conn, &sql), None => unreachable!() }\n",
+                "    })\n",
+                "}\n",
+            ));
+        } else {
+            out.push_str(concat!(
+                "fn __ray_sqlite_offloads(_conn: &ray_runtime::sqlite::Conn) -> bool { false }\n",
+                "fn __ray_sqlite_parks(_h: i64) -> bool { false }\n",
+                "fn __ray_sqlite_pause() {}\n",
+                "fn __ray_sqlite_run(loan: __RaySqliteLoan, sql: &str, call: impl FnOnce(&ray_runtime::sqlite::Conn, &str) -> Vec<String> + Send + 'static) -> Vec<String> {\n",
+                "    match &loan.conn { Some(conn) => call(conn, sql), None => unreachable!() }\n",
+                "}\n",
+            ));
+        }
     }
     // Helper de procesos del SO (M100, IDEAS §53.8), solo si el programa usa `__run`. Llama al MISMO
     // `ray_runtime::process` que la VM (run_opts_from_flat/run_encoded) → paridad por construcción;

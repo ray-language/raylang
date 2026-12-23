@@ -1166,7 +1166,8 @@ enum OpenHandle {
     /// mapa y el `Drop` de `Connection` cierra la base (statements ya finalizados: nunca escapan del
     /// helper). No existe en `wasm32` (rusqlite compila C) ni sin la feature `sqlite` (M89: build slim).
     #[cfg(all(feature = "sqlite", not(target_arch = "wasm32")))]
-    Sqlite(ray_runtime::sqlite::Conn),
+    // `None` mientras una consulta la tiene prestada, fuera del registro (ray-sublime #582).
+    Sqlite(Option<ray_runtime::sqlite::Conn>),
     /// M100 v2: el extremo de LECTURA de un pipe de un proceso hijo, ya NO-bloqueante. Las bombas de
     /// `std/process` lo leen con `__socket_read_bytes`: el WouldBlock aparca la fibra en el poller
     /// exactamente como un socket (el `IoParked` de la VM es fd+deadline, nada socket-específico).
@@ -2765,8 +2766,9 @@ pub const NET_TLS_UNAVAILABLE: &str = if cfg!(target_arch = "wasm32") {
 // El ciclo prepare→bind→step→finalize ocurre ENTERO dentro de cada helper (el statement nunca escapa)
 // → sin use-after-finalize posible. Las celdas se devuelven como texto (INTEGER/REAL → repr decimal,
 // NULL → "", BLOB → hex), consistente con la API `[[string]]` de `db/mysql` y `db/postgres`.
-// Nota: a diferencia de los sockets (que clonan el descriptor), la conexión no es clonable → el lock
-// del registro se retiene durante la consulta. Aceptable: es I/O local, y serializa entre fibras.
+// Nota: a diferencia de los sockets (que clonan el descriptor), la conexión no es clonable. Una
+// consulta la toma PRESTADA: sale del registro mientras dura y vuelve al acabar (`with_sqlite`,
+// ray-sublime #582). El registro solo se toma para sacarla y para devolverla.
 
 /// Abre (o crea) la base en `path` (`":memory:"` = en memoria) y devuelve un handle (M53.3).
 #[cfg(all(feature = "sqlite", not(target_arch = "wasm32")))]
@@ -2777,7 +2779,7 @@ pub fn sqlite_open(path: &str) -> Result<i64, String> {
     let mut reg = registry().lock().unwrap();
     let id = reg.next;
     reg.next += 1;
-    reg.open.insert(id, OpenHandle::Sqlite(conn));
+    reg.open.insert(id, OpenHandle::Sqlite(Some(conn)));
     Ok(id)
 }
 // El mensaje del stub distingue el motivo: el playground web (wasm) o un binario slim (M89).
@@ -2790,13 +2792,34 @@ const SQLITE_UNAVAILABLE: &str = if cfg!(target_arch = "wasm32") {
 #[cfg(any(not(feature = "sqlite"), target_arch = "wasm32"))]
 pub fn sqlite_open(_path: &str) -> Result<i64, String> { Err(SQLITE_UNAVAILABLE.to_string()) }
 
-/// Recupera la conexión del handle o el error apropiado. Factoriza la validación de exec/query.
+/// Lo que despierta a quien espera una conexión prestada: se avisa cada vez que una vuelve.
 #[cfg(all(feature = "sqlite", not(target_arch = "wasm32")))]
-fn sqlite_conn(reg: &mut FileRegistry, h: i64) -> Result<&mut ray_runtime::sqlite::Conn, String> {
-    match reg.open.get_mut(&h) {
-        Some(OpenHandle::Sqlite(conn)) => Ok(conn),
-        Some(_) => Err("the handle is not a SQLite connection".to_string()),
-        None => Err("invalid or already closed handle".to_string()),
+fn sqlite_returned() -> &'static std::sync::Condvar {
+    static C: std::sync::Condvar = std::sync::Condvar::new();
+    &C
+}
+
+/// Una conexión fuera del registro mientras corre su consulta. Al soltarse —también si la
+/// consulta desenrolla— vuelve a su hueco; si entretanto se cerró el handle, se cierra aquí.
+#[cfg(all(feature = "sqlite", not(target_arch = "wasm32")))]
+struct SqliteLoan {
+    handle: i64,
+    conn: Option<ray_runtime::sqlite::Conn>,
+}
+
+#[cfg(all(feature = "sqlite", not(target_arch = "wasm32")))]
+impl Drop for SqliteLoan {
+    fn drop(&mut self) {
+        let mut conn = self.conn.take();
+        {
+            let mut reg = registry().lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(OpenHandle::Sqlite(slot)) = reg.open.get_mut(&self.handle) {
+                *slot = conn.take();
+            }
+        }
+        sqlite_returned().notify_all();
+        // Handle cerrado durante la consulta: la conexión se cierra ya sin el registro tomado.
+        drop(conn);
     }
 }
 
@@ -2804,14 +2827,30 @@ fn sqlite_conn(reg: &mut FileRegistry, h: i64) -> Result<&mut ray_runtime::sqlit
 // `["err", msg]`, `["busy", …]`, `["turn"]`): los compone `ray_runtime::sqlite::Conn` para todos
 // los motores. Aquí no hay un `Result` que un motor pueda etiquetar a su manera.
 
-/// Busca la conexión `h` en el registro y le pide una respuesta etiquetada (o da la del error
-/// del handle). El registro queda tomado durante la llamada, como siempre.
+/// Toma prestada la conexión `h`, le pide una respuesta etiquetada (o da la del error del
+/// handle) y la devuelve. ray-sublime #582: el registro NO queda tomado durante la consulta
+/// —antes una consulta larga paraba a todo el que abriera, leyera o cerrara cualquier handle, y
+/// todo SQLite iba en serie aunque fueran conexiones distintas—. Quien pide una conexión que
+/// otra fibra tiene prestada espera a que vuelva: dos consultas sobre la MISMA conexión siguen
+/// yendo una detrás de otra, como siempre.
 #[cfg(all(feature = "sqlite", not(target_arch = "wasm32")))]
 fn with_sqlite(h: i64, call: impl FnOnce(&ray_runtime::sqlite::Conn) -> Vec<String>) -> Vec<String> {
-    let mut reg = registry().lock().unwrap();
-    match sqlite_conn(&mut reg, h) {
-        Ok(conn) => call(conn),
-        Err(e) => ray_runtime::sqlite::tagged_err(e),
+    let loan = {
+        let mut reg = registry().lock().unwrap();
+        loop {
+            match reg.open.get_mut(&h) {
+                Some(OpenHandle::Sqlite(slot)) => match slot.take() {
+                    Some(conn) => break SqliteLoan { handle: h, conn: Some(conn) },
+                    None => reg = sqlite_returned().wait(reg).unwrap(),
+                },
+                Some(_) => return ray_runtime::sqlite::tagged_err("the handle is not a SQLite connection".to_string()),
+                None => return ray_runtime::sqlite::tagged_err("invalid or already closed handle".to_string()),
+            }
+        }
+    };
+    match &loan.conn {
+        Some(conn) => call(conn),
+        None => unreachable!("un préstamo recién tomado lleva su conexión"),
     }
 }
 

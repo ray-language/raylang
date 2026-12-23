@@ -47,6 +47,8 @@ pub fn main() {
 
 fn run() {
     let args: Vec<String> = env::args().collect();
+    // ray-sublime #580: `--project <dir>` fija el proyecto antes de que nadie lo busque.
+    let args = take_project_flag(args);
     let rest = &args[1..]; // sin el nombre del binario
 
     // Dispatch por subcomando (M39a). Un primer argumento que no case cae al modo legado
@@ -143,7 +145,7 @@ Usage: ray <subcommand> [options]
 
 Project:
   new <name>        create a new project (ray.toml + src/main.ray) [--frontend <vite-template>]
-  run [file | dir]  run (src/main.ray by default; a directory = the project living there) [--interp] [--deterministic] [--devtools] [--fuel N] [--heap N] [args...]
+  run [file | dir]  run (src/main.ray by default; a directory = the project living there) [--project dir] [--interp] [--deterministic] [--devtools] [--fuel N] [--heap N] [args...]
   profile [file]    run on the VM with the per-function profiler; report on exit [--json] [--out FILE] [--top N] [args...]
   dev [file]        like run, but RESTARTS on changes to .ray/.ray.html/ray.toml (development mode; webview devtools on; with [frontend] in ray.toml it also runs the frontend dev server — Vite & co. — and app:// URLs point at it; --device sends the program to linked devices instead of running it (the link — port + token — is kept in `.ray-dev` at the project root, git-ignored by `ray new`; delete the file to rotate it) here)
   dev-client <url> <dir>  desktop client of `ray dev --device`: connects to the printed `<shell>.dev://ip:port/token` link and runs each pushed program in its own VM
@@ -7191,6 +7193,49 @@ fn adopt_project_dir(arg: &str) -> bool {
     crate::ffi::set_project_dir(root.clone());
     let _ = PROJECT_DIR.set(root);
     true
+}
+
+/// ray-sublime #580: `ray run --project <dir> <file>` (y `build`, `check`, `test`, `dev`,
+/// `profile`, `bundle`, `doc`). El proyecto es el de `<dir>` —el `ray.toml` más cercano por
+/// encima, como un directorio dado de argumento— sin importar el cwd ni dónde esté el archivo:
+/// lo que necesita quien lanza `ray run <archivo>` desde otra carpeta (un editor, un runner),
+/// donde el `ray.toml` de encima del cwd ganaría al del archivo. El flag solo se reconoce ANTES
+/// del archivo `.ray` y de `--`: lo que va detrás son argumentos del programa.
+fn take_project_flag(args: Vec<String>) -> Vec<String> {
+    const COMMANDS: [&str; 8] = ["run", "build", "check", "test", "dev", "profile", "bundle", "doc"];
+    if !args.get(1).is_some_and(|c| COMMANDS.contains(&c.as_str())) {
+        return args;
+    }
+    let mut at = None;
+    for (i, a) in args.iter().enumerate().skip(2) {
+        if a == "--" || a.ends_with(".ray") {
+            break;
+        }
+        if a == "--project" || a.starts_with("--project=") {
+            at = Some(i);
+            break;
+        }
+    }
+    let Some(i) = at else { return args };
+    let (dir, taken) = match args[i].strip_prefix("--project=") {
+        Some(d) => (d.to_string(), 1),
+        None => match args.get(i + 1) {
+            Some(d) => (d.clone(), 2),
+            None => {
+                eprintln!("--project needs a directory");
+                process::exit(64);
+            }
+        },
+    };
+    if !Path::new(&dir).is_dir() {
+        eprintln!("--project: '{dir}' is not a directory");
+        process::exit(64);
+    }
+    // No es proyecto → `adopt_project_dir` sale con 64 y su mensaje.
+    adopt_project_dir(&dir);
+    let mut out = args;
+    out.drain(i..i + taken);
+    out
 }
 
 fn adopt_project_of(entry: &str) {

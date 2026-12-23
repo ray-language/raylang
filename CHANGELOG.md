@@ -21,6 +21,12 @@ Todas las versiones notables de raylang. El formato sigue el espíritu de
   una clausura guardada que se pasa a un parámetro que cruza de fibra. Siguen fuera, con el
   mismo aviso de antes: una función guardada en un `var`, la que devuelve una llamada, y la
   clausura cuyas capturas se redeclaran antes del `spawn`.
+- **`--project <dir>`: di qué proyecto usa un comando** (ray-sublime #580).
+  `ray run --project server server/sqlite.ray` usa el `ray.toml` de `server/` y sus
+  dependencias, estés en la carpeta que estés. Sin el flag manda el `ray.toml` de encima del
+  directorio actual, así que un editor que lanzaba el archivo de un proyecto anidado desde otra
+  carpeta recibía `module 'db/sqlite' not found`. Vale en `run`, `build`, `check`, `test`, `dev`,
+  `profile`, `bundle` y `doc`, y va antes del archivo. La regla por defecto no cambia.
 
 - **`ui.print` y `ui.context_menu_items`, también en Linux y Windows** (ray-minutauro #613,
   ray-sublime #615). `ui.print(h)` abre el diálogo de impresión de GTK en Linux y la vista previa

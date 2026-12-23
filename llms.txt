@@ -256,7 +256,10 @@ Which project a command uses (the project root for `ray run <file>`, `build`, `c
 above the file; a stray file compiled from inside another project gets that project's dependencies.
 So a file that belongs to a NESTED project must be run from inside it, or by its directory:
 `(cd server && ray run sqlite.ray)` or `ray run server/` — not `ray run server/sqlite.ray` from
-the outer project, which would look for its imports in the outer project's dependencies.
+the outer project, which would look for its imports in the outer project's dependencies. A tool
+that launches a file from somewhere else (an editor, a test runner) names the project instead:
+`ray run --project server server/sqlite.ray` (`--project <dir>`, before the file; also in `build`,
+`check`, `test`, `dev`, `profile`, `bundle`, `doc`) — the cwd no longer matters.
 `ray test` runs the project's `@test`s only — a dependency's tests belong to the package (1.27.49).
 
 ## Concurrency (CSP; VM and native binaries — the interpreter has no fibers)

@@ -6,6 +6,8 @@ Todas las versiones notables de raylang. El formato sigue el espíritu de
 
 ## Sin publicar
 
+## 1.27.139 — 2026-12-22
+
 - **`db/sqlite`: una consulta ya no para al resto del programa** (ray-sublime #582). Una
   consulta corría con el registro interno de handles tomado, así que mientras duraba no
   avanzaba ninguna otra consulta —ni en otra conexión— ni nadie que abriera o cerrara un

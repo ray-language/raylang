@@ -6,6 +6,8 @@ Todas las versiones notables de raylang. El formato sigue el espíritu de
 
 ## Sin publicar
 
+## 1.27.140 — 2026-12-24
+
 - **`std/update`: `download` ya baja artefactos grandes** (ray-daw #617). Juntaba el cuerpo en
   memoria trozo a trozo, copiándolo entero cada vez, bajo un plazo de 60 s para toda la
   descarga: un artefacto de 237 MB acababa siempre en `update: read timeout`. Ahora lo escribe

@@ -419,3 +419,124 @@ fn cleanup_never_leaves_the_install_root() {
         assert_eq!(stdout.trim(), "removed=1");
     }
 }
+
+/// Servidor para los cuerpos difíciles: `/chunked` trocea el cuerpo (y parte las escrituras en
+/// mitad de un trozo y de su CRLF), `/open` no anuncia tamaño y cierra al terminar, `/cut` anuncia
+/// más de lo que envía.
+fn body_server(body: Vec<u8>) -> u16 {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    thread::spawn(move || {
+        for stream in listener.incoming() {
+            let mut s = stream.unwrap();
+            let mut buf = vec![0u8; 4096];
+            let n = s.read(&mut buf).unwrap_or(0);
+            let req = String::from_utf8_lossy(&buf[..n]).to_string();
+            let path = req.split_whitespace().nth(1).unwrap_or("/").to_string();
+            match path.as_str() {
+                "/chunked" => {
+                    let mut wire = b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n".to_vec();
+                    let mut size = 1usize;
+                    let mut at = 0usize;
+                    while at < body.len() {
+                        let end = (at + size).min(body.len());
+                        wire.extend_from_slice(format!("{:x}\r\n", end - at).as_bytes());
+                        wire.extend_from_slice(&body[at..end]);
+                        wire.extend_from_slice(b"\r\n");
+                        at = end;
+                        size = size * 3 + 7;
+                    }
+                    wire.extend_from_slice(b"0\r\n\r\n");
+                    // Escrituras de tamaño primo: los cortes caen dentro de un trozo, de su línea
+                    // de tamaño y de su CRLF.
+                    for piece in wire.chunks(8191) {
+                        if s.write_all(piece).is_err() {
+                            break;
+                        }
+                        let _ = s.flush();
+                    }
+                }
+                "/open" => {
+                    let _ = s.write_all(b"HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n");
+                    let _ = s.write_all(&body);
+                }
+                _ => {
+                    let _ = s.write_all(format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len()).as_bytes());
+                    let _ = s.write_all(&body[..body.len() / 3]);
+                }
+            }
+        }
+    });
+    port
+}
+
+/// ray-daw #617: `download` juntaba el cuerpo con `+` (cuadrático) bajo un plazo TOTAL de 60 s,
+/// así que un artefacto grande nunca llegaba. Ahora el cuerpo va al disco según llega: aquí se
+/// comprueba que las tres formas de cuerpo dan el mismo archivo verificado, que una conexión
+/// cortada es un error que dice cuánto llegó, y que un fallo no deja el directorio temporal.
+#[test]
+fn download_streams_every_body_shape_to_disk() {
+    let base = std::env::temp_dir().join(format!("raylang_test_update_stream_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base);
+    std::fs::create_dir_all(&base).unwrap();
+    // 6 MB que no se repiten con el tamaño de ningún búfer.
+    let body: Vec<u8> = (0..6_000_003u32).map(|i| (i.wrapping_mul(2654435761) >> 13) as u8).collect();
+    let mut hasher = sha256_simple::Sha256::new();
+    hasher.update(&body);
+    let sha = hasher.hex();
+    let port = body_server(body.clone());
+    std::fs::write(
+        base.join("main.ray"),
+        r#"import std/update;
+import std/fs;
+fn fetch(base: string, path: string, sha: string, size: int) {
+    let r = update.Release { version: "1", notes: "", min_version: "", size: size, sha256: sha, url: base + path };
+    match (update.download(r)) {
+        Result.Ok(p) => {
+            let n = fs.read_file_bytes(p.path).unwrap().len();
+            print(path + " ok " + to_string(n));
+        },
+        Result.Err(e) => print(path + " " + e),
+    }
+}
+fn main() -> int {
+    let a = args();
+    let size = parse_int(a[2]).unwrap();
+    fetch(a[0], "/chunked", a[1], size);
+    fetch(a[0], "/open", a[1], size);
+    fetch(a[0], "/cut", a[1], size);
+    fetch(a[0], "/open", a[1], size + 1);
+    0
+}
+"#,
+    )
+    .unwrap();
+    let url = format!("http://127.0.0.1:{port}");
+    let size = body.len().to_string();
+    let want = format!(
+        "/chunked ok {n}\n/open ok {n}\n/cut update: connection closed after {} of {n} bytes\n/open update: artifact size is {n}, expected {}\n",
+        body.len() / 3,
+        body.len() + 1,
+        n = body.len()
+    );
+    // Los temporales de ESTE test: un TMPDIR propio, para contar lo que queda.
+    let tmp = base.join("tmp");
+    let leftovers = |label: &str| {
+        let dirs: Vec<_> = std::fs::read_dir(&tmp).unwrap().flatten().filter(|e| e.file_name().to_string_lossy().starts_with("ray-update")).collect();
+        assert_eq!(dirs.len(), 2, "{label}: quedan los dos directorios de las descargas buenas y ninguno de las fallidas");
+        std::fs::remove_dir_all(&tmp).unwrap();
+    };
+    std::fs::create_dir_all(&tmp).unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_ray")).args(["run", "main.ray", &url, &sha, &size]).env("TMPDIR", &tmp).env("TEMP", &tmp).env("TMP", &tmp).current_dir(&base).output().unwrap();
+    assert_eq!(normalize(&String::from_utf8_lossy(&out.stdout)), want, "vm: {}", String::from_utf8_lossy(&out.stderr));
+    leftovers("vm");
+
+    let bin = base.join(if cfg!(windows) { "dl.exe" } else { "dl" });
+    let (_, err, ok) = ray(&base, &["build", "--native", "main.ray", "-o", bin.to_str().unwrap()]);
+    assert!(ok, "build --native: {err}");
+    std::fs::create_dir_all(&tmp).unwrap();
+    let out = Command::new(&bin).args([&url, &sha, &size]).env("TMPDIR", &tmp).env("TEMP", &tmp).env("TMP", &tmp).current_dir(&base).output().unwrap();
+    assert_eq!(normalize(&String::from_utf8_lossy(&out.stdout)), want, "native: {}", String::from_utf8_lossy(&out.stderr));
+    leftovers("native");
+    let _ = std::fs::remove_dir_all(&base);
+}

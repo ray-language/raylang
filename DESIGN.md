@@ -25860,3 +25860,39 @@ En la VM y en el intérprete el interruptor no hace nada: no tienen pool de bloq
 
 Queda abierto: la espera de una conexión en el pool es un reintento cada 1 ms, no una lista
 de espera; y una consulta en el pool no se interrumpe si se cancela su fibra (tampoco antes).
+
+## 556. `std/update`: la descarga va al disco según llega, con plazo de inactividad (ray-daw #617)
+
+`update.download` de un artefacto de 237 MB fallaba siempre con `update: read timeout` a los
+60 s, mientras `curl` lo bajaba en 5 s. Dos causas, y la segunda es la que importa:
+
+- El plazo de 60 s era para la respuesta ENTERA, no para cada lectura.
+- `read_all` acumulaba con `acc = acc + chunk`, que copia todo lo acumulado en cada trozo. Con
+  registros TLS de 16 KB son ~15 000 copias de un búfer que crece hasta 237 MB: el coste es
+  cuadrático y no cabía en ningún plazo razonable. Solo quitar el plazo habría dejado una
+  descarga de minutos con el triple del artefacto en memoria.
+
+**Decisión.** El cliente HTTP mínimo de `std/update` lee la cabecera, y el cuerpo se entrega por
+trozos a un destino: `download` abre el archivo temporal y un hasher incremental
+(`crypto.sha256_init`) y cada trozo va a los dos; `http_get` (manifiesto y firma, pequeños)
+guarda los trozos y los une una vez con `bytes_concat`. `chunked` se decodifica según llega, sin
+tener el cuerpo entero. La verificación de tamaño y sha256 sigue ocurriendo antes de devolver
+el `Package`, con los mismos mensajes; si falla, el directorio temporal se borra.
+
+El plazo: la cabecera conserva 60 s en total (es pequeña); el cuerpo tiene 60 s de
+INACTIVIDAD por lectura. No se hizo configurable: nadie lo pidió, y un plazo de inactividad no
+necesita ajustarse al tamaño del artefacto.
+
+Con `Content-Length`, la lectura termina al completarlo (no espera al cierre) y una conexión
+cortada antes da `update: connection closed after N of M bytes` en vez de un tamaño que no
+cuadra.
+
+| artefacto de 237 MB desde GitHub | 1.27.139 (medido por ray-daw) | ahora |
+|---|---|---|
+| nativo release | `read timeout` a los 60 s | 5,2 s, 11 MB de memoria |
+| VM | — | 5,0 s, 41 MB |
+| `curl -L` | 4,8 s | 5,2 s |
+
+Prueba: `tests/update_cli.rs::download_streams_every_body_shape_to_disk` (cuerpo `chunked` con
+cortes en mitad de un trozo, cuerpo sin tamaño hasta el cierre, conexión cortada y tamaño que no
+cuadra; VM y nativo).

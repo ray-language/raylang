@@ -204,27 +204,78 @@ fn parse_url(url: string) -> Result<Url, string> {
     Result.Ok(Url { host: host, port: port, path: path, tls: tls })
 }
 
-fn read_all(h: int, deadline: int) -> Result<bytes, string> {
-    var acc: bytes = b"";
-    while (true) {
+// El cuerpo se entrega por trozos según llega, sin juntarlo con `+` (que copia todo lo
+// acumulado en cada trozo: un artefacto de 237 MB no terminaba, ray-daw #617). Con `out >= 0`
+// cada trozo va al archivo abierto y al hasher; sin archivo se guardan y se unen una vez.
+fn tagged(r: Result<int, string>) -> Result<int, string> {
+    match (r) {
+        Result.Ok(n) => Result.Ok(n),
+        Result.Err(e) => Result.Err("update: " + e),
+    }
+}
+
+fn put(out: int, hasher: int, data: bytes) -> Result<int, string> {
+    tagged(fs.write_bytes(out, data))?;
+    tagged(crypto.hash_update(hasher, data))
+}
+
+fn read_chunk(h: int) -> Result<bytes, string> {
+    match (net.socket_read_bytes(h)) {
+        Result.Ok(chunk) => Result.Ok(chunk),
+        Result.Err(e) => Result.Err("update: " + e),
+    }
+}
+
+fn find_in(b: bytes, needle: bytes) -> int {
+    match (b.index_of(needle)) {
+        Option.Some(i) => i,
+        Option.None => 0 - 1,
+    }
+}
+
+// (status, cabeceras en minúsculas, lo que ya llegó del cuerpo). La cabecera entera tiene un
+// plazo total: es pequeña y un servidor que la gotea no merece esperar más.
+fn read_head(h: int, deadline: int) -> Result<(int, Map<string, string>, bytes), string> {
+    var raw: bytes = b"";
+    var sep = 0 - 1;
+    while (sep < 0) {
         let remaining = deadline - time.monotonic();
         if (remaining <= 0) {
             return Result.Err("update: read timeout");
         }
         net.set_read_timeout(h, remaining);
-        match (net.socket_read_bytes(h)) {
-            Result.Ok(chunk) => {
-                if (chunk.len() == 0) {
-                    return Result.Ok(acc);
-                }
-                acc = acc + chunk;
-            },
-            Result.Err(e) => {
-                return Result.Err("update: " + e);
-            },
+        let chunk = read_chunk(h)?;
+        if (chunk.len() == 0 || raw.len() > 65536) {
+            return Result.Err("update: malformed HTTP response");
         }
+        raw = raw + chunk;
+        sep = find_in(raw, b"\r\n\r\n");
     }
-    Result.Ok(acc)
+    let head = match (from_utf8(raw.sub_bytes(0, sep))) {
+        Result.Ok(t) => t,
+        Result.Err(_) => "",
+    };
+    let lines = head.split("\r\n");
+    let parts = lines[0].split(" ");
+    if (parts.len() < 2) {
+        return Result.Err("update: malformed status line");
+    }
+    let status = parse_int(parts[1]).unwrap_or(0);
+    var headers: Map<string, string> = Map.new();
+    var i = 1;
+    while (i < lines.len()) {
+        match (lines[i].index_of(":")) {
+            Option.Some(c) => {
+                headers.insert(
+                    lines[i].substring(0, c).trim().to_lower(),
+                    lines[i].substring(c + 1, lines[i].len()).trim()
+                );
+            },
+            Option.None => { },
+        }
+        i = i + 1;
+    }
+    Result.Ok((status, headers, raw.sub_bytes(sep + 4, raw.len())))
 }
 
 fn parse_chunk_size(b: bytes, start: int, end: int) -> int {
@@ -253,73 +304,148 @@ fn parse_chunk_size(b: bytes, start: int, end: int) -> int {
     n
 }
 
-fn decode_chunked(body: bytes) -> Result<bytes, string> {
+// Cuerpo con `Content-Length` (`expected >= 0`) o hasta el cierre de la conexión. Devuelve el
+// cuerpo (vacío si fue al archivo) y su tamaño.
+fn read_plain_body(
+    h: int,
+    expected: int,
+    first: bytes,
+    out: int,
+    hasher: int
+) -> Result<(bytes, int), string> {
+    var parts: [bytes] = [];
+    var total = 0;
+    var data = first;
+    var done = expected == 0;
+    while (!done) {
+        if (data.len() == 0) {
+            data = read_chunk(h)?;
+            if (data.len() == 0) {
+                done = true;
+            }
+        }
+        if (data.len() > 0) {
+            if (out >= 0) {
+                put(out, hasher, data)?;
+            } else {
+                parts.push(data);
+            }
+            total = total + data.len();
+            data = b"";
+            if (expected >= 0 && total >= expected) {
+                done = true;
+            }
+        }
+    }
+    if (expected >= 0 && total < expected) {
+        return Result.Err(
+            "update: connection closed after "
+                + to_string(total)
+                + " of "
+                + to_string(expected)
+                + " bytes"
+        );
+    }
+    Result.Ok((bytes_concat(parts), total))
+}
+
+// Cuerpo `Transfer-Encoding: chunked`, decodificado según llega.
+fn read_chunked_body(h: int, first: bytes, out: int, hasher: int) -> Result<(bytes, int), string> {
     let crlf = b"\r\n";
-    var out: bytes = b"";
-    var pos = 0;
-    while (pos < body.len()) {
-        let line_end = match (body.sub_bytes(pos, body.len()).index_of(crlf)) {
-            Option.Some(i) => pos + i,
+    var parts: [bytes] = [];
+    var total = 0;
+    // Lo leído y aún sin interpretar.
+    var buf = first;
+    while (true) {
+        var line_end = find_in(buf, crlf);
+        while (line_end < 0) {
+            if (buf.len() > 4096) {
+                return Result.Err("update: malformed chunked body");
+            }
+            let more = read_chunk(h)?;
+            if (more.len() == 0) {
+                return Result.Err("update: truncated chunk");
+            }
+            buf = buf + more;
+            line_end = find_in(buf, crlf);
+        }
+        let size = parse_chunk_size(buf, 0, line_end);
+        buf = buf.sub_bytes(line_end + 2, buf.len());
+        if (size <= 0) {
+            return Result.Ok((bytes_concat(parts), total));
+        }
+        var left = size;
+        while (left > 0) {
+            if (buf.len() == 0) {
+                buf = read_chunk(h)?;
+                if (buf.len() == 0) {
+                    return Result.Err("update: truncated chunk");
+                }
+            }
+            let take = if (left < buf.len()) { left } else { buf.len() };
+            let piece = buf.sub_bytes(0, take);
+            if (out >= 0) {
+                put(out, hasher, piece)?;
+            } else {
+                parts.push(piece);
+            }
+            total = total + take;
+            left = left - take;
+            buf = buf.sub_bytes(take, buf.len());
+        }
+        // El CRLF que cierra el trozo.
+        while (buf.len() < 2) {
+            let more = read_chunk(h)?;
+            if (more.len() == 0) {
+                return Result.Err("update: truncated chunk");
+            }
+            buf = buf + more;
+        }
+        buf = buf.sub_bytes(2, buf.len());
+    }
+    Result.Ok((bytes_concat(parts), total))
+}
+
+// Una petición, sin seguir redirecciones: (status, cabeceras, cuerpo, tamaño del cuerpo). El
+// cuerpo solo se lee con un 200; con `out >= 0` va al archivo y al hasher en vez de volver.
+fn exchange(
+    h: int,
+    req: string,
+    out: int,
+    hasher: int
+) -> Result<(int, Map<string, string>, bytes, int), string> {
+    // El plazo se arma ANTES de escribir: sobre TLS la escritura completa el handshake, que es
+    // esperar al servidor.
+    let deadline = time.monotonic() + 60000;
+    net.set_read_timeout(h, 60000);
+    tagged(net.socket_write(h, req))?;
+    let head = read_head(h, deadline)?;
+    let status = head.0;
+    // Anotado: el transpilador nativo no infiere el Map desde un campo de tupla.
+    let headers: Map<string, string> = head.1;
+    if (status != 200) {
+        return Result.Ok((status, headers, b"", 0));
+    }
+    // Desde aquí el plazo es de INACTIVIDAD: 60 s sin recibir nada. Un plazo total cortaba
+    // cualquier descarga que durase más de un minuto aunque los datos no dejaran de llegar.
+    net.set_read_timeout(h, 60000);
+    let body = if (headers.get_or("transfer-encoding", "").to_lower() == "chunked") {
+        read_chunked_body(h, head.2, out, hasher)?
+    } else {
+        let expected = match (headers.get("content-length")) {
+            Option.Some(v) => parse_int(v).unwrap_or(0 - 1),
             Option.None => 0 - 1,
         };
-        if (line_end < 0) {
-            return Result.Err("update: malformed chunked body");
-        }
-        let size = parse_chunk_size(body, pos, line_end);
-        pos = line_end + 2;
-        if (size <= 0) {
-            return Result.Ok(out);
-        }
-        if (pos + size > body.len()) {
-            return Result.Err("update: truncated chunk");
-        }
-        out = out + body.sub_bytes(pos, pos + size);
-        pos = pos + size + 2;
-    }
-    Result.Ok(out)
+        read_plain_body(h, expected, head.2, out, hasher)?
+    };
+    Result.Ok((status, headers, body.0, body.1))
 }
 
-// (status, cabeceras en minúsculas, cuerpo) de una respuesta completa.
-fn parse_response(raw: bytes) -> Result<(int, Map<string, string>, bytes), string> {
-    let sep = match (raw.index_of(b"\r\n\r\n")) {
-        Option.Some(i) => i,
-        Option.None => 0 - 1,
-    };
-    if (sep < 0) {
-        return Result.Err("update: malformed HTTP response");
-    }
-    let head = match (from_utf8(raw.sub_bytes(0, sep))) {
-        Result.Ok(t) => t,
-        Result.Err(_) => "",
-    };
-    let lines = head.split("\r\n");
-    let parts = lines[0].split(" ");
-    if (parts.len() < 2) {
-        return Result.Err("update: malformed status line");
-    }
-    let status = parse_int(parts[1]).unwrap_or(0);
-    var headers: Map<string, string> = Map.new();
-    var i = 1;
-    while (i < lines.len()) {
-        match (lines[i].index_of(":")) {
-            Option.Some(c) => {
-                headers.insert(
-                    lines[i].substring(0, c).trim().to_lower(),
-                    lines[i].substring(c + 1, lines[i].len()).trim()
-                );
-            },
-            Option.None => { },
-        }
-        i = i + 1;
-    }
-    var body = raw.sub_bytes(sep + 4, raw.len());
-    if (headers.get_or("transfer-encoding", "").to_lower() == "chunked") {
-        body = decode_chunked(body)?;
-    }
-    Result.Ok((status, headers, body))
-}
-
-fn fetch_once(url: string) -> Result<(int, Map<string, string>, bytes), string> {
+fn fetch_once(
+    url: string,
+    out: int,
+    hasher: int
+) -> Result<(int, Map<string, string>, bytes, int), string> {
     let u = parse_url(url)?;
     let h = if (u.tls) {
         net.tls_connect(u.host, u.port)?
@@ -337,20 +463,9 @@ fn fetch_once(url: string) -> Result<(int, Map<string, string>, bytes), string> 
         + u.host
         + port_suffix
         + "\r\nUser-Agent: raylang-update\r\nAccept: */*\r\nConnection: close\r\n\r\n";
-    // El plazo se arma ANTES de escribir: sobre TLS la escritura completa el handshake, que es
-    // esperar al servidor.
-    let deadline = time.monotonic() + 60000;
-    net.set_read_timeout(h, 60000);
-    match (net.socket_write(h, req)) {
-        Result.Ok(_) => { },
-        Result.Err(e) => {
-            close(h);
-            return Result.Err("update: " + e);
-        },
-    }
-    let raw = read_all(h, deadline);
+    let r = exchange(h, req, out, hasher);
     close(h);
-    parse_response(raw?)
+    r
 }
 
 fn absolutize(base: string, loc: string) -> string {
@@ -370,20 +485,15 @@ fn absolutize(base: string, loc: string) -> string {
     }
 }
 
-/// GET with up to 5 redirects; `Ok(body)` on 200, `Err` otherwise. Good enough for a manifest
-/// and an artifact on any static host or GitHub Releases (which redirects to its CDN).
-/// `http://` and `https://` only (no `file://`, no local paths): to rehearse with the `dist/`
-/// that `ray release` just produced, serve it (`ray serve dist --port 0`) and point `check` at
-/// `http://127.0.0.1:<port>/update.json` — artifact URLs resolve against the manifest's. The
-/// call blocks the fiber: in a `std/ui` app run it from a `spawn`.
-pub fn http_get(url: string) -> Result<bytes, string> {
+// GET con hasta 5 redirecciones: el cuerpo de la respuesta 200 y su tamaño (ver `exchange`).
+fn get(url: string, out: int, hasher: int) -> Result<(bytes, int), string> {
     var current = url;
     var hops = 0;
     while (hops <= 5) {
-        let r = fetch_once(current)?;
+        let r = fetch_once(current, out, hasher)?;
         let status = r.0;
         if (status == 200) {
-            return Result.Ok(r.2);
+            return Result.Ok((r.2, r.3));
         }
         if (status == 301 || status == 302 || status == 303 || status == 307 || status == 308) {
             // Anotado: el transpilador nativo no infiere el Map desde un campo de tupla.
@@ -402,6 +512,19 @@ pub fn http_get(url: string) -> Result<bytes, string> {
         }
     }
     Result.Err("update: too many redirects")
+}
+
+/// GET with up to 5 redirects; `Ok(body)` on 200, `Err` otherwise. Good enough for a manifest
+/// and an artifact on any static host or GitHub Releases (which redirects to its CDN).
+/// `http://` and `https://` only (no `file://`, no local paths): to rehearse with the `dist/`
+/// that `ray release` just produced, serve it (`ray serve dist --port 0`) and point `check` at
+/// `http://127.0.0.1:<port>/update.json` — artifact URLs resolve against the manifest's. The
+/// call blocks the fiber: in a `std/ui` app run it from a `spawn`. The body comes back whole,
+/// in memory (`download` streams to disk instead). It gives up with `update: read timeout`
+/// after 60 s without receiving anything; a transfer that keeps flowing has no time limit.
+pub fn http_get(url: string) -> Result<bytes, string> {
+    let r = get(url, 0 - 1, 0 - 1)?;
+    Result.Ok(r.0)
 }
 
 // ── Manifiesto ─────────────────────────────────────────────────────────────────────────────
@@ -574,14 +697,54 @@ pub fn check(manifest_url: string) -> Result<Option<Release>, string> {
 // ── Descarga ───────────────────────────────────────────────────────────────────────────────
 
 /// Downloads the artifact to a temporary directory and verifies size and SHA-256 BEFORE
-/// returning it: a `Package` is always a verified one.
+/// returning it: a `Package` is always a verified one. The artifact is written to disk as it
+/// arrives (memory stays flat whatever its size) and nothing is left behind on failure. There
+/// is no limit on the total time: it fails with `update: read timeout` only after 60 s without
+/// receiving anything.
 pub fn download(r: Release) -> Result<Package, string> {
-    let data = http_get(r.url)?;
-    verify_package_bytes(r, data)?;
     let dir = fs.make_temp_dir("ray-update")?;
     let path = dir + "/" + file_name_of(r.url);
-    fs.write_file_bytes(path, data)?;
-    Result.Ok(Package { release: r, path: path })
+    match (download_to(r, path)) {
+        Result.Ok(_) => Result.Ok(Package { release: r, path: path }),
+        Result.Err(e) => {
+            let _ = fs.remove_all(dir);
+            Result.Err(e)
+        },
+    }
+}
+
+fn download_to(r: Release, path: string) -> Result<int, string> {
+    let out = tagged(fs.open(path, "w"))?;
+    let hasher = match (crypto.sha256_init()) {
+        Result.Ok(h) => h,
+        Result.Err(e) => {
+            close(out);
+            return Result.Err("update: " + e);
+        },
+    };
+    let got = get(r.url, out, hasher);
+    close(out);
+    // `hash_final` consume el hasher también cuando la descarga falló.
+    let digest = crypto.hash_final(hasher);
+    let body = got?;
+    let size = body.1;
+    if (size != r.size) {
+        return Result.Err(
+            "update: artifact size is " + to_string(size) + ", expected " + to_string(r.size)
+        );
+    }
+    let hex = to_hex(tagged_bytes(digest)?);
+    if (hex != r.sha256) {
+        return Result.Err("update: artifact sha256 mismatch (" + hex + " vs " + r.sha256 + ")");
+    }
+    Result.Ok(size)
+}
+
+fn tagged_bytes(r: Result<bytes, string>) -> Result<bytes, string> {
+    match (r) {
+        Result.Ok(b) => Result.Ok(b),
+        Result.Err(e) => Result.Err("update: " + e),
+    }
 }
 
 /// Verifies `data` against the release's size and sha256 (what `download` does before saving);

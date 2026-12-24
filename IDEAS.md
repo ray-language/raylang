@@ -21,10 +21,6 @@ Leídos el 14 dic 2026 sobre la 1.27.134; ninguno reproducido aquí.
   en las apps). Superficie nueva.
 - **`agent` — cancelar una herramienta en curso y cambiar el catálogo entre turnos** (raycode
   #600). Diseño de API.
-- **`ray mcp` — `native: true` en `ray_run`/`ray_test`** (raycourier #601). Ejecutar fuera
-  del sandbox de combustible es una decisión de seguridad, no un parámetro más. El hallazgo
-  pedía además anotaciones de solo lectura: `ray_fmt` y `ray_doc` ya las llevan desde la
-  1.27.100; queda por decidir `destructiveHint: false` en las que corren en el sandbox.
 - **`net/webserver` — sin forma silenciosa para el manejador crudo** (de rayeval #597).
   `quiet()` es de `serve_options*`, cuyo manejador devuelve `Response`; `serve_raw_on` siempre
   imprime `listening on port N`. Opciones: un `serve_raw_options_on`, o mandar la línea a

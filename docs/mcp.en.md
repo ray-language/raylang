@@ -48,9 +48,29 @@ model to read them BEFORE assuming a feature is missing: the stdlib is embedded 
 a file search will not find it — the antidote to the "I proposed what already existed" pattern
 (seen three times in a row from a real project: `std/inflate`, `stdin_pipe` and the FFI).
 
-`ray_fmt` and `ray_doc` are announced with `annotations.readOnlyHint`: they only return text, so a
-client may run them without asking. `ray_run` and `ray_test` execute code, and `ray_check` with a
-path may download the project's dependencies: they do not carry the hint.
+What each tool declares to the client (`annotations`):
+
+| tool | hint | why |
+|---|---|---|
+| `ray_fmt`, `ray_doc` | `readOnlyHint: true` | they only return text: a client may run them without asking |
+| `ray_check` | `destructiveHint: false`, `idempotentHint: true` | it does not run the program, but with a path it may download the project's dependencies to `.ray-deps/`: a change that can be undone and repeated with no further effect |
+| `ray_run`, `ray_test` | none | they execute code with the user's disk, network and processes; the limits below bound CPU, memory and time, not what the program touches |
+
+## Native mode
+
+`ray_run` and `ray_test` accept **`native: true`**: instead of the VM, they compile the program
+to a native binary (`ray build --native` / `ray test --native`) and run that binary, which is
+what ships. It is for what only shows up there: a function the native backend does not support,
+or behaviour that differs from the VM's.
+
+- It needs the Rust toolchain (`ray toolchain install`); without it, the tool returns the build
+  error.
+- **There is no fuel and no heap cap** (those belong to the VM). What bounds the program is the
+  wall clock: 300 s to build and 10 s to run in `ray_run`; 300 s in total in `ray_test`. When it
+  expires the process is stopped, along with every process it started.
+- A program that does not compile returns `native build failed` with the diagnostics.
+- Whoever launches the server can refuse it: with `RAYLANG_MCP_NATIVE=0` in the environment of
+  `ray mcp`, a call with `native: true` returns an error.
 
 ## Sandboxing
 
@@ -97,4 +117,4 @@ failure is silent: it compiles, the tests pass and the change is not there (ray-
 Rule: format at the end of the task, never between patches, and verify with `grep` that every patch
 landed.
 
-<!-- sync: sha256:339d34041020 -->
+<!-- sync: sha256:cfe7f93a11da -->

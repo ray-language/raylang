@@ -927,7 +927,8 @@ If your client supports MCP, `ray mcp` exposes this loop as tools — `ray_check
 diagnostics), `ray_run`, `ray_test`, `ray_fmt`, `ray_doc` (a bare module name like "std/kv"
 or "std/collections/deque" lists its whole public surface — constants included; with `path`,
 also a project or package module like "web/framework") — sandboxed (instruction fuel +
-heap cap + wall deadline), plus two resources: this file (`raylang://llms.txt`) and the full catalog (`raylang://reference.md`). Connect it
+heap cap + wall deadline; `ray_run`/`ray_test` take `native: true` to build and run the native
+binary instead, bounded only by the wall clock), plus two resources: this file (`raylang://llms.txt`) and the full catalog (`raylang://reference.md`). Connect it
 with `claude mcp add raylang -- ray mcp` (details in docs/mcp.md).
 
 Work like a developer, not a snippet machine: for anything beyond a one-file experiment,

@@ -560,7 +560,8 @@ App self-update (`import std/update;`): publish `update.json` (`version`, `artif
 by `<platform>-<arch>` = `platform() + "-" + arch()`, each with `url`, hex `sha256`, `size`) plus
 `update.json.sig` (hex Ed25519 signature over the manifest bytes); bake the public key with
 `[app] public_key = "<hex>"` in ray.toml. Then `update.check(url)` → `Ok(None)` up to date /
-`Ok(Some(release))` / `Err`; `update.download(release)` (verifies sha256+size) →
+`Ok(Some(release))` / `Err`; `update.download(release)` (streams to disk, verifies sha256+size; any size, fails only
+after 60 s without data) →
 `update.apply(pkg)` (atomic swap of the bundle; `Err` under `ray run`) → `update.relaunch()`.
 `update.current()` is the baked version or `"dev"`; call `update.cleanup()` at startup.
 Publisher side: `ray keygen` (once; writes `[app] public_key`) and `ray release -o dist

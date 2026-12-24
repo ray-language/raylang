@@ -6,6 +6,15 @@ Todas las versiones notables de raylang. El formato sigue el espíritu de
 
 ## Sin publicar
 
+- **`std/update`: `download` ya baja artefactos grandes** (ray-daw #617). Juntaba el cuerpo en
+  memoria trozo a trozo, copiándolo entero cada vez, bajo un plazo de 60 s para toda la
+  descarga: un artefacto de 237 MB acababa siempre en `update: read timeout`. Ahora lo escribe
+  en disco según llega y calcula el sha256 a la vez, y el plazo es de inactividad: 60 s sin
+  recibir nada. Ese artefacto baja y verifica en ~5 s, lo mismo que `curl`, con 11 MB de memoria
+  en un binario nativo. Además, una conexión que se corta antes del `Content-Length` es un
+  error que dice cuánto llegó (`update: connection closed after N of M bytes`), y una descarga
+  fallida no deja su directorio temporal. `http_get` comparte el plazo de inactividad.
+
 ## 1.27.139 — 2026-12-22
 
 - **`db/sqlite`: una consulta ya no para al resto del programa** (ray-sublime #582). Una

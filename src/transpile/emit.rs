@@ -952,6 +952,48 @@ impl Transpiler {
     }
 
     /// N-D4c: si `e` es la variable de un `let f = split(…)` fusionado con su `for`, sus temporales.
+    /// exp dic 2026 (wordcount 38,9 → 22,7 ms medido a mano): ¿puede la variable de un `for w in
+    /// s.split(sep)` ser un trozo prestado del string, sin crear un `Rc<str>` por vuelta? Solo si
+    /// TODAS sus apariciones en el cuerpo son la clave de un `m.add_to(w, d)` sobre un mapa de
+    /// clave string, y nada puede volver a declarar el nombre ni capturarlo (sin closures, `match`,
+    /// `for` anidados ni `let` homónimos). Estricto a propósito: cualquier otro uso pediría el
+    /// `Rc<str>` y se queda en el camino de siempre.
+    fn split_token_borrowed(&self, var: &str, body: &crate::ast::Block) -> bool {
+        fn redeclares(var: &str, b: &crate::ast::Block) -> bool {
+            b.statements.iter().any(|st| match &st.kind {
+                StmtKind::Let { name, .. } => name == var,
+                StmtKind::LetTuple { names, .. } => names.iter().any(|n| n.as_deref() == Some(var)),
+                StmtKind::For { .. } => true,
+                _ => false,
+            })
+        }
+        if redeclares(var, body) {
+            return false;
+        }
+        let (mut total, mut keys, mut bad) = (0usize, 0usize, false);
+        super::analysis::visit_exprs_block(body, &mut |e: &Expr| match &e.kind {
+            ExprKind::Ident(n) if n == var => total += 1,
+            ExprKind::Func(_) | ExprKind::Match { .. } => bad = true,
+            ExprKind::Block(b) => bad |= redeclares(var, b),
+            ExprKind::If { then_branch, .. } => bad |= redeclares(var, then_branch),
+            ExprKind::While { body, .. } => bad |= redeclares(var, body),
+            ExprKind::Call { .. } => {
+                if let Some(args) = self.as_builtin_call(e, "add_to")
+                    && args.len() == 3
+                    && matches!(&args[1].kind, ExprKind::Ident(n) if n == var)
+                    && matches!(self.type_of(args[0]), Ok(Type::Map(k, _)) if matches!(*k, Type::String))
+                {
+                    let mut inner = std::collections::HashSet::new();
+                    super::analysis::idents_of_expr(args[0], &mut inner);
+                    super::analysis::idents_of_expr(args[2], &mut inner);
+                    if inner.contains(var) { bad = true } else { keys += 1 }
+                }
+            }
+            _ => {}
+        });
+        !bad && keys > 0 && total == keys
+    }
+
     fn split_for_fused_of(&self, e: &Expr) -> Option<(String, String)> {
         match &e.kind {
             ExprKind::Ident(n) => self.split_for_fused.get(n).cloned(),
@@ -1393,10 +1435,14 @@ impl Transpiler {
                             // mismo bucle que N-D4a sobre los temporales que dejó el `let`.
                             write!(out, "{{ {}for __rt_spw in {}.split(&*{}) {{ let ", lbl, src, sepv).unwrap();
                             out.push_str(&mangle(&var));
-                            out.push_str(" = Rc::<str>::from(__rt_spw); ");
+                            let sliced = self.split_token_borrowed(&var, body);
+                            out.push_str(if sliced { ": &str = __rt_spw; " } else { " = Rc::<str>::from(__rt_spw); " });
                             self.scopes.push(HashMap::new());
                             self.declare(&var, Type::String);
-                            self.emit_block(out, body)?;
+                            if sliced { self.str_slices.insert(var.clone()); }
+                            let r = self.emit_block(out, body);
+                            self.str_slices.remove(&var);
+                            r?;
                             self.scopes.pop();
                             out.push_str(" } }");
                         } else if let Some(sub) = self.as_builtin_call(expr, "split") {
@@ -1411,10 +1457,14 @@ impl Transpiler {
                             self.emit_expr(out, sep)?;
                             write!(out, "; {}for __rt_spw in __rt_sps.split(&*__rt_spsep) {{ let ", lbl).unwrap();
                             out.push_str(&mangle(&var));
-                            out.push_str(" = Rc::<str>::from(__rt_spw); ");
+                            let sliced = self.split_token_borrowed(&var, body);
+                            out.push_str(if sliced { ": &str = __rt_spw; " } else { " = Rc::<str>::from(__rt_spw); " });
                             self.scopes.push(HashMap::new());
                             self.declare(&var, Type::String);
-                            self.emit_block(out, body)?;
+                            if sliced { self.str_slices.insert(var.clone()); }
+                            let r = self.emit_block(out, body);
+                            self.str_slices.remove(&var);
+                            r?;
                             self.scopes.pop();
                             out.push_str(" } }");
                         } else {

@@ -60,6 +60,10 @@ struct FnSig {
 }
 
 struct Transpiler {
+    /// exp dic 2026: variables de un `for w in s.split(sep)` que viven como `&str` (un trozo del
+    /// string partido, sin crear un `Rc<str>` por vuelta). Solo si el cuerpo las usa únicamente
+    /// como clave de `add_to` (`split_token_borrowed`).
+    str_slices: std::collections::HashSet<String>,
     funcs: HashMap<String, FnSig>,
     /// rayffi #213: funciones del prelude cuya definición se salta (`skip_fn_def`: las intercepta
     /// `emit_call`) y que se pueden usar como VALOR (`.and_then(parse_int)`). Solo las no genéricas.
@@ -480,6 +484,7 @@ pub fn transpile_entry(prog: &Program, exclude: &[String], fast: bool, fibers: b
         depth_fns.insert("main".to_string());
     }
     let mut t = Transpiler {
+        str_slices: std::collections::HashSet::new(),
         funcs,
         prelude_values,
         depth_fns,

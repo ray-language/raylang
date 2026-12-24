@@ -2083,3 +2083,21 @@ fn an_index_carries_its_source_position_for_the_out_of_range_error() {
     assert!(rust.contains("__rt_b.len(), \"8:5\")"), "lectura: {rust}");
     assert!(rust.contains("fn __ray_index_err(i: i64, len: usize, at: &'static str) -> !"), "{rust}");
 }
+
+/// exp dic 2026: la variable de un `for w in s.split(sep)` que solo es clave de `add_to` vive como
+/// `&str` (sin `Rc<str>` por vuelta) y el mapa se consulta antes de insertar; cualquier otro uso de
+/// la variable devuelve el bucle al camino de siempre.
+#[test]
+fn borrows_split_token_used_only_as_add_to_key() {
+    let rust = transpile_src(
+        "fn main() -> int { var m: Map<string, int> = Map.new(); \
+         for w in \"a b a\".split(\" \") { m.add_to(w, 1); } m.len() }",
+    );
+    assert!(rust.contains("let w: &str = __rt_spw;"), "el trozo se presta: {rust}");
+    assert!(rust.contains("__rt_g.get_mut(w)"), "se busca antes de insertar: {rust}");
+    let rust2 = transpile_src(
+        "fn main() -> int { var m: Map<string, int> = Map.new(); var n = 0; \
+         for w in \"a b a\".split(\" \") { m.add_to(w, 1); n = n + w.len(); } n }",
+    );
+    assert!(rust2.contains("let w = Rc::<str>::from(__rt_spw);"), "otro uso: camino de siempre: {rust2}");
+}

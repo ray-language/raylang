@@ -56,6 +56,27 @@ pub fn atan(x: float) -> float { __atan(x) }
 /// Note the argument order: `atan2(y, x)`, as in C and every mainstream language.
 pub fn atan2(y: float, x: float) -> float { __atan2(y, x) }
 
+// ray-daw #616: hiperbólicas. Un saturador de audio (`tanh`) o un filtro de la receta RBJ
+// (`sinh`) las escribían a mano desde `exp`, con su propio recorte para no desbordar.
+/// Hyperbolic sine of `x`. Overflows to ±inf for large `|x|` (about 710).
+pub fn sinh(x: float) -> float { __sinh(x) }
+
+/// Hyperbolic cosine of `x`, always >= 1. Overflows to +inf for large `|x|` (about 710).
+pub fn cosh(x: float) -> float { __cosh(x) }
+
+/// Hyperbolic tangent of `x`, in (-1, 1); it saturates to ±1 for large `|x|` without
+/// overflowing — the soft clipper of audio DSP.
+pub fn tanh(x: float) -> float { __tanh(x) }
+
+/// Inverse hyperbolic sine of `x`.
+pub fn asinh(x: float) -> float { __asinh(x) }
+
+/// Inverse hyperbolic cosine of `x`, >= 0. `x < 1` → NaN.
+pub fn acosh(x: float) -> float { __acosh(x) }
+
+/// Inverse hyperbolic tangent of `x`. `|x| > 1` → NaN; `x == ±1` → ±inf.
+pub fn atanh(x: float) -> float { __atanh(x) }
+
 /// Base-2 logarithm of `x`.
 pub fn log2(x: float) -> float { __log2(x) }
 

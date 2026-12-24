@@ -141,3 +141,54 @@ fn global_prefix_no_longer_exists() {
     let (_o, c) = run("m49_math_bad", "fn main() -> int { print(sqrt(16.0)); 0 }", true);
     assert_ne!(c, 0, "sqrt() global must fallar (ya no es builtin)");
 }
+
+/// ray-daw #616 — hiperbólicas y sus inversas (`sinh cosh tanh asinh acosh atanh`): mismos
+/// resultados en el intérprete, la VM y el binario nativo. `tanh` satura sin desbordar, y fuera
+/// de dominio las inversas dan NaN, sin error.
+#[test]
+fn hyperbolic_functions_on_every_engine() {
+    let src = r#"import std/math;
+fn near(a: float, b: float) -> bool { math.abs(a - b) < 0.000000000001 }
+fn main() -> int {
+    print(math.sinh(0.0));                                // 0
+    print(math.cosh(0.0));                                // 1
+    print(math.tanh(0.0));                                // 0
+    print(math.tanh(1000.0));                             // 1 (exp(2000) desbordaría)
+    print(math.tanh(0.0 - 1000.0));                       // -1
+    print(near(math.tanh(0.5), 0.46211715726000974));    // true
+    print(near(math.sinh(1.0), 1.1752011936438014));     // true
+    print(near(math.cosh(1.0), 1.5430806348152437));     // true
+    print(near(math.asinh(math.sinh(1.5)), 1.5));        // true
+    print(near(math.acosh(math.cosh(1.5)), 1.5));        // true
+    print(near(math.atanh(math.tanh(0.75)), 0.75));      // true
+    print(math.acosh(1.0));                               // 0
+    let out_of_domain = math.acosh(0.5);
+    print(out_of_domain == out_of_domain);                // false (NaN)
+    let beyond = math.atanh(2.0);
+    print(beyond == beyond);                              // false (NaN)
+    0
+}
+"#;
+    let expected = "0\n1\n0\n1\n-1\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\n0\nfalse\nfalse\n";
+    let (o_in, c_in) = run("h616_in", src, false);
+    let (o_vm, c_vm) = run("h616_vm", src, true);
+    assert_eq!(c_in, 0, "intérprete sale 0\n{o_in}");
+    assert_eq!(c_vm, 0, "vm sale 0\n{o_vm}");
+    assert_eq!(o_in, expected, "output del intérprete");
+    assert_eq!(o_vm, expected, "output de la vm");
+
+    let dir = std::env::temp_dir().join(format!("ray_h616_native_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("main.ray"), src).unwrap();
+    let bin = dir.join(if cfg!(windows) { "h616.exe" } else { "h616" });
+    let built = Command::new(env!("CARGO_BIN_EXE_raylang"))
+        .args(["build", "--native", "main.ray", "-o", bin.to_str().unwrap(), "--without", "mimalloc,ahash,fibers"])
+        .current_dir(&dir)
+        .output()
+        .expect("lanza el build nativo");
+    assert!(built.status.success(), "build --native: {}", String::from_utf8_lossy(&built.stderr));
+    let out = Command::new(&bin).output().expect("lanza el binario nativo");
+    assert_eq!(String::from_utf8_lossy(&out.stdout), expected, "output del nativo");
+    let _ = std::fs::remove_dir_all(&dir);
+}

@@ -52,6 +52,13 @@ pub fn apply_mathf(f: MathFn, x: f64) -> f64 {
         MathFn::Atan => x.atan(),
         MathFn::Log2 => x.log2(),
         MathFn::Trunc => x.trunc(),
+        // ray-daw #616: hiperbólicas (mismos totales IEEE: `acosh(x < 1)` y `atanh(|x| > 1)` → NaN).
+        MathFn::Sinh => x.sinh(),
+        MathFn::Cosh => x.cosh(),
+        MathFn::Tanh => x.tanh(),
+        MathFn::Asinh => x.asinh(),
+        MathFn::Acosh => x.acosh(),
+        MathFn::Atanh => x.atanh(),
     }
 }
 
@@ -6002,6 +6009,13 @@ static BUILTINS: &[Builtin] = &[
     Builtin { name: "__atan",  opcode: OpCode::MathF(MathFn::Atan),  check: |a| mathf_check(a, "atan") },
     Builtin { name: "__log2",  opcode: OpCode::MathF(MathFn::Log2),  check: |a| mathf_check(a, "log2") },
     Builtin { name: "__trunc", opcode: OpCode::MathF(MathFn::Trunc), check: |a| mathf_check(a, "trunc") },
+    // ray-daw #616: hiperbólicas y sus inversas.
+    Builtin { name: "__sinh", opcode: OpCode::MathF(MathFn::Sinh), check: |a| mathf_check(a, "sinh") },
+    Builtin { name: "__cosh", opcode: OpCode::MathF(MathFn::Cosh), check: |a| mathf_check(a, "cosh") },
+    Builtin { name: "__tanh", opcode: OpCode::MathF(MathFn::Tanh), check: |a| mathf_check(a, "tanh") },
+    Builtin { name: "__asinh", opcode: OpCode::MathF(MathFn::Asinh), check: |a| mathf_check(a, "asinh") },
+    Builtin { name: "__acosh", opcode: OpCode::MathF(MathFn::Acosh), check: |a| mathf_check(a, "acosh") },
+    Builtin { name: "__atanh", opcode: OpCode::MathF(MathFn::Atanh), check: |a| mathf_check(a, "atanh") },
     // pow(base, exp) -> float.
     Builtin { name: "__pow", opcode: OpCode::Pow, check: |a| {
         arity(a, 2, "pow", " (base, exponente)")?;

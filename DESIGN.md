@@ -25896,3 +25896,20 @@ cuadra.
 Prueba: `tests/update_cli.rs::download_streams_every_body_shape_to_disk` (cuerpo `chunked` con
 cortes en mitad de un trozo, cuerpo sin tamaño hasta el cierre, conexión cortada y tamaño que no
 cuadra; VM y nativo).
+
+## 557. `std/math`: funciones hiperbólicas (ray-daw #616)
+
+`std/math` tenía las circulares y sus inversas pero no `tanh`, `sinh` ni `cosh`. ray-daw las
+escribió dos veces desde `exp` (`(e - 1) / (e + 1)` con `e = exp(2x)`, recortando en `|x| > 20`
+para no desbordar): `tanh` es la no linealidad básica de un saturador y `sinh` sale en la
+receta RBJ de un filtro.
+
+**Decisión.** Seis funciones `float -> float` —`sinh cosh tanh asinh acosh atanh`— por el mismo
+camino que `asin` y `exp`: seis variantes más de `MathFn` (un solo opcode parametrizado, sin
+opcode nuevo), calculadas por `apply_mathf` en la VM y en el intérprete y por el método
+homónimo de `f64` en el nativo. Dominio total IEEE como el resto del módulo: fuera de dominio,
+NaN; desbordamiento, ±inf; nunca un error de ejecución. Las seis y no solo las tres pedidas:
+cuestan lo mismo y evitan volver por las inversas.
+
+Prueba: `tests/math_cli.rs::hyperbolic_functions_on_every_engine` (intérprete, VM y nativo) y
+el oráculo `math_oracle`.

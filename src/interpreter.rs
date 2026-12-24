@@ -3225,7 +3225,8 @@ impl<'a> Interpreter<'a> {
             // Funciones unarias float -> float: el nombre fija qué MathFn aplicar; el cálculo lo hace
             // `builtins::apply_mathf` (compartido con la VM → el oráculo cuadra, incl. NaN/inf).
             "__sqrt" | "__sin" | "__cos" | "__tan" | "__ln" | "__log10" | "__exp" | "__floor" | "__ceil" | "__round"
-            | "__asin" | "__acos" | "__atan" | "__log2" | "__trunc" => {
+            | "__asin" | "__acos" | "__atan" | "__log2" | "__trunc" | "__sinh" | "__cosh" | "__tanh" | "__asinh"
+            | "__acosh" | "__atanh" => {
                 let f = match name {
                     "__sqrt" => MathFn::Sqrt,
                     "__sin" => MathFn::Sin,
@@ -3243,6 +3244,12 @@ impl<'a> Interpreter<'a> {
                     "__atan" => MathFn::Atan,
                     "__log2" => MathFn::Log2,
                     "__trunc" => MathFn::Trunc,
+                    "__sinh" => MathFn::Sinh,
+                    "__cosh" => MathFn::Cosh,
+                    "__tanh" => MathFn::Tanh,
+                    "__asinh" => MathFn::Asinh,
+                    "__acosh" => MathFn::Acosh,
+                    "__atanh" => MathFn::Atanh,
                     _ => unreachable!(),
                 };
                 match &values[0] {

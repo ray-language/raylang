@@ -14,6 +14,10 @@ Todas las versiones notables de raylang. El formato sigue el espíritu de
   en un binario nativo. Además, una conexión que se corta antes del `Content-Length` es un
   error que dice cuánto llegó (`update: connection closed after N of M bytes`), y una descarga
   fallida no deja su directorio temporal. `http_get` comparte el plazo de inactividad.
+- **`std/math`: funciones hiperbólicas** (ray-daw #616). `math.sinh`, `math.cosh`, `math.tanh` y
+  sus inversas `math.asinh`, `math.acosh`, `math.atanh`, en la VM, el intérprete y el binario
+  nativo. `tanh` satura en ±1 sin desbordar (escrita a mano desde `exp` había que recortarla),
+  y fuera de dominio (`acosh(x < 1)`, `atanh(|x| > 1)`) dan NaN, como el resto del módulo.
 
 ## 1.27.139 — 2026-12-22
 

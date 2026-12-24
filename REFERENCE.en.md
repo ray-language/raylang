@@ -791,7 +791,7 @@ inert. `blocking` is contextual: it remains valid as an identifier.
 | `ray serve [dir] [--host H] [--port N]` | serves a directory of static files over HTTP for previews (`_site/`, `playground/`, the output of `ray doc`): `index.html` per directory, MIME by extension, `Cache-Control: no-store`, no `..`; defaults to `.` on `127.0.0.1:8000`, `--port 0` picks a free one. It is the server written in raylang embedded in the binary, not a production server (use `net/webserver` for that) |
 | `ray repl` | interactive REPL |
 | `ray lsp` | Language Server (diagnostics, hover, go-to-definition, references, rename, completion, signature help) |
-| `ray mcp` | MCP server for LLM agents: `check`/`run`/`test`/`fmt`/`doc` tools, with the code sandboxed (fuel + heap + deadline), plus the resources `raylang://llms.txt` (the distilled context [`llms.txt`](llms.txt) from the repo root, for the model's prompt) and `raylang://reference.md` (this catalog). Guide: [`docs/mcp.en.md`](docs/mcp.en.md) |
+| `ray mcp` | MCP server for LLM agents: `check`/`run`/`test`/`fmt`/`doc` tools, with the code sandboxed (fuel + heap + deadline; `ray_run` and `ray_test` accept `native: true` to build and run the native binary, bounded only by the wall clock), plus the resources `raylang://llms.txt` (the distilled context [`llms.txt`](llms.txt) from the repo root, for the model's prompt) and `raylang://reference.md` (this catalog). Guide: [`docs/mcp.en.md`](docs/mcp.en.md) |
 | `ray add <name>[@req]…` | adds one or more dependencies from the registry (`1.2.0`, `^1.2`, `~1.2.3`, `*`); with several (1.27.117) it is all or none: if a name or a version is not in the index, `ray.toml` is left untouched. `ray remove` takes one per call and rejects extra arguments |
 | `ray remove <name>` | removes it (and its cache if nobody else uses it) |
 | `ray search [pattern]` | lists registry packages; the pattern matches the name and the description, keywords and modules of the `<name>.meta.toml` sidecar (`ray search http` → `net`, with the description on the row and `matches keyword/module/description` when the name did not match) |
@@ -901,4 +901,4 @@ orientations) **replaces** it; the rest are added.
 | 101 | ICE (internal compiler error — report it) |
 | 0 / 1 | `ray test` exits with 0 (all green) or 1 (there were failures); 65 if a suite does not compile |
 
-<!-- sync: sha256:7e6cfdf5dcda -->
+<!-- sync: sha256:01d6c7cb56d3 -->

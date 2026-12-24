@@ -25913,3 +25913,40 @@ cuestan lo mismo y evitan volver por las inversas.
 
 Prueba: `tests/math_cli.rs::hyperbolic_functions_on_every_engine` (intérprete, VM y nativo) y
 el oráculo `math_oracle`.
+
+## 558. `ray mcp`: modo nativo en `ray_run`/`ray_test` y la pista de `ray_check` (raycourier #601)
+
+Dos peticiones de un agente que re-mide hallazgos con las tools de `ray mcp`.
+
+**Las pistas.** `ray_fmt` y `ray_doc` ya llevaban `readOnlyHint`. Faltaba decidir las demás:
+
+- `ray_check` no ejecuta el programa, pero con una ruta resuelve el proyecto y puede descargar
+  sus dependencias a `.ray-deps/` (comprobado: un `ray check` en un proyecto con una
+  dependencia sin bajar crea la carpeta y consulta el índice). No es de solo lectura, pero lo
+  que cambia se deshace y repetirlo no añade nada: `destructiveHint: false` e
+  `idempotentHint: true`. El paquete `agent` la pasa así de `EXEC` a `WRITE`.
+- `ray_run` y `ray_test` NO llevan `destructiveHint: false`, que era lo propuesto para «las que
+  corren en el sandbox». El confinamiento es de CPU, memoria y tiempo; el programa tiene el
+  disco, la red y los procesos del usuario (SECURITY.md) y puede borrar un archivo. Prometer
+  que no destruye sería falso.
+
+**El modo nativo.** Muchos fallos solo existen en el binario nativo, y un agente no podía
+verlos con estas tools. `native: true`:
+
+- `ray_run`: `ray build --native -o <temporal>` y después ese binario, con el mismo stdin. Dos
+  plazos: 300 s el build (en frío compila también el runtime) y los 10 s de siempre la
+  ejecución. Un build fallido devuelve `native build failed` con los diagnósticos.
+- `ray_test`: `ray test --native`, con 300 s para todo.
+
+Fuera de la VM no hay fuel ni tope de heap, así que el plazo es lo único que acota al programa.
+Por eso al vencer no basta con matar al hijo directo: se lanza como líder de su grupo
+(`dev_host::prepare_group`) y se para el grupo entero (`terminate_group`), que es lo que evita
+dejar colgado el binario de prueba de `ray test --native` o lo que el programa haya lanzado.
+
+Lo pide el modelo en cada llamada, y eso es una ampliación de lo que un cliente autoriza al
+conectar el servidor; quien lo lanza puede negarlo con `RAYLANG_MCP_NATIVE=0`. Se dejó
+permitido por defecto porque el I/O nunca estuvo confinado: lo que el modo nativo quita es el
+tope de memoria durante 10 s, no una barrera que protegiera el disco.
+
+Pruebas: `tests/mcp_cli.rs::native_mode_runs_the_compiled_binary` y el unitario de
+`tools/list`.

@@ -3536,7 +3536,9 @@ le dice al modelo desde el primer mensaje que los lea antes de asumir que algo f
 va embebida: una búsqueda de archivos no la encuentra). Las tools trabajan en **modo proyecto**:
 `ray_check`/`ray_run`/`ray_test`/`ray_doc` aceptan `path` (archivo o directorio) y corren con el
 proyecto real como contexto — tus módulos y las `[dependencies]` resuelven como en `ray run`;
-el modo `code` (un snippet suelto) queda para experimentos autocontenidos. Con
+el modo `code` (un snippet suelto) queda para experimentos autocontenidos. `ray_run` y `ray_test`
+aceptan además `native: true`: compilan a binario nativo y corren ese, sin fuel ni tope de heap,
+solo con plazo (`RAYLANG_MCP_NATIVE=0` lo niega). Con
 Claude Code basta `claude mcp add raylang -- ray mcp`; para cualquier otro cliente MCP y el
 detalle del confinamiento, `docs/mcp.md`.
 

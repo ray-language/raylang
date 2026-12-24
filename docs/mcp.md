@@ -49,9 +49,29 @@ que una feature falta: la stdlib va embebida en el toolchain y una búsqueda de 
 encuentra — el antídoto del patrón "propuse lo que ya existía" (visto tres veces seguidas desde
 un proyecto real: `std/inflate`, `stdin_pipe` y la FFI).
 
-`ray_fmt` y `ray_doc` se anuncian con `annotations.readOnlyHint`: solo devuelven texto, así que un
-cliente puede ejecutarlas sin pedir permiso. `ray_run` y `ray_test` ejecutan código, y `ray_check`
-con una ruta puede descargar las dependencias del proyecto: no llevan la pista.
+Lo que cada tool le declara al cliente (`annotations`):
+
+| tool | pista | por qué |
+|---|---|---|
+| `ray_fmt`, `ray_doc` | `readOnlyHint: true` | solo devuelven texto: un cliente puede ejecutarlas sin pedir permiso |
+| `ray_check` | `destructiveHint: false`, `idempotentHint: true` | no ejecuta el programa, pero con una ruta puede descargar las dependencias del proyecto a `.ray-deps/`: un cambio que se deshace y se repite sin efecto |
+| `ray_run`, `ray_test` | ninguna | ejecutan código con el disco, la red y los procesos del usuario; los límites de abajo acotan CPU, memoria y tiempo, no lo que el programa toca |
+
+## Modo nativo
+
+`ray_run` y `ray_test` aceptan **`native: true`**: en vez de la VM, compilan el programa a un
+binario nativo (`ray build --native` / `ray test --native`) y corren ese binario, que es lo que
+se distribuye. Sirve para lo que solo se ve ahí: una función que el backend nativo no soporta, o
+un comportamiento que difiere del de la VM.
+
+- Necesita el toolchain de Rust (`ray toolchain install`); sin él, la tool devuelve el error del
+  build.
+- **No hay fuel ni tope de heap** (son de la VM). Lo que acota al programa es el plazo de pared:
+  300 s para compilar y 10 s para correr en `ray_run`; 300 s en total en `ray_test`. Al vencer se
+  para el proceso y todos los que haya lanzado.
+- Un programa que no compila devuelve `native build failed` con los diagnósticos.
+- Quien lanza el servidor puede negarlo: con `RAYLANG_MCP_NATIVE=0` en el entorno de `ray mcp`,
+  una llamada con `native: true` devuelve un error.
 
 ## Confinamiento
 

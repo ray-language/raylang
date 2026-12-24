@@ -18,6 +18,14 @@ Todas las versiones notables de raylang. El formato sigue el espíritu de
   sus inversas `math.asinh`, `math.acosh`, `math.atanh`, en la VM, el intérprete y el binario
   nativo. `tanh` satura en ±1 sin desbordar (escrita a mano desde `exp` había que recortarla),
   y fuera de dominio (`acosh(x < 1)`, `atanh(|x| > 1)`) dan NaN, como el resto del módulo.
+- **`ray mcp`: `native: true` en `ray_run` y `ray_test`, y `ray_check` dice lo que cambia**
+  (raycourier #601). Con `native: true` la tool compila el programa a binario nativo y corre
+  ese —lo que se distribuye—, para ver lo que en la VM no se ve. Ahí no hay fuel ni tope de
+  heap: acota el plazo (300 s de build, 10 s de ejecución), que al vencer para el proceso y sus
+  hijos; `RAYLANG_MCP_NATIVE=0` lo niega. `ray_check` se anuncia con `destructiveHint: false` e
+  `idempotentHint: true` (con una ruta puede descargar dependencias, nada más), así que un
+  cliente como `agent` ya no la trata como ejecución. `ray_run` y `ray_test` siguen sin pista:
+  el programa tiene el disco y la red del usuario.
 
 ## 1.27.139 — 2026-12-22
 

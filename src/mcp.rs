@@ -35,6 +35,9 @@ const HEAP: u64 = 1_000_000;
 /// Plazo de pared por tool que ejecuta un subproceso (un invitado bloqueado en red/stdin no
 /// consume fuel): pasado el plazo, kill al hijo y se reporta el timeout.
 const WALL_MS: u64 = 10_000;
+/// Plazo de pared de lo que COMPILA un binario nativo (`native: true`): el build de `ray_run` y
+/// la corrida entera de `ray_test`. Un build en frío compila también el runtime.
+const NATIVE_WALL_MS: u64 = 300_000;
 /// Tope de salida reportada por flujo (stdout/stderr): el resto se trunca con aviso.
 const MAX_OUT: usize = 64 * 1024;
 
@@ -204,9 +207,20 @@ fn code_schema(desc: &str) -> Json {
 
 /// Las tools que solo leen: devuelven texto sin ejecutar el programa ni tocar el disco. Se
 /// declaran con `annotations.readOnlyHint`, la pista que deja a un cliente correrlas sin pedir
-/// permiso. `ray_run` y `ray_test` ejecutan código, y `ray_check` con una ruta puede descargar
-/// las dependencias del proyecto: no la llevan.
+/// permiso.
 const READ_ONLY_TOOLS: [&str; 2] = ["ray_fmt", "ray_doc"];
+
+/// `ray_check` no ejecuta el programa, pero con una ruta puede descargar las dependencias del
+/// proyecto a `.ray-deps/`: no es de solo lectura, y lo que cambia se puede deshacer y repetir
+/// (raycourier #601). Se declara con `destructiveHint: false` e `idempotentHint: true`.
+/// `ray_run` y `ray_test` ejecutan código con el disco, la red y los procesos del usuario: no
+/// llevan ninguna pista, y un cliente debe tratarlas como lo que son.
+const REVERSIBLE_TOOLS: [&str; 1] = ["ray_check"];
+
+/// La propiedad `native` de `ray_run` y `ray_test` (raycourier #601).
+fn native_property(desc: &str) -> (String, Json) {
+    ("native".into(), Json::Obj(vec![("type".into(), Json::Str("boolean".into())), ("description".into(), Json::Str(desc.into()))]))
+}
 
 /// Una definición de tool para `tools/list`.
 fn tool(name: &str, desc: &str, schema: Json) -> Json {
@@ -217,6 +231,14 @@ fn tool(name: &str, desc: &str, schema: Json) -> Json {
     ];
     if READ_ONLY_TOOLS.contains(&name) {
         fields.push(("annotations".into(), Json::Obj(vec![("readOnlyHint".into(), Json::Bool(true))])));
+    } else if REVERSIBLE_TOOLS.contains(&name) {
+        fields.push((
+            "annotations".into(),
+            Json::Obj(vec![
+                ("destructiveHint".into(), Json::Bool(false)),
+                ("idempotentHint".into(), Json::Bool(true)),
+            ]),
+        ));
     }
     Json::Obj(fields)
 }
@@ -242,9 +264,23 @@ fn tools_list() -> Json {
                         .into(),
                 )),
             ])),
+            native_property(
+                "true = compile the program to a native binary (ray build --native) and run THAT, \
+                 the way it ships: no instruction fuel and no heap cap, only the wall clocks \
+                 (300 s to build, 10 s to run). Needs the Rust toolchain. Default false (VM).",
+            ),
         ])),
         ("required".into(), Json::Arr(vec![])),
     ]);
+    let mut test_schema = code_schema("A raylang source file with @test functions.");
+    if let Json::Obj(fields) = &mut test_schema
+        && let Some((_, Json::Obj(props))) = fields.iter_mut().find(|(k, _)| k == "properties")
+    {
+        props.push(native_property(
+            "true = run the tests as native binaries (ray test --native), one per suite, with a \
+             300 s wall clock for building and running. Needs the Rust toolchain. Default false (VM).",
+        ));
+    }
     let doc_schema = Json::Obj(vec![
         ("type".into(), Json::Str("object".into())),
         ("properties".into(), Json::Obj(vec![(
@@ -270,13 +306,13 @@ fn tools_list() -> Json {
         ),
         tool(
             "ray_run",
-            "Run raylang on the VM (sandboxed: instruction fuel, heap cap and a 10 s wall clock): pass 'code' (snippet) or 'path' (a real file/project — the way to validate multi-file work). Returns exit code, stdout and stderr; the exit code is main's int return.",
+            "Run raylang on the VM (limited: instruction fuel, heap cap and a 10 s wall clock): pass 'code' (snippet) or 'path' (a real file/project — the way to validate multi-file work). Returns exit code, stdout and stderr; the exit code is main's int return. 'native': true runs the compiled native binary instead (what ships; behaviour that differs from the VM shows up here). The program has the user's disk, network and processes either way.",
             run_schema,
         ),
         tool(
             "ray_test",
-            "Run @test functions: pass 'code' (snippet) or 'path' (a project — runs its whole suite like 'ray test'). Reports each test and a summary; the exit code is the number of failures.",
-            code_schema("A raylang source file with @test functions."),
+            "Run @test functions: pass 'code' (snippet) or 'path' (a project — runs its whole suite like 'ray test'). Reports each test and a summary; the exit code is the number of failures. 'native': true runs them as native binaries.",
+            test_schema,
         ),
         tool(
             "ray_fmt",
@@ -318,27 +354,43 @@ fn call_tool(name: &str, args: &Json) -> Result<String, String> {
     // [dependencies] resuelven contra su ray.toml, como haría `ray run`).
     let code = || args.get("code").and_then(|c| c.as_str()).ok_or("missing argument: pass 'code' (a self-contained program) or 'path' (a .ray file or project dir on disk)".to_string());
     let path = args.get("path").and_then(|c| c.as_str());
+    let native = matches!(args.get("native"), Some(Json::Bool(true)));
+    // Quien lanza el servidor puede negar el modo nativo: sin fuel ni tope de heap, lo único
+    // que acota al programa es el plazo.
+    if native && std::env::var("RAYLANG_MCP_NATIVE").is_ok_and(|v| v == "0" || v == "off") {
+        return Err("native mode is disabled on this server (RAYLANG_MCP_NATIVE=0): run without 'native'".to_string());
+    }
     match name {
         "ray_check" => match path {
             // raycdc #407: una ruta puede ser un MÓDULO sin `main`; `ray check` lo verifica como
             // módulo (M270), `ray build` exigía la entrada. El snippet sigue siendo un programa.
-            Some(p) => run_self_at(&["check"], p, None),
-            None => run_self(&["build"], code()?, None),
+            Some(p) => run_self_at(&["check"], p, None, Plan::VM),
+            None => run_self(&["build"], code()?, None, Plan::VM),
         },
         "ray_run" => {
             let stdin = args.get("stdin").and_then(|s| s.as_str()).map(str::to_string);
+            if native {
+                return match path {
+                    Some(p) => run_self_at(&[], p, stdin, Plan::NativeRun),
+                    None => run_self(&[], code()?, stdin, Plan::NativeRun),
+                };
+            }
             let fuel = fuel_limit().to_string();
             let heap = HEAP.to_string();
             let run_args = ["run", "--deterministic", "--fuel", &fuel, "--heap", &heap];
             match path {
-                Some(p) => run_self_at(&run_args, p, stdin),
-                None => run_self(&run_args, code()?, stdin),
+                Some(p) => run_self_at(&run_args, p, stdin, Plan::VM),
+                None => run_self(&run_args, code()?, stdin, Plan::VM),
             }
         }
-        "ray_test" => match path {
-            Some(p) => run_self_at(&["test"], p, None),
-            None => run_self(&["test"], code()?, None),
-        },
+        "ray_test" => {
+            let (test_args, plan): (&[&str], Plan) =
+                if native { (&["test", "--native"], Plan::Child { wall_ms: NATIVE_WALL_MS, group: true }) } else { (&["test"], Plan::VM) };
+            match path {
+                Some(p) => run_self_at(test_args, p, None, plan),
+                None => run_self(test_args, code()?, None, plan),
+            }
+        }
         // M323 (findings #98): `path` también aquí — un `.ray` real del proyecto. raymcp #306: un
         // directorio COMPRUEBA todos sus `.ray` (`ray fmt <dir>` sin `--write`: lista los que
         // cambiarían, exit 1), que es lo útil para un agente; el archivo imprime la canónica.
@@ -347,10 +399,10 @@ fn call_tool(name: &str, args: &Json) -> Result<String, String> {
                 let target = std::path::Path::new(p)
                     .canonicalize()
                     .map_err(|e| format!("could not resolve '{p}': {e}"))?;
-                run_child(&["fmt"], Some(&target), &target, None, false)
+                run_child(&["fmt"], Some(&target), &target, None, false, Plan::VM)
             }
-            Some(p) => run_self_at(&["fmt"], p, None),
-            None => run_self(&["fmt"], code()?, None),
+            Some(p) => run_self_at(&["fmt"], p, None, Plan::VM),
+            None => run_self(&["fmt"], code()?, None, Plan::VM),
         },
         "ray_doc" => {
             let symbol = args.get("symbol").and_then(|s| s.as_str()).ok_or("missing required argument 'symbol'")?;
@@ -1143,7 +1195,7 @@ pub fn doc_text_in(symbol: &str, path: Option<&std::path::Path>) -> String {
 /// del proyecto de `path` (el ray.toml más cercano hacia arriba; sin él, el directorio del
 /// archivo) — imports multi-archivo y paquetes de [dependencies] resuelven como en un
 /// `ray run` real. Mismo plazo de pared y mismos límites que el modo snippet.
-fn run_self_at(args: &[&str], path: &str, stdin: Option<String>) -> Result<String, String> {
+fn run_self_at(args: &[&str], path: &str, stdin: Option<String>, plan: Plan) -> Result<String, String> {
     let target = std::path::Path::new(path);
     if !target.exists() {
         return Err(format!("path not found: {path}"));
@@ -1157,12 +1209,12 @@ fn run_self_at(args: &[&str], path: &str, stdin: Option<String>) -> Result<Strin
     // Un DIRECTORIO no viaja como argumento (en `ray test` sería un filtro; en run/build, un
     // error): el subcomando resuelve la entrada por defecto desde el cwd del proyecto.
     let arg_target = if target.is_dir() { None } else { Some(target.as_path()) };
-    run_child(args, arg_target, &cwd, stdin, false)
+    run_child(args, arg_target, &cwd, stdin, false, plan)
 }
 
 /// Escribe `code` a un temporal, corre `current_exe() <args> <archivo>` con plazo de pared,
 /// y reporta `exit` + stdout + stderr (truncados). El invitado jamás toca el stdout del MCP.
-fn run_self(args: &[&str], code: &str, stdin: Option<String>) -> Result<String, String> {
+fn run_self(args: &[&str], code: &str, stdin: Option<String>, plan: Plan) -> Result<String, String> {
     use std::sync::atomic::{AtomicUsize, Ordering};
     static SEQ: AtomicUsize = AtomicUsize::new(0);
     let n = SEQ.fetch_add(1, Ordering::Relaxed);
@@ -1174,7 +1226,26 @@ fn run_self(args: &[&str], code: &str, stdin: Option<String>) -> Result<String, 
     std::fs::create_dir_all(&dir).map_err(|e| format!("could not create temp dir: {e}"))?;
     let path = dir.join(format!("snippet_{n}.ray"));
     std::fs::write(&path, code).map_err(|e| format!("could not write temp file: {e}"))?;
-    run_child(args, Some(&path), &dir, stdin, true)
+    run_child(args, Some(&path), &dir, stdin, true, plan)
+}
+
+/// Cómo se ejecuta lo pedido por una tool.
+#[derive(Clone, Copy)]
+enum Plan {
+    /// Un subproceso del propio binario con el plazo de 10 s (check, fmt, y run/test en la VM).
+    VM,
+    /// Un subproceso del propio binario con otro plazo; `group` lo hace líder de su grupo para
+    /// que el plazo se lleve también a sus hijos (el binario de prueba de `ray test --native`).
+    Child { wall_ms: u64, group: bool },
+    /// `ray build --native` a un binario temporal y después ese binario (raycourier #601).
+    NativeRun,
+}
+
+/// Lo que dejó un proceso: `code` es `None` si lo paró el plazo.
+struct Outcome {
+    code: Option<i32>,
+    stdout: Vec<u8>,
+    stderr: Vec<u8>,
 }
 
 /// El corredor común de ambos modos: lanza `current_exe() <args> <target>` con `cwd`, plazo de
@@ -1185,24 +1256,63 @@ fn run_child(
     cwd: &std::path::Path,
     stdin: Option<String>,
     cleanup: bool,
+    plan: Plan,
 ) -> Result<String, String> {
-    let exe = std::env::current_exe().map_err(|e| format!("current_exe: {e}"))?;
-    let mut cmd = Command::new(exe);
+    let exe = std::env::current_exe().map_err(|e| format!("current_exe: {e}"));
+    let result = exe.and_then(|exe| match plan {
+        Plan::VM => run_process(&exe, args, path, cwd, stdin, WALL_MS, false).and_then(|o| report(o, WALL_MS, "the program")),
+        Plan::Child { wall_ms, group } => {
+            run_process(&exe, args, path, cwd, stdin, wall_ms, group).and_then(|o| report(o, wall_ms, "the run"))
+        }
+        Plan::NativeRun => run_native(&exe, path, cwd, stdin),
+    });
+    if cleanup && let Some(p) = path {
+        let _ = std::fs::remove_file(p);
+    }
+    result
+}
+
+/// `native: true` de `ray_run`: compila a un binario temporal y lo ejecuta. Sin fuel ni tope de
+/// heap (son de la VM): lo que acota al programa es el plazo de pared, y al vencer se para su
+/// grupo de procesos entero.
+fn run_native(exe: &std::path::Path, path: Option<&std::path::Path>, cwd: &std::path::Path, stdin: Option<String>) -> Result<String, String> {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    static SEQ: AtomicUsize = AtomicUsize::new(0);
+    let dir = std::env::temp_dir().join(format!("ray_mcp_{}", std::process::id()));
+    std::fs::create_dir_all(&dir).map_err(|e| format!("could not create temp dir: {e}"))?;
+    let bin = dir.join(format!("native_{}{}", SEQ.fetch_add(1, Ordering::Relaxed), std::env::consts::EXE_SUFFIX));
+    let bin_arg = bin.to_string_lossy().to_string();
+    let built = run_process(exe, &["build", "--native", "-o", &bin_arg], path, cwd, None, NATIVE_WALL_MS, true);
+    let outcome = built.and_then(|b| match b.code {
+        Some(0) => run_process(&bin, &[], None, cwd, stdin, WALL_MS, true).and_then(|o| report(o, WALL_MS, "the program")),
+        Some(_) => report(b, NATIVE_WALL_MS, "the native build").map(|text| format!("native build failed\n{text}")),
+        None => report(b, NATIVE_WALL_MS, "the native build"),
+    });
+    let _ = std::fs::remove_file(&bin);
+    outcome
+}
+
+/// Lanza `program <args> <target>` con `cwd`, le da el stdin, drena sus pipes en hilos y espera
+/// hasta el plazo. Con `group`, el plazo para al proceso y a sus descendientes.
+fn run_process(
+    program: &std::path::Path,
+    args: &[&str],
+    path: Option<&std::path::Path>,
+    cwd: &std::path::Path,
+    stdin: Option<String>,
+    wall_ms: u64,
+    group: bool,
+) -> Result<Outcome, String> {
+    let mut cmd = Command::new(program);
     cmd.args(args);
     if let Some(p) = path {
         cmd.arg(p);
     }
     cmd.current_dir(cwd).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
-    let child = cmd.spawn().map_err(|e| format!("could not spawn: {e}"));
-    let mut child = match child {
-        Ok(c) => c,
-        Err(e) => {
-            if cleanup && let Some(p) = path {
-                let _ = std::fs::remove_file(p);
-            }
-            return Err(e);
-        }
-    };
+    if group {
+        crate::dev_host::prepare_group(&mut cmd);
+    }
+    let mut child = cmd.spawn().map_err(|e| format!("could not spawn: {e}"))?;
     // El stdin del invitado: el texto dado, o cerrado de inmediato (input() → None).
     if let Some(mut si) = child.stdin.take() {
         if let Some(text) = &stdin {
@@ -1223,46 +1333,46 @@ fn run_child(
         let _ = err_pipe.read_to_end(&mut buf);
         buf
     });
-    let deadline = Instant::now() + Duration::from_millis(WALL_MS);
-    let mut timed_out = false;
-    let status = loop {
+    let deadline = Instant::now() + Duration::from_millis(wall_ms);
+    let code = loop {
         match child.try_wait() {
-            Ok(Some(status)) => break Some(status),
+            Ok(Some(status)) => break Some(status.code().unwrap_or(-1)),
             Ok(None) => {
                 if Instant::now() >= deadline {
+                    if group {
+                        crate::dev_host::terminate_group(&mut child);
+                    }
                     let _ = child.kill();
                     let _ = child.wait();
-                    timed_out = true;
                     break None;
                 }
                 std::thread::sleep(Duration::from_millis(20));
             }
-            Err(_) => break None,
+            Err(_) => break Some(-1),
         }
     };
-    let stdout = out_h.join().unwrap_or_default();
-    let stderr = err_h.join().unwrap_or_default();
-    if cleanup && let Some(p) = path {
-        let _ = std::fs::remove_file(p);
-    }
-    if timed_out {
+    Ok(Outcome { code, stdout: out_h.join().unwrap_or_default(), stderr: err_h.join().unwrap_or_default() })
+}
+
+/// El texto de una tool: `exit` + stdout + stderr (truncados), o el aviso de plazo vencido.
+fn report(o: Outcome, wall_ms: u64, what: &str) -> Result<String, String> {
+    let Some(code) = o.code else {
         return Err(format!(
-            "timeout: the program did not finish within {} s (killed). stdout so far:\n{}",
-            WALL_MS / 1000,
-            clip(&stdout)
+            "timeout: {what} did not finish within {} s (killed). stdout so far:\n{}",
+            wall_ms / 1000,
+            clip(&o.stdout)
         ));
-    }
-    let code = status.and_then(|s| s.code()).unwrap_or(-1);
+    };
     let mut text = format!("exit: {code}");
-    if !stdout.is_empty() {
+    if !o.stdout.is_empty() {
         text.push_str("\n--- stdout ---\n");
-        text.push_str(&clip(&stdout));
+        text.push_str(&clip(&o.stdout));
     }
-    if !stderr.is_empty() {
+    if !o.stderr.is_empty() {
         text.push_str("\n--- stderr ---\n");
-        text.push_str(&clip(&stderr));
+        text.push_str(&clip(&o.stderr));
     }
-    if stdout.is_empty() && stderr.is_empty() && code == 0 {
+    if o.stdout.is_empty() && o.stderr.is_empty() && code == 0 {
         text.push_str("\nok");
     }
     Ok(text)
@@ -1355,6 +1465,20 @@ mod tests {
             .filter_map(|t| t.get("name").and_then(|n| n.as_str()))
             .collect();
         assert_eq!(read_only, vec!["ray_fmt", "ray_doc"]);
+        // raycourier #601: `ray_check` puede descargar dependencias — un cambio que se deshace.
+        // Las que ejecutan código no prometen nada.
+        let hint = |tool: &str, key: &str| {
+            tools
+                .iter()
+                .find(|t| t.get("name").and_then(|n| n.as_str()) == Some(tool))
+                .and_then(|t| t.get("annotations"))
+                .and_then(|a| a.get(key))
+                .map(|v| matches!(v, Json::Bool(true)))
+        };
+        assert_eq!(hint("ray_check", "destructiveHint"), Some(false));
+        assert_eq!(hint("ray_check", "idempotentHint"), Some(true));
+        assert_eq!(hint("ray_run", "destructiveHint"), None);
+        assert_eq!(hint("ray_test", "destructiveHint"), None);
     }
 
     #[test]

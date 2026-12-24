@@ -102,6 +102,10 @@ Tres comportamientos por diseño que conviene saber antes de abrir un proyecto a
   y el loader compila esos archivos como módulos. Son parte del proyecto que decides compilar, igual
   que un submódulo git; el aislamiento de origen (índice único, hash, firma) aplica a las
   dependencias **por nombre**, no a las rutas locales.
+- **`ray mcp` con `native: true` solo confina el tiempo.** `ray_run` y `ray_test` aceptan correr el
+  programa como binario nativo: ahí no hay combustible ni tope de heap (son de la VM), solo el plazo
+  de pared (10 s de ejecución; al vencer se para el proceso y sus hijos). El modelo lo pide por
+  llamada; quien lanza el servidor lo niega con `RAYLANG_MCP_NATIVE=0`.
 - **`ray mcp` confina CPU, memoria y tiempo, no el I/O.** `ray_run`/`ray_test`/`ray_check` ejecutan
   el código que escribe el modelo en un subproceso con combustible, tope de heap, plazo con kill y
   un directorio temporal propio — pero con el disco, la red y los procesos **del usuario**. Un

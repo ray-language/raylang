@@ -233,3 +233,38 @@ fn ray_doc_resolves_project_and_package_symbols() {
     let d = mcp.call(4, "ray_doc", r#"{"symbol":"toolkit.greet"}"#);
     assert!(d.contains("is not a builtin"), "{d}");
 }
+
+/// raycourier #601 — `native: true`: `ray_run` compila el programa a un binario nativo y corre
+/// ESE (lo que se distribuye), y `ray_test` corre las pruebas como binarios nativos. Sin fuel:
+/// un bucle infinito lo para el plazo de pared, que se lleva al proceso entero.
+#[test]
+fn native_mode_runs_the_compiled_binary() {
+    let mut mcp = Mcp::start();
+    // Lo que distingue al binario de la VM: `process.self_command()` es él mismo, no `ray run`.
+    let run = mcp.call(
+        1,
+        "ray_run",
+        r#"{"native":true,"code":"import std/process;\nfn main() -> int { let me = process.self_command(); print(to_string(me.len()) + \" \" + input().unwrap_or(\"nada\")); 7 }","stdin":"mundo\n"}"#,
+    );
+    assert!(run.contains("exit: 7"), "el exit es el de main: {run}");
+    assert!(run.contains("1 mundo"), "corre el binario (self_command de un elemento) con su stdin: {run}");
+
+    // Un programa que no compila: el diagnóstico del compilador, no una ejecución.
+    let broken = mcp.call(2, "ray_run", r#"{"native":true,"code":"fn main() { let x: int = \"no\"; }"}"#);
+    assert!(broken.contains("native build failed"), "{broken}");
+    assert!(broken.contains("type error"), "{broken}");
+
+    // Sin fuel no hay corte por instrucciones: manda el plazo de pared.
+    let started = std::time::Instant::now();
+    let bomb = mcp.call(3, "ray_run", r#"{"native":true,"code":"fn main() { var i = 0; while (true) { i = i + 1; } }"}"#);
+    assert!(bomb.contains("timeout: the program did not finish within 10 s"), "{bomb}");
+    assert!(started.elapsed() < std::time::Duration::from_secs(120), "el plazo corta: {:?}", started.elapsed());
+
+    let tests = mcp.call(
+        4,
+        "ray_test",
+        r#"{"native":true,"code":"@test\nfn passes() { assert_eq(2 + 2, 4); }\n@test\nfn fails() { assert_eq(1, 2); }\nfn main() { }"}"#,
+    );
+    assert!(tests.contains("native binaries"), "corre en nativo: {tests}");
+    assert!(tests.contains("exit: 1"), "exit 1 = hubo fallos: {tests}");
+}

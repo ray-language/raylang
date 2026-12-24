@@ -1317,7 +1317,7 @@ impl Transpiler {
     pub(super) fn emit_math(&mut self, out: &mut String, mfn: &str, eff: &[&Expr]) -> Result<(), String> {
         const UNARY: &[&str] = &[
             "sqrt", "sin", "cos", "tan", "ln", "log10", "log2", "exp", "floor", "ceil", "round", "trunc",
-            "asin", "acos", "atan",
+            "asin", "acos", "atan", "sinh", "cosh", "tanh", "asinh", "acosh", "atanh",
         ];
         if UNARY.contains(&mfn) {
             out.push('(');

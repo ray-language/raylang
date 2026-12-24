@@ -430,7 +430,7 @@ crosses a fiber boundary is data or a named function.
    b.index_of_from(n, start) b.last_index_of(n)` (all `Option<int>`).
 3. **Modules, called QUALIFIED after import** — math, crypto, fs, net, time, random
    are NOT globals: `import std/math; math.sqrt(2.0)` (`pow floor ceil round abs
-   min max` too) · `crypto.sha256(b) crypto.hmac_sha256 crypto.ed25519_*` (sign/verify/
+   min max`, `tanh sinh cosh` and their inverses too) · `crypto.sha256(b) crypto.hmac_sha256 crypto.ed25519_*` (sign/verify/
    generate; the private key is its 32-byte seed or PKCS#8) · signatures: `crypto.p256_generate/
    p256_sign/p256_verify(_asn1)`, `crypto.rsa_generate/rsa_pkcs1_sign/rsa_pss_sign/rsa_*_verify`
    (SHA-256), `crypto.ecdsa_verify_asn1(curve, hash, pub, msg, sig)` (`"p256"|"p384"`,

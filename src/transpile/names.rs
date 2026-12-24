@@ -157,7 +157,7 @@ pub(super) fn math_intercepted(f: &str) -> bool {
     matches!(
         f,
         "sqrt" | "pow" | "sin" | "cos" | "tan" | "ln" | "log10" | "log2" | "exp" | "floor" | "ceil" | "round"
-            | "trunc" | "asin" | "acos" | "atan" | "atan2" | "abs" | "min" | "max" | "float_bits" | "float_from_bits" | "float32_bits" | "float32_from_bits"
+            | "trunc" | "asin" | "acos" | "atan" | "sinh" | "cosh" | "tanh" | "asinh" | "acosh" | "atanh" | "atan2" | "abs" | "min" | "max" | "float_bits" | "float_from_bits" | "float32_bits" | "float32_from_bits"
             | "format_float"
     )
 }

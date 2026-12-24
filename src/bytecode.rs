@@ -84,6 +84,13 @@ pub enum MathFn {
     Atan,
     Log2,
     Trunc,
+    // ray-daw #616: hiperbólicas y sus inversas.
+    Sinh,
+    Cosh,
+    Tanh,
+    Asinh,
+    Acosh,
+    Atanh,
 }
 
 /// Una instrucción de la VM. Las que llevan operando (como `Constant`) lo guardan

@@ -942,6 +942,14 @@ fn math_oracle() {
     oracle_int("if (__trunc(0.0 - 3.7) == 0.0 - 3.0) { 1 } else { 0 }"); // hacia cero, no floor
     // Fuera de dominio → NaN, igual en ambos motores.
     oracle_int("if (__asin(2.0) == __asin(2.0)) { 1 } else { 0 }");
+    // ray-daw #616: hiperbólicas (valores exactos; `tanh` satura sin desbordar).
+    oracle_int("if (__sinh(0.0) == 0.0) { 1 } else { 0 }");
+    oracle_int("if (__cosh(0.0) == 1.0) { 1 } else { 0 }");
+    oracle_int("if (__tanh(1000.0) == 1.0) { 1 } else { 0 }");
+    oracle_int("if (__asinh(0.0) == 0.0) { 1 } else { 0 }");
+    oracle_int("if (__acosh(1.0) == 0.0) { 1 } else { 0 }");
+    oracle_int("if (__atanh(0.0) == 0.0) { 1 } else { 0 }");
+    oracle_int("if (__acosh(0.5) == __acosh(0.5)) { 1 } else { 0 }");
 }
 
 /// M27.1: tuplas — retorno múltiple, acceso `.N`, desestructuración (`_`), heterogéneas. Erasure a

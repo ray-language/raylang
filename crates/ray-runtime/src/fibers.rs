@@ -149,7 +149,14 @@ unsafe impl Send for Task {}
 /// Celda de terminación de una fibra: `None` mientras corre; `Ok`/`Err(mensaje del panic)` al
 /// acabar. `wl` (F3): los joins desde OTRA fibra esperan aquí aparcados de verdad.
 struct DoneCell {
-    state: Mutex<Option<Result<(), String>>>,
+    /// El resultado, escrito una vez al terminar la fibra. `OnceLock` y no `Mutex`: la mayoría de
+    /// las fibras terminan sin que nadie use su `JoinHandle` (el binario emitido observa por su
+    /// propia tarea), y un `Mutex` + `Condvar` por fibra eran dos objetos del sistema creados y
+    /// destruidos por `spawn` en macOS.
+    state: OnceLock<Result<(), String>>,
+    /// Alguien espera (o va a esperar) por `cv` o `wl`: solo entonces `finish` despierta.
+    watched: std::sync::atomic::AtomicBool,
+    cv_lock: Mutex<()>,
     cv: Condvar,
     wl: WaitList,
     /// exp dic 2026: worker en cuya cola espera la fibra mientras no ha arrancado (`pull_home`).
@@ -229,25 +236,28 @@ impl JoinHandle {
     }
 
     pub fn join(self) -> Result<(), String> {
+        let d = &self.done;
+        // `watched` ANTES de mirar el resultado: `finish` escribe el resultado y luego lee
+        // `watched`, así que o él nos ve y despierta, o nosotros vemos ya el resultado.
+        d.watched.store(true, std::sync::atomic::Ordering::SeqCst);
         if in_fiber() {
-            // F3: espera de lista (aparcada de verdad), no ceder-en-bucle. prepare ANTES de
-            // soltar el lock del estado: el protocolo anti despertar-perdido de WaitList.
+            // F3: espera de lista (aparcada de verdad), no ceder-en-bucle. `prepare` ANTES de
+            // mirar el resultado: el protocolo anti despertar-perdido de WaitList.
             loop {
-                let seen = {
-                    let mut st = self.done.state.lock().unwrap();
-                    if let Some(r) = st.take() {
-                        return r;
-                    }
-                    self.done.wl.prepare()
-                };
-                block_on(&self.done.wl, seen);
+                let seen = d.wl.prepare();
+                if let Some(r) = d.state.get() {
+                    return r.clone();
+                }
+                block_on(&d.wl, seen);
             }
         }
-        let mut st = self.done.state.lock().unwrap();
-        while st.is_none() {
-            st = self.done.cv.wait(st).unwrap();
+        let mut g = d.cv_lock.lock().unwrap();
+        loop {
+            if let Some(r) = d.state.get() {
+                return r.clone();
+            }
+            g = d.cv.wait(g).unwrap();
         }
-        st.take().unwrap()
     }
 }
 
@@ -272,6 +282,12 @@ pub struct WaitList(Arc<WlInner>);
 struct WlInner {
     generation: std::sync::atomic::AtomicU64,
     waiters: Mutex<Vec<(u64, Task)>>,
+    /// Esperadores registrados (o registrándose). `wake_all` no toma el cerrojo si es cero: casi
+    /// todos los despertares caen sobre una lista vacía (una tarea que termina sin que nadie la
+    /// espere todavía), y en macOS el primer `lock` de un `Mutex` de std además lo crea. Protocolo
+    /// de Dekker con `generation`: el que registra sube esto y LUEGO relee la generación; el que
+    /// despierta avanza la generación y LUEGO lee esto. Al menos uno ve al otro.
+    registered: std::sync::atomic::AtomicUsize,
 }
 
 impl Default for WaitList {
@@ -282,7 +298,7 @@ impl Default for WaitList {
 
 impl WaitList {
     pub fn new() -> WaitList {
-        WaitList(Arc::new(WlInner { generation: std::sync::atomic::AtomicU64::new(0), waiters: Mutex::new(Vec::new()) }))
+        WaitList(Arc::new(WlInner { generation: std::sync::atomic::AtomicU64::new(0), waiters: Mutex::new(Vec::new()), registered: std::sync::atomic::AtomicUsize::new(0) }))
     }
 
     /// Lee la generación actual. Llamar CON el lock de la condición tomado, antes de soltarlo.
@@ -294,11 +310,16 @@ impl WaitList {
     /// despertar perdido). Un temporizador de espera con plazo ya vencido no encuentra su id y se
     /// descarta solo.
     pub fn wake_all(&self) {
-        self.0.generation.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        use std::sync::atomic::Ordering::SeqCst;
+        self.0.generation.fetch_add(1, SeqCst);
+        if self.0.registered.load(SeqCst) == 0 {
+            return;
+        }
         let woken: Vec<(u64, Task)> = std::mem::take(&mut *self.0.waiters.lock().unwrap());
         if woken.is_empty() {
             return;
         }
+        self.0.registered.fetch_sub(woken.len(), SeqCst);
         let s = sched();
         for (_, t) in woken {
             s.enqueue(t);
@@ -308,7 +329,10 @@ impl WaitList {
     /// Saca un esperador por id (lo usa el pulso de cancelación del reactor). `None` = ya despertó.
     fn remove(&self, id: u64) -> Option<Task> {
         let mut w = self.0.waiters.lock().unwrap();
-        w.iter().position(|(wid, _)| *wid == id).map(|pos| w.swap_remove(pos).1)
+        w.iter().position(|(wid, _)| *wid == id).map(|pos| {
+            self.0.registered.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+            w.swap_remove(pos).1
+        })
     }
 }
 
@@ -693,7 +717,9 @@ pub fn spawn_with_stack(stack_bytes: usize, f: impl FnOnce() + Send + 'static) -
 
 fn spawn_with_stack_on(stack_bytes: usize, on: Option<usize>, f: impl FnOnce() + Send + 'static) -> JoinHandle {
     let done = Arc::new(DoneCell {
-        state: Mutex::new(None),
+        state: OnceLock::new(),
+        watched: std::sync::atomic::AtomicBool::new(false),
+        cv_lock: Mutex::new(()),
         cv: Condvar::new(),
         wl: WaitList::new(),
         home: std::sync::atomic::AtomicUsize::new(0),
@@ -1143,9 +1169,13 @@ pub fn run_blocking<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -
 }
 
 fn finish(done: &DoneCell, result: Result<(), String>) {
-    *done.state.lock().unwrap() = Some(result);
-    done.cv.notify_all();
-    done.wl.wake_all();
+    let _ = done.state.set(result);
+    if done.watched.load(std::sync::atomic::Ordering::SeqCst) {
+        // Tomar y soltar `cv_lock` cierra la ventana entre el chequeo del esperador y su `wait`.
+        drop(done.cv_lock.lock().unwrap());
+        done.cv.notify_all();
+        done.wl.wake_all();
+    }
 }
 
 fn panic_msg(p: &(dyn std::any::Any + Send)) -> String {
@@ -1222,7 +1252,9 @@ fn worker_loop(s: &'static Scheduler, me: usize) {
                 // tubería en cada park). Solo la espera CON plazo arma su temporizador.
                 Park::WaitOn(wl, seen) => {
                     let mut waiters = wl.0.waiters.lock().unwrap();
+                    wl.0.registered.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                     if wl.0.generation.load(std::sync::atomic::Ordering::SeqCst) != seen {
+                        wl.0.registered.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
                         drop(waiters);
                         s.enqueue(task);
                     } else {
@@ -1232,7 +1264,9 @@ fn worker_loop(s: &'static Scheduler, me: usize) {
                 }
                 Park::WaitOnTimeout(wl, seen, at) => {
                     let mut waiters = wl.0.waiters.lock().unwrap();
+                    wl.0.registered.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                     if wl.0.generation.load(std::sync::atomic::Ordering::SeqCst) != seen {
+                        wl.0.registered.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
                         drop(waiters);
                         s.enqueue(task);
                     } else {
@@ -1736,7 +1770,9 @@ fn worker_loop_local(s: &'static Scheduler, me: usize, wake_rd: i32) {
                 Park::SleepUntil(at) => rs.apply(Op::Timer(at, task), &mut woken),
                 Park::WaitOn(wl, seen) => {
                     let mut waiters = wl.0.waiters.lock().unwrap();
+                    wl.0.registered.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                     if wl.0.generation.load(std::sync::atomic::Ordering::SeqCst) != seen {
+                        wl.0.registered.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
                         drop(waiters);
                         ready.push_back(task);
                     } else {
@@ -1746,7 +1782,9 @@ fn worker_loop_local(s: &'static Scheduler, me: usize, wake_rd: i32) {
                 }
                 Park::WaitOnTimeout(wl, seen, at) => {
                     let mut waiters = wl.0.waiters.lock().unwrap();
+                    wl.0.registered.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                     if wl.0.generation.load(std::sync::atomic::Ordering::SeqCst) != seen {
+                        wl.0.registered.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
                         drop(waiters);
                         ready.push_back(task);
                     } else {

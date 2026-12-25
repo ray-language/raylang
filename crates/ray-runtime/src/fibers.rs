@@ -152,6 +152,60 @@ struct DoneCell {
     state: Mutex<Option<Result<(), String>>>,
     cv: Condvar,
     wl: WaitList,
+    /// exp dic 2026: worker en cuya cola espera la fibra mientras no ha arrancado (`pull_home`).
+    home: std::sync::atomic::AtomicUsize,
+    /// La fibra ya arrancó (tiene pila y worker para siempre) o nació fijada (`spawn_local`, el
+    /// `main`): nadie puede traérsela.
+    settled: std::sync::atomic::AtomicBool,
+}
+
+/// exp dic 2026: referencia a una fibra para quien va a ESPERARLA. Ver `pull_home`.
+#[derive(Clone)]
+pub struct FiberRef(Arc<DoneCell>);
+
+/// Cuántas entradas de la cola ajena se miran, como mucho, buscando la fibra esperada.
+const PULL_SCAN: usize = 32;
+
+impl FiberRef {
+    /// Quien va a esperar a esta fibra se la TRAE a su worker si aún no ha arrancado (el relevo de
+    /// `join` de Cilk y de ForkJoin). Una fibra sin arrancar es solo su clausura, así que cambiarla
+    /// de cola es legal; arrancada, queda fijada como siempre. Sin esto, `spawn` + `join` son dos
+    /// despertares entre hilos (ida y vuelta); con esto la hija corre en el worker de la madre en
+    /// cuanto esta aparca, y la despierta sin salir del hilo. Llamar desde una fibra, justo antes
+    /// de aparcar a esperarla. Si la fibra ya arrancó (o la saca su worker en la carrera), no hace nada.
+    pub fn pull_home(&self) {
+        use std::sync::atomic::Ordering::{Relaxed, SeqCst};
+        let d = &self.0;
+        if d.settled.load(Relaxed) {
+            return;
+        }
+        let me = WORKER.with(|w| w.get());
+        if me < 0 || CURRENT.with(|c| c.get()).is_null() {
+            return;
+        }
+        let me = me as usize;
+        let home = d.home.load(Relaxed);
+        if home == me {
+            return;
+        }
+        let s = sched();
+        let taken = {
+            let mut q = s.queues[home].q.lock().unwrap();
+            let pos = q.iter().take(PULL_SCAN).position(|t| Arc::ptr_eq(&t.done, d) && t.co.is_none());
+            pos.and_then(|i| q.remove(i))
+        };
+        let Some(mut t) = taken else { return };
+        s.queues[home].pending.fetch_sub(1, SeqCst);
+        s.alive[home].fetch_sub(1, Relaxed);
+        s.alive[me].fetch_add(1, Relaxed);
+        t.home = me;
+        d.home.store(me, Relaxed);
+        // Al FRENTE de la cola propia: es lo que la madre espera. Sin despertar a nadie: este
+        // worker está despierto (corre a la madre) y mira su cola en cuanto ella aparque.
+        let wq = &s.queues[me];
+        wq.q.lock().unwrap().push_front(t);
+        wq.pending.fetch_add(1, SeqCst);
+    }
 }
 
 /// Asa de espera de una fibra. Desde un hilo plano (`main`, tests) bloquea en la condvar; desde
@@ -163,6 +217,11 @@ pub struct JoinHandle {
 }
 
 impl JoinHandle {
+    /// La referencia para quien vaya a esperar a la fibra (`FiberRef::pull_home`).
+    pub fn fiber(&self) -> FiberRef {
+        FiberRef(self.done.clone())
+    }
+
     pub fn join(self) -> Result<(), String> {
         if in_fiber() {
             // F3: espera de lista (aparcada de verdad), no ceder-en-bucle. prepare ANTES de
@@ -580,6 +639,7 @@ fn recycle_stack(task: Task) {
 /// que va a reanudarla, así que la pila sale de la caché de ESE hilo.
 fn start_or_get(task: &mut Task) -> &mut FiberCo {
     if task.co.is_none() {
+        task.done.settled.store(true, std::sync::atomic::Ordering::Relaxed);
         let f = task.start.take().expect("an unstarted fiber keeps its closure");
         let stack = take_stack(task.stack_bytes);
         task.co = Some(Coroutine::with_stack(stack, move |y: &Yielder<bool, Park>, _timed_out: bool| {
@@ -626,7 +686,13 @@ pub fn spawn_with_stack(stack_bytes: usize, f: impl FnOnce() + Send + 'static) -
 }
 
 fn spawn_with_stack_on(stack_bytes: usize, on: Option<usize>, f: impl FnOnce() + Send + 'static) -> JoinHandle {
-    let done = Arc::new(DoneCell { state: Mutex::new(None), cv: Condvar::new(), wl: WaitList::new() });
+    let done = Arc::new(DoneCell {
+        state: Mutex::new(None),
+        cv: Condvar::new(),
+        wl: WaitList::new(),
+        home: std::sync::atomic::AtomicUsize::new(0),
+        settled: std::sync::atomic::AtomicBool::new(on.is_some() || stack_bytes != fiber_stack_size()),
+    });
     let s = sched();
     let home = match on {
         Some(w) if w < s.queues.len() => {
@@ -636,6 +702,7 @@ fn spawn_with_stack_on(stack_bytes: usize, on: Option<usize>, f: impl FnOnce() +
         _ => s.pick_home(),
     };
     // M296: la fibra nace en el dominio del que la lanza (el `spawn_isolated` lo cambia dentro).
+    done.home.store(home, std::sync::atomic::Ordering::Relaxed);
     let task = Task { co: None, start: Some(Box::new(f)), stack_bytes, done: done.clone(), local: None, timed_out: false, home, depth: 0, domain: DOMAIN.with(|d| d.get()) };
     s.enqueue(task);
     JoinHandle { done }

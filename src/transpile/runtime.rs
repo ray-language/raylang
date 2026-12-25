@@ -2500,7 +2500,7 @@ pub(super) fn emit_runtime_features(out: &mut String, t: &mut Transpiler) {
             // M116: el resultado interno de `try_recv` (repr SEND del payload); el sitio lo mapea al
             // enum del prelude `Received` (repr programa).
             "enum __TryRecv<T> { Got(T), Empty, Closed }\n",
-            // exp dic 2026: antes de aparcar en un canal vacío, el receptor gira un instante soltando
+            // PERFORMANCE §40: antes de aparcar en un canal vacío, el receptor gira un instante soltando
             // el cerrojo —1, 2, 4… 64 pausas, ~1 µs— por si el dato llega enseguida desde otro
             // worker (pedir/responder: aparcar y despertar costaba más que la respuesta). En un
             // FLUJO continuo girar es peor que aparcar: aparcado, el receptor despierta con un lote
@@ -2516,7 +2516,7 @@ pub(super) fn emit_runtime_features(out: &mut String, t: &mut Transpiler) {
             "    let mut n = 1u32;\n",
             "    while n <= 64 { drop(st); for _ in 0..n { std::hint::spin_loop(); } st = __ray_chan_lock(&inner.0); if !st.q.is_empty() || st.closed { return st; } n <<= 1; }\n",
             "    st.nospin = 15; st\n}\n",
-            // exp dic 2026: el cerrojo del canal se reintenta unas pocas veces, cada vez más
+            // PERFORMANCE §40: el cerrojo del canal se reintenta unas pocas veces, cada vez más
             // espaciadas (1, 2, 4… 32 pausas), antes de esperar por él. La sección crítica dura
             // ~20 ns; con las dos puntas en workers distintos, el `Mutex` de std en macOS (pthread)
             // mandaba al núcleo a quien lo encontraba tomado (`__psynch_mutexwait` + `mutexdrop` =
@@ -2856,7 +2856,7 @@ pub(super) fn emit_runtime_features(out: &mut String, t: &mut Transpiler) {
             "impl<T: Send + Clone + 'static> __RayTask<T> {\n",
             "    fn wait(&self) -> Result<T, String> {\n",
             "        let mut st = self.inner.0.lock().unwrap();\n",
-            // exp dic 2026: quien va a esperar a una fibra que aún no arrancó se la trae a su worker.
+            // PERFORMANCE §40: quien va a esperar a una fibra que aún no arrancó se la trae a su worker.
             "        if st.result.is_none() { __ray_fiber_pull(&self.fiber); }\n",
             "        while st.result.is_none() { st = __ray_cv_wait(&self.inner, st); if __ray_cancelled() { drop(st); __ray_rt_err(__RAY_TASK_CANCELLED); } }\n",
             "        st.result.clone().unwrap()\n",

@@ -6,6 +6,19 @@ Todas las versiones notables de raylang. El formato sigue el espíritu de
 
 ## Sin publicar
 
+- **Binario nativo: canales y actores entre hilos, más rápidos.** El cerrojo de un canal ya no
+  manda al núcleo a quien lo encuentra tomado (reintenta unos nanosegundos antes), y quien
+  espera una respuesta gira un instante antes de dormirse. Un productor y un consumidor en
+  workers distintos pasan 3 M de mensajes en 250 ms en vez de 407 (en Linux, 290 en vez de
+  790); pedir/responder a un actor, de 128 a 86 ms (Linux: 300 → 130); un actor por shard, la
+  mitad. `RAYLANG_CHAN_SPIN=0` apaga el giro.
+- **Binario nativo: `spawn` seguido de `join` ya no cruza de hilo.** Si la tarea que se espera
+  aún no ha arrancado, corre en el worker de quien la espera. 20 000 `spawn` + `join` seguidos
+  bajan de 32 a 15 ms en macOS y de 340 a 29 ms en Linux.
+- **Binario nativo: una tarea no ocupa pila hasta que arranca.** Lanzar mil tareas y esperarlas
+  después ya no reserva mil pilas a la vez: con un solo worker, 300 000 tareas pasan de 0,81 s y
+  20 MB a 0,07 s y 3,4 MB.
+
 - **Binario nativo: contar palabras con `split` y `add_to` va un 40 % más rápido.** En
   `for w in s.split(sep) { m.add_to(w, 1); }` cada palabra creaba un string nuevo aunque solo
   sirviera de clave. Ahora se usa el trozo del string original y solo se crea la clave la primera

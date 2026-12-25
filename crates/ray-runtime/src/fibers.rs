@@ -2704,18 +2704,32 @@ mod tests {
         assert!(at <= 1, "la madre cedió tarde: iteración {at}");
     }
 
-    /// M363: una fibra terminada devuelve su pila a la caché y el siguiente spawn la reutiliza
-    /// (la caché nunca supera su tope).
+    /// M363: una fibra terminada devuelve su pila a la caché y una fibra posterior la reutiliza.
+    /// Desde que la pila se toma al ARRANCAR (en el worker que corre la fibra), la reutilización
+    /// pasa por la caché de ese hilo, que desde fuera no se ve: se observa por la dirección de una
+    /// local de la fibra. Con más fibras seguidas que workers, alguno corre dos, y la segunda
+    /// estrena la pila que dejó la primera.
     #[test]
     fn finished_fibers_recycle_their_stacks() {
         if stack_cache_cap() == 0 {
             return;
         }
-        for _ in 0..8 {
-            spawn(|| {}).join().expect("termina");
+        let seen = Arc::new(Mutex::new(Vec::<usize>::new()));
+        for _ in 0..(2 * worker_count() + 1) {
+            let seen2 = seen.clone();
+            spawn(move || {
+                let probe = 0u8;
+                seen2.lock().unwrap().push(std::hint::black_box(&probe) as *const u8 as usize);
+            })
+            .join()
+            .expect("termina");
         }
-        let cached = STACK_CACHE.lock().unwrap().len();
-        assert!(cached >= 1 && cached <= stack_cache_cap(), "pilas en caché: {cached}");
+        let mut addrs = seen.lock().unwrap().clone();
+        let total = addrs.len();
+        addrs.sort_unstable();
+        addrs.dedup();
+        assert!(addrs.len() < total, "ninguna pila se reutilizó en {total} fibras seguidas");
+        assert!(STACK_CACHE.lock().unwrap().len() <= stack_cache_cap(), "la caché global no supera su tope");
     }
 
     /// M363: los despertares que entrega el reactor (sueños) cuentan en `pending` como los de

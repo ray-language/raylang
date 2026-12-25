@@ -3676,3 +3676,92 @@ Los 25 programas (políglota y sondeo) dan la misma salida que con la 1.27.140 y
 
 No se miró `regex` (2× Rust; va por la librería del runtime), ni lo que queda de `traits` y del
 comparador de `sortst`.
+
+## 40. El nativo: concurrencia entre workers — canales, `join` y pilas de fibra (dic 2026)
+
+El sondeo de §39 dejó la concurrencia como la mayor distancia con Go: 3 M de mensajes por un
+canal acotado entre dos fibras, 424 ms contra 94; 300 000 `spawn` + `join`, 168 contra 63. En
+un solo worker el mismo canal tarda 50 ms: el coste está en cruzar de hilo, no en el canal.
+
+**Lo que no se puede hacer.** Go resuelve el caso moviendo la goroutine despertada al hilo de
+quien la despierta. Aquí una fibra arrancada no cambia de worker jamás (es corrección: LLVM
+cachea direcciones de thread-locals a través del cambio de contexto, ver el doc de `fibers.rs`).
+Todo lo de esta sección actúa ANTES de que la fibra arranque, o abarata el cruce.
+
+**1. Una fibra no toma pila hasta que arranca.** Lanzada y sin arrancar es solo su clausura; la
+corrutina y su pila se crean en el worker que la reanuda por primera vez. Mil `spawn` seguidos
+ya no piden mil pilas a la vez (la caché es de 256). 300 000 `spawn` + `join` con un worker:
+0,81 → 0,07 s y 19,9 → 3,4 MB.
+
+**2. El cerrojo del canal reintenta antes de bloquear.** El perfil de un productor/consumidor
+daba el 40 % del tiempo activo en `__psynch_mutexwait` + `mutexdrop`: el `Mutex` de std en macOS
+manda al núcleo a quien lo encuentra tomado, por una sección crítica de ~20 ns. Ahora se
+reintenta con espera creciente (1, 2, 4… 32 pausas). Seguido y no espaciado es peor: quien
+reintenta le quita la línea de caché a quien tiene el cerrojo (64 intentos seguidos: +31 % en
+`chan`). El despertar se hace ya sin el cerrojo del canal.
+
+**3. Giro adaptativo antes de aparcar.** El receptor que encuentra el canal vacío gira ~1 µs
+soltando el cerrojo. Ayuda a pedir/responder (`actor_ask` −32 %) y PERJUDICA a un flujo continuo
+(+40 %: aparcado, el receptor despierta con un lote; girando, se lleva los mensajes de uno en
+uno peleando el cerrojo). El canal lo aprende: un despertar que encuentra más de un mensaje
+apaga el giro 63 esperas, y 1 de cada 16 aparca sin girar para sondearlo. Solo gira si en la
+cola del worker no espera nadie. `RAYLANG_CHAN_SPIN=0` lo apaga.
+
+**4. El relevo de `join`** (Cilk, ForkJoin). Quien va a esperar a una fibra que aún no arrancó
+se la trae a su cola: la hija corre en el worker de la madre en cuanto esta aparca y la
+despierta sin salir del hilo. Solo si la cola propia está vacía: sin esa condición, con cuatro
+tareas de CPU en cuatro núcleos la madre se traía una teniendo ya otra en cola y dejaba un
+worker ocioso (`parallel` 33 → 63 ms en Linux).
+
+**5. Sin cerrojos por fibra cuando nadie espera.** `wake_all` no toma el cerrojo de una lista de
+esperas sin registrados (contador + generación, protocolo de Dekker), y la celda de fin de una
+fibra es un `OnceLock`: su `Mutex` y su `Condvar` solo se tocan si alguien usa el `JoinHandle`.
+En macOS cada `Mutex` de std se crea en su primer `lock`; eran cuatro por tarea.
+
+**Medición** (ms, mediana de 5, rondas intercaladas; macOS = M3 Pro cargado, Linux = VM arm64
+de 4 núcleos sin carga):
+
+| Banco | macOS antes | macOS ahora | Linux antes | Linux ahora |
+|---|---|---|---|---|
+| canal productor/consumidor, 3 M | 407 | 250 | 790 | 290 |
+| `chan` (sondeo) | 188 | 147 | 322 | 146 |
+| `actor_ask` | 128 | 86 | 300 | 130 |
+| `actor_shard` | ~1000 | ~500 | 212 | 187 |
+| `task_churn` (20 000 `spawn` + `join`) | 32 | 15 | 340 | 29 |
+| 300 000 `spawn`, luego `join` | 176 | ~155 | 115 | 103 |
+| ídem con un worker | 810 | 70 | 950 | 118 |
+| `parallel`, `send_heavy`, `chan_churn` | = | = | = | = |
+
+Las columnas de Linux son anteriores al punto 5. El punto 5 se midió aparte contra el paso
+anterior (ráfaga 157 → 138 ms, canal 265 → 250), y las dos últimas filas de macOS lo llevan
+aplicado en proporción. Go hace el canal en 94 ms y la ráfaga de `spawn` en 63 (macOS):
+quedamos a 2,7× y ~2,5×.
+
+**Validación con aplicaciones** (Mac mini M4, todo en la misma máquina, tres rondas):
+
+- **raykv** (`redis-benchmark`, 50 conexiones, sin AOF): sin pipelining, igual (~200 k/s, manda
+  el cliente). Con `-P 16`: SET 2,14 → 2,21 M/s (+3,5 %), GET 2,42 → 2,56 M/s (+5,5 %).
+- **raylb** (su banco, bucle cerrado, 64 conexiones, 3 backends): caudal 101,4 → 99,0 k req/s
+  (−2,4 %); p99 igual (5,7 ms) y p99.9 17,4 → 14,9 ms. Con registro de accesos: 97,9 → 95,4 k y
+  p99 4,2 → 5,0 ms. A ritmo fijo (2000 req/s) las latencias no cambian. La bisección por commit
+  no da un culpable: cada paso resta menos de un 1 %, dentro del ruido de una ronda. Queda
+  anotado como coste conocido; el reparto p2c entre backends también cambia (uno recibe menos),
+  lo que apunta a competencia por CPU en la misma máquina más que a un camino más lento.
+
+**Descartado.**
+
+- Colocar por defecto la hija en el worker de la madre. Tubería de dos etapas con trabajo W por
+  mensaje en cada punta, `spawn` contra `spawn_local`: con W ≈ 0–50 ns gana el mismo worker
+  (46 → 9 ms); desde ~150 ns gana repartir (149 → 86 ms, y 2× con W ≈ 1,8 µs). Ningún default
+  acierta en los dos casos y la fibra no se puede mover después: `spawn_local` sigue siendo la
+  elección explícita.
+- Despertar al emisor solo cuando el búfer baja a la mitad; cambiar `RAYLANG_SPIN_US` o el modo
+  del reactor: sin efecto en el canal.
+- Giro en el emisor que encuentra el canal lleno: se retiró junto con el giro no adaptativo del
+  receptor (la variante con ambos daba +40 % en flujo); no se midió por separado.
+
+**Lo que queda.** La ráfaga de `spawn` con varios workers: el hilo que lanza es el cuello (cada
+tarea cruza de hilo dos veces y sus objetos se liberan en otro hilo), y los workers ociosos
+giran cediendo el hilo (`swtch_pri` domina el perfil en CPU, no en tiempo). Robar fibras SIN
+arrancar es legal y sería el siguiente paso, con el riesgo de apilar en un worker las fibras de
+vida larga que arrancan y aparcan enseguida.

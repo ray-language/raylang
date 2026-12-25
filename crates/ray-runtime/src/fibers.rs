@@ -77,7 +77,7 @@ type FiberCo = Coroutine<bool, Park, ()>;
 
 /// Una fibra en vuelo: la corrutina + la celda donde se publica su resultado.
 struct Task {
-    /// exp dic 2026: `None` hasta la PRIMERA vez que la fibra corre. Una fibra lanzada y aún no
+    /// PERFORMANCE §40: `None` hasta la PRIMERA vez que la fibra corre. Una fibra lanzada y aún no
     /// arrancada es solo su clausura (`start`): no ocupa pila, así que mil `spawn` seguidos no
     /// piden mil pilas a la vez (cada una se toma al arrancar y se recicla al terminar).
     co: Option<FiberCo>,
@@ -159,14 +159,14 @@ struct DoneCell {
     cv_lock: Mutex<()>,
     cv: Condvar,
     wl: WaitList,
-    /// exp dic 2026: worker en cuya cola espera la fibra mientras no ha arrancado (`pull_home`).
+    /// PERFORMANCE §40: worker en cuya cola espera la fibra mientras no ha arrancado (`pull_home`).
     home: std::sync::atomic::AtomicUsize,
     /// La fibra ya arrancó (tiene pila y worker para siempre) o nació fijada (`spawn_local`, el
     /// `main`): nadie puede traérsela.
     settled: std::sync::atomic::AtomicBool,
 }
 
-/// exp dic 2026: referencia a una fibra para quien va a ESPERARLA. Ver `pull_home`.
+/// PERFORMANCE §40: referencia a una fibra para quien va a ESPERARLA. Ver `pull_home`.
 #[derive(Clone)]
 pub struct FiberRef(Arc<DoneCell>);
 
@@ -993,7 +993,7 @@ pub fn coop() {
     }
 }
 
-/// exp dic 2026: ¿merece la pena que la fibra GIRE un instante antes de aparcar en un canal? Solo
+/// PERFORMANCE §40: ¿merece la pena que la fibra GIRE un instante antes de aparcar en un canal? Solo
 /// si quien puede desbloquearla corre en OTRO worker: hay más de un worker y en la cola de este
 /// no espera nadie (una vecina lista necesita que esta fibra suelte el hilo, no que gire). Solo
 /// lee thread-locals que ya existen (ver `coop`); se llama en el camino lento, antes de aparcar.

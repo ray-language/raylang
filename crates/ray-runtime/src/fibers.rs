@@ -894,6 +894,26 @@ pub fn coop() {
     }
 }
 
+/// exp dic 2026: ¿merece la pena que la fibra GIRE un instante antes de aparcar en un canal? Solo
+/// si quien puede desbloquearla corre en OTRO worker: hay más de un worker y en la cola de este
+/// no espera nadie (una vecina lista necesita que esta fibra suelte el hilo, no que gire). Solo
+/// lee thread-locals que ya existen (ver `coop`); se llama en el camino lento, antes de aparcar.
+#[inline(never)]
+pub fn spin_worthwhile() -> bool {
+    let me = WORKER.with(|w| w.get());
+    let y = CURRENT.with(|c| c.get());
+    if me < 0 || y.is_null() {
+        return false;
+    }
+    // `RAYLANG_CHAN_SPIN=0` lo apaga (medición A/B en el mismo binario).
+    static ON: OnceLock<bool> = OnceLock::new();
+    if !*ON.get_or_init(|| !matches!(std::env::var("RAYLANG_CHAN_SPIN").as_deref(), Ok("0"))) {
+        return false;
+    }
+    let s = sched();
+    s.queues.len() > 1 && s.queues[me as usize].pending.load(std::sync::atomic::Ordering::Relaxed) == 0
+}
+
 // ============================================================================
 // Pool bloqueante (extern fn blocking, FFI): descarga llamadas C bloqueantes
 // ============================================================================

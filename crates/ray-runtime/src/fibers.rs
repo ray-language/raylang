@@ -189,6 +189,12 @@ impl FiberRef {
             return;
         }
         let s = sched();
+        // Solo si este worker se va a quedar SIN NADA al aparcar la madre: con otra fibra en su
+        // cola, traerse esta la pondría en fila detrás (o delante) de aquella y dejaría ocioso al
+        // worker que ya la tenía (medido en Linux: `parallel` 33 → 63 ms sin esta condición).
+        if s.queues[me].pending.load(SeqCst) > 0 {
+            return;
+        }
         let taken = {
             let mut q = s.queues[home].q.lock().unwrap();
             let pos = q.iter().take(PULL_SCAN).position(|t| Arc::ptr_eq(&t.done, d) && t.co.is_none());

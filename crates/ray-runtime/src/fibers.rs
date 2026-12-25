@@ -77,7 +77,12 @@ type FiberCo = Coroutine<bool, Park, ()>;
 
 /// Una fibra en vuelo: la corrutina + la celda donde se publica su resultado.
 struct Task {
-    co: FiberCo,
+    /// PERFORMANCE §40: `None` hasta la PRIMERA vez que la fibra corre. Una fibra lanzada y aún no
+    /// arrancada es solo su clausura (`start`): no ocupa pila, así que mil `spawn` seguidos no
+    /// piden mil pilas a la vez (cada una se toma al arrancar y se recicla al terminar).
+    co: Option<FiberCo>,
+    /// La clausura de una fibra que aún no ha arrancado (ver `co`).
+    start: Option<Box<dyn FnOnce() + Send>>,
     /// M363: bytes de RESERVA de la pila de `co` — solo las del tamaño por defecto se
     /// reciclan en `STACK_CACHE` al terminar (ver `recycle_stack`).
     stack_bytes: usize,
@@ -144,9 +149,76 @@ unsafe impl Send for Task {}
 /// Celda de terminación de una fibra: `None` mientras corre; `Ok`/`Err(mensaje del panic)` al
 /// acabar. `wl` (F3): los joins desde OTRA fibra esperan aquí aparcados de verdad.
 struct DoneCell {
-    state: Mutex<Option<Result<(), String>>>,
+    /// El resultado, escrito una vez al terminar la fibra. `OnceLock` y no `Mutex`: la mayoría de
+    /// las fibras terminan sin que nadie use su `JoinHandle` (el binario emitido observa por su
+    /// propia tarea), y un `Mutex` + `Condvar` por fibra eran dos objetos del sistema creados y
+    /// destruidos por `spawn` en macOS.
+    state: OnceLock<Result<(), String>>,
+    /// Alguien espera (o va a esperar) por `cv` o `wl`: solo entonces `finish` despierta.
+    watched: std::sync::atomic::AtomicBool,
+    cv_lock: Mutex<()>,
     cv: Condvar,
     wl: WaitList,
+    /// PERFORMANCE §40: worker en cuya cola espera la fibra mientras no ha arrancado (`pull_home`).
+    home: std::sync::atomic::AtomicUsize,
+    /// La fibra ya arrancó (tiene pila y worker para siempre) o nació fijada (`spawn_local`, el
+    /// `main`): nadie puede traérsela.
+    settled: std::sync::atomic::AtomicBool,
+}
+
+/// PERFORMANCE §40: referencia a una fibra para quien va a ESPERARLA. Ver `pull_home`.
+#[derive(Clone)]
+pub struct FiberRef(Arc<DoneCell>);
+
+/// Cuántas entradas de la cola ajena se miran, como mucho, buscando la fibra esperada.
+const PULL_SCAN: usize = 32;
+
+impl FiberRef {
+    /// Quien va a esperar a esta fibra se la TRAE a su worker si aún no ha arrancado (el relevo de
+    /// `join` de Cilk y de ForkJoin). Una fibra sin arrancar es solo su clausura, así que cambiarla
+    /// de cola es legal; arrancada, queda fijada como siempre. Sin esto, `spawn` + `join` son dos
+    /// despertares entre hilos (ida y vuelta); con esto la hija corre en el worker de la madre en
+    /// cuanto esta aparca, y la despierta sin salir del hilo. Llamar desde una fibra, justo antes
+    /// de aparcar a esperarla. Si la fibra ya arrancó (o la saca su worker en la carrera), no hace nada.
+    pub fn pull_home(&self) {
+        use std::sync::atomic::Ordering::{Relaxed, SeqCst};
+        let d = &self.0;
+        if d.settled.load(Relaxed) {
+            return;
+        }
+        let me = WORKER.with(|w| w.get());
+        if me < 0 || CURRENT.with(|c| c.get()).is_null() {
+            return;
+        }
+        let me = me as usize;
+        let home = d.home.load(Relaxed);
+        if home == me {
+            return;
+        }
+        let s = sched();
+        // Solo si este worker se va a quedar SIN NADA al aparcar la madre: con otra fibra en su
+        // cola, traerse esta la pondría en fila detrás (o delante) de aquella y dejaría ocioso al
+        // worker que ya la tenía (medido en Linux: `parallel` 33 → 63 ms sin esta condición).
+        if s.queues[me].pending.load(SeqCst) > 0 {
+            return;
+        }
+        let taken = {
+            let mut q = s.queues[home].q.lock().unwrap();
+            let pos = q.iter().take(PULL_SCAN).position(|t| Arc::ptr_eq(&t.done, d) && t.co.is_none());
+            pos.and_then(|i| q.remove(i))
+        };
+        let Some(mut t) = taken else { return };
+        s.queues[home].pending.fetch_sub(1, SeqCst);
+        s.alive[home].fetch_sub(1, Relaxed);
+        s.alive[me].fetch_add(1, Relaxed);
+        t.home = me;
+        d.home.store(me, Relaxed);
+        // Al FRENTE de la cola propia: es lo que la madre espera. Sin despertar a nadie: este
+        // worker está despierto (corre a la madre) y mira su cola en cuanto ella aparque.
+        let wq = &s.queues[me];
+        wq.q.lock().unwrap().push_front(t);
+        wq.pending.fetch_add(1, SeqCst);
+    }
 }
 
 /// Asa de espera de una fibra. Desde un hilo plano (`main`, tests) bloquea en la condvar; desde
@@ -158,26 +230,34 @@ pub struct JoinHandle {
 }
 
 impl JoinHandle {
+    /// La referencia para quien vaya a esperar a la fibra (`FiberRef::pull_home`).
+    pub fn fiber(&self) -> FiberRef {
+        FiberRef(self.done.clone())
+    }
+
     pub fn join(self) -> Result<(), String> {
+        let d = &self.done;
+        // `watched` ANTES de mirar el resultado: `finish` escribe el resultado y luego lee
+        // `watched`, así que o él nos ve y despierta, o nosotros vemos ya el resultado.
+        d.watched.store(true, std::sync::atomic::Ordering::SeqCst);
         if in_fiber() {
-            // F3: espera de lista (aparcada de verdad), no ceder-en-bucle. prepare ANTES de
-            // soltar el lock del estado: el protocolo anti despertar-perdido de WaitList.
+            // F3: espera de lista (aparcada de verdad), no ceder-en-bucle. `prepare` ANTES de
+            // mirar el resultado: el protocolo anti despertar-perdido de WaitList.
             loop {
-                let seen = {
-                    let mut st = self.done.state.lock().unwrap();
-                    if let Some(r) = st.take() {
-                        return r;
-                    }
-                    self.done.wl.prepare()
-                };
-                block_on(&self.done.wl, seen);
+                let seen = d.wl.prepare();
+                if let Some(r) = d.state.get() {
+                    return r.clone();
+                }
+                block_on(&d.wl, seen);
             }
         }
-        let mut st = self.done.state.lock().unwrap();
-        while st.is_none() {
-            st = self.done.cv.wait(st).unwrap();
+        let mut g = d.cv_lock.lock().unwrap();
+        loop {
+            if let Some(r) = d.state.get() {
+                return r.clone();
+            }
+            g = d.cv.wait(g).unwrap();
         }
-        st.take().unwrap()
     }
 }
 
@@ -202,6 +282,12 @@ pub struct WaitList(Arc<WlInner>);
 struct WlInner {
     generation: std::sync::atomic::AtomicU64,
     waiters: Mutex<Vec<(u64, Task)>>,
+    /// Esperadores registrados (o registrándose). `wake_all` no toma el cerrojo si es cero: casi
+    /// todos los despertares caen sobre una lista vacía (una tarea que termina sin que nadie la
+    /// espere todavía), y en macOS el primer `lock` de un `Mutex` de std además lo crea. Protocolo
+    /// de Dekker con `generation`: el que registra sube esto y LUEGO relee la generación; el que
+    /// despierta avanza la generación y LUEGO lee esto. Al menos uno ve al otro.
+    registered: std::sync::atomic::AtomicUsize,
 }
 
 impl Default for WaitList {
@@ -212,7 +298,7 @@ impl Default for WaitList {
 
 impl WaitList {
     pub fn new() -> WaitList {
-        WaitList(Arc::new(WlInner { generation: std::sync::atomic::AtomicU64::new(0), waiters: Mutex::new(Vec::new()) }))
+        WaitList(Arc::new(WlInner { generation: std::sync::atomic::AtomicU64::new(0), waiters: Mutex::new(Vec::new()), registered: std::sync::atomic::AtomicUsize::new(0) }))
     }
 
     /// Lee la generación actual. Llamar CON el lock de la condición tomado, antes de soltarlo.
@@ -224,11 +310,16 @@ impl WaitList {
     /// despertar perdido). Un temporizador de espera con plazo ya vencido no encuentra su id y se
     /// descarta solo.
     pub fn wake_all(&self) {
-        self.0.generation.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        use std::sync::atomic::Ordering::SeqCst;
+        self.0.generation.fetch_add(1, SeqCst);
+        if self.0.registered.load(SeqCst) == 0 {
+            return;
+        }
         let woken: Vec<(u64, Task)> = std::mem::take(&mut *self.0.waiters.lock().unwrap());
         if woken.is_empty() {
             return;
         }
+        self.0.registered.fetch_sub(woken.len(), SeqCst);
         let s = sched();
         for (_, t) in woken {
             s.enqueue(t);
@@ -238,7 +329,10 @@ impl WaitList {
     /// Saca un esperador por id (lo usa el pulso de cancelación del reactor). `None` = ya despertó.
     fn remove(&self, id: u64) -> Option<Task> {
         let mut w = self.0.waiters.lock().unwrap();
-        w.iter().position(|(wid, _)| *wid == id).map(|pos| w.swap_remove(pos).1)
+        w.iter().position(|(wid, _)| *wid == id).map(|pos| {
+            self.0.registered.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+            w.swap_remove(pos).1
+        })
     }
 }
 
@@ -550,10 +644,11 @@ fn take_stack(stack_bytes: usize) -> DefaultStack {
 /// Recicla la pila de una fibra TERMINADA (del tamaño por defecto): a la caché del hilo, y de ahí
 /// a la global por lotes mientras tenga hueco.
 fn recycle_stack(task: Task) {
-    if task.stack_bytes != fiber_stack_size() || stack_cache_cap() == 0 || !task.co.done() {
+    let Some(co) = task.co else { return };
+    if task.stack_bytes != fiber_stack_size() || stack_cache_cap() == 0 || !co.done() {
         return;
     }
-    let stack = task.co.into_stack();
+    let stack = co.into_stack();
     // Si el hilo ya está cerrando (su caché local destruida), la pila se libera sin más.
     let _ = LOCAL_STACKS.try_with(|l| {
         let mut local = l.borrow_mut();
@@ -568,6 +663,22 @@ fn recycle_stack(task: Task) {
             drop(global);
         }
     });
+}
+
+/// La corrutina de `task`, creándola (pila incluida) si es su primera vez: corre en el worker
+/// que va a reanudarla, así que la pila sale de la caché de ESE hilo.
+fn start_or_get(task: &mut Task) -> &mut FiberCo {
+    if task.co.is_none() {
+        task.done.settled.store(true, std::sync::atomic::Ordering::Relaxed);
+        let f = task.start.take().expect("an unstarted fiber keeps its closure");
+        let stack = take_stack(task.stack_bytes);
+        task.co = Some(Coroutine::with_stack(stack, move |y: &Yielder<bool, Park>, _timed_out: bool| {
+            // Prólogo: deja el yielder a mano para la cesión profunda (park desde N marcos más abajo).
+            CURRENT.with(|c| c.set(y as *const Yielder<bool, Park> as *const ()));
+            f();
+        }));
+    }
+    task.co.as_mut().expect("just created")
 }
 
 /// Lanza `f` como fibra. Llamable desde cualquier hilo (incluida otra fibra).
@@ -605,12 +716,14 @@ pub fn spawn_with_stack(stack_bytes: usize, f: impl FnOnce() + Send + 'static) -
 }
 
 fn spawn_with_stack_on(stack_bytes: usize, on: Option<usize>, f: impl FnOnce() + Send + 'static) -> JoinHandle {
-    let done = Arc::new(DoneCell { state: Mutex::new(None), cv: Condvar::new(), wl: WaitList::new() });
-    let stack = take_stack(stack_bytes);
-    let co = Coroutine::with_stack(stack, move |y: &Yielder<bool, Park>, _timed_out: bool| {
-        // Prólogo: deja el yielder a mano para la cesión profunda (park desde N marcos más abajo).
-        CURRENT.with(|c| c.set(y as *const Yielder<bool, Park> as *const ()));
-        f();
+    let done = Arc::new(DoneCell {
+        state: OnceLock::new(),
+        watched: std::sync::atomic::AtomicBool::new(false),
+        cv_lock: Mutex::new(()),
+        cv: Condvar::new(),
+        wl: WaitList::new(),
+        home: std::sync::atomic::AtomicUsize::new(0),
+        settled: std::sync::atomic::AtomicBool::new(on.is_some() || stack_bytes != fiber_stack_size()),
     });
     let s = sched();
     let home = match on {
@@ -621,7 +734,8 @@ fn spawn_with_stack_on(stack_bytes: usize, on: Option<usize>, f: impl FnOnce() +
         _ => s.pick_home(),
     };
     // M296: la fibra nace en el dominio del que la lanza (el `spawn_isolated` lo cambia dentro).
-    let task = Task { co, stack_bytes, done: done.clone(), local: None, timed_out: false, home, depth: 0, domain: DOMAIN.with(|d| d.get()) };
+    done.home.store(home, std::sync::atomic::Ordering::Relaxed);
+    let task = Task { co: None, start: Some(Box::new(f)), stack_bytes, done: done.clone(), local: None, timed_out: false, home, depth: 0, domain: DOMAIN.with(|d| d.get()) };
     s.enqueue(task);
     JoinHandle { done }
 }
@@ -879,6 +993,26 @@ pub fn coop() {
     }
 }
 
+/// PERFORMANCE §40: ¿merece la pena que la fibra GIRE un instante antes de aparcar en un canal? Solo
+/// si quien puede desbloquearla corre en OTRO worker: hay más de un worker y en la cola de este
+/// no espera nadie (una vecina lista necesita que esta fibra suelte el hilo, no que gire). Solo
+/// lee thread-locals que ya existen (ver `coop`); se llama en el camino lento, antes de aparcar.
+#[inline(never)]
+pub fn spin_worthwhile() -> bool {
+    let me = WORKER.with(|w| w.get());
+    let y = CURRENT.with(|c| c.get());
+    if me < 0 || y.is_null() {
+        return false;
+    }
+    // `RAYLANG_CHAN_SPIN=0` lo apaga (medición A/B en el mismo binario).
+    static ON: OnceLock<bool> = OnceLock::new();
+    if !*ON.get_or_init(|| !matches!(std::env::var("RAYLANG_CHAN_SPIN").as_deref(), Ok("0"))) {
+        return false;
+    }
+    let s = sched();
+    s.queues.len() > 1 && s.queues[me as usize].pending.load(std::sync::atomic::Ordering::Relaxed) == 0
+}
+
 // ============================================================================
 // Pool bloqueante (extern fn blocking, FFI): descarga llamadas C bloqueantes
 // ============================================================================
@@ -1035,9 +1169,13 @@ pub fn run_blocking<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -
 }
 
 fn finish(done: &DoneCell, result: Result<(), String>) {
-    *done.state.lock().unwrap() = Some(result);
-    done.cv.notify_all();
-    done.wl.wake_all();
+    let _ = done.state.set(result);
+    if done.watched.load(std::sync::atomic::Ordering::SeqCst) {
+        // Tomar y soltar `cv_lock` cierra la ventana entre el chequeo del esperador y su `wait`.
+        drop(done.cv_lock.lock().unwrap());
+        done.cv.notify_all();
+        done.wl.wake_all();
+    }
 }
 
 fn panic_msg(p: &(dyn std::any::Any + Send)) -> String {
@@ -1094,7 +1232,7 @@ fn worker_loop(s: &'static Scheduler, me: usize) {
         DOMAIN.with(|d| d.set(task.domain));
         // El catch_unwind delimita el panic de LA FIBRA (corosensei lo propaga a través de resume):
         // se publica como Err en su celda y el worker sigue con la siguiente.
-        let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| task.co.resume(timed_out)));
+        let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| start_or_get(&mut task).resume(timed_out)));
         task.depth = DEPTH.with(|d| d.replace(0));
         task.domain = DOMAIN.with(|d| d.replace(0));
         CURRENT.with(|c| c.set(std::ptr::null()));
@@ -1114,7 +1252,9 @@ fn worker_loop(s: &'static Scheduler, me: usize) {
                 // tubería en cada park). Solo la espera CON plazo arma su temporizador.
                 Park::WaitOn(wl, seen) => {
                     let mut waiters = wl.0.waiters.lock().unwrap();
+                    wl.0.registered.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                     if wl.0.generation.load(std::sync::atomic::Ordering::SeqCst) != seen {
+                        wl.0.registered.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
                         drop(waiters);
                         s.enqueue(task);
                     } else {
@@ -1124,7 +1264,9 @@ fn worker_loop(s: &'static Scheduler, me: usize) {
                 }
                 Park::WaitOnTimeout(wl, seen, at) => {
                     let mut waiters = wl.0.waiters.lock().unwrap();
+                    wl.0.registered.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                     if wl.0.generation.load(std::sync::atomic::Ordering::SeqCst) != seen {
+                        wl.0.registered.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
                         drop(waiters);
                         s.enqueue(task);
                     } else {
@@ -1616,7 +1758,7 @@ fn worker_loop_local(s: &'static Scheduler, me: usize, wake_rd: i32) {
         let timed_out = std::mem::replace(&mut task.timed_out, false);
         DEPTH.with(|d| d.set(task.depth));
         DOMAIN.with(|d| d.set(task.domain));
-        let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| task.co.resume(timed_out)));
+        let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| start_or_get(&mut task).resume(timed_out)));
         task.depth = DEPTH.with(|d| d.replace(0));
         task.domain = DOMAIN.with(|d| d.replace(0));
         CURRENT.with(|c| c.set(std::ptr::null()));
@@ -1628,7 +1770,9 @@ fn worker_loop_local(s: &'static Scheduler, me: usize, wake_rd: i32) {
                 Park::SleepUntil(at) => rs.apply(Op::Timer(at, task), &mut woken),
                 Park::WaitOn(wl, seen) => {
                     let mut waiters = wl.0.waiters.lock().unwrap();
+                    wl.0.registered.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                     if wl.0.generation.load(std::sync::atomic::Ordering::SeqCst) != seen {
+                        wl.0.registered.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
                         drop(waiters);
                         ready.push_back(task);
                     } else {
@@ -1638,7 +1782,9 @@ fn worker_loop_local(s: &'static Scheduler, me: usize, wake_rd: i32) {
                 }
                 Park::WaitOnTimeout(wl, seen, at) => {
                     let mut waiters = wl.0.waiters.lock().unwrap();
+                    wl.0.registered.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                     if wl.0.generation.load(std::sync::atomic::Ordering::SeqCst) != seen {
+                        wl.0.registered.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
                         drop(waiters);
                         ready.push_back(task);
                     } else {
@@ -2596,18 +2742,32 @@ mod tests {
         assert!(at <= 1, "la madre cedió tarde: iteración {at}");
     }
 
-    /// M363: una fibra terminada devuelve su pila a la caché y el siguiente spawn la reutiliza
-    /// (la caché nunca supera su tope).
+    /// M363: una fibra terminada devuelve su pila a la caché y una fibra posterior la reutiliza.
+    /// Desde que la pila se toma al ARRANCAR (en el worker que corre la fibra), la reutilización
+    /// pasa por la caché de ese hilo, que desde fuera no se ve: se observa por la dirección de una
+    /// local de la fibra. Con más fibras seguidas que workers, alguno corre dos, y la segunda
+    /// estrena la pila que dejó la primera.
     #[test]
     fn finished_fibers_recycle_their_stacks() {
         if stack_cache_cap() == 0 {
             return;
         }
-        for _ in 0..8 {
-            spawn(|| {}).join().expect("termina");
+        let seen = Arc::new(Mutex::new(Vec::<usize>::new()));
+        for _ in 0..(2 * worker_count() + 1) {
+            let seen2 = seen.clone();
+            spawn(move || {
+                let probe = 0u8;
+                seen2.lock().unwrap().push(std::hint::black_box(&probe) as *const u8 as usize);
+            })
+            .join()
+            .expect("termina");
         }
-        let cached = STACK_CACHE.lock().unwrap().len();
-        assert!(cached >= 1 && cached <= stack_cache_cap(), "pilas en caché: {cached}");
+        let mut addrs = seen.lock().unwrap().clone();
+        let total = addrs.len();
+        addrs.sort_unstable();
+        addrs.dedup();
+        assert!(addrs.len() < total, "ninguna pila se reutilizó en {total} fibras seguidas");
+        assert!(STACK_CACHE.lock().unwrap().len() <= stack_cache_cap(), "la caché global no supera su tope");
     }
 
     /// M363: los despertares que entrega el reactor (sueños) cuentan en `pending` como los de

@@ -7334,7 +7334,9 @@ fn run_tests(path: &str, filter: Option<&str>) {
 fn emit_rust(path: &str) {
     let (mut program, locate, multi) = load_and_locate(path);
     check_or_exit(&mut program, &locate, multi);
-    match crate::transpile::transpile(&program) {
+    // Arnés de rendimiento: `RAY_EMIT_FIBERS=1` emite la variante con fibras (la del build por defecto).
+    let fibers = std::env::var("RAY_EMIT_FIBERS").is_ok_and(|v| v == "1");
+    match crate::transpile::transpile_full(&program, &[], false, fibers) {
         Ok(t) => print!("{}", t.source),
         Err(e) => {
             eprintln!("{}", e);

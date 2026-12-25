@@ -25950,3 +25950,75 @@ tope de memoria durante 10 s, no una barrera que protegiera el disco.
 
 Pruebas: `tests/mcp_cli.rs::native_mode_runs_the_compiled_binary` y el unitario de
 `tools/list`.
+
+## 559. El nativo: el trozo de `split` prestado y el canal que solo despierta a quien espera
+
+Dos cambios del arco de rendimiento de diciembre (mediciones en PERFORMANCE §39).
+
+**El trozo de `split`.** `for w in s.split(sep)` ya iteraba el `split` de Rust directo, pero
+ligaba cada trozo a un `Rc<str>` nuevo porque la variable es un `string` del programa. Cuando el
+cuerpo solo la usa como clave de `m.add_to(w, d)` no hace falta: la variable se emite como
+`&str` (`Transpiler::str_slices`) y `add_to` busca por `&str`, creando el `Rc<str>` solo si la
+clave es nueva. La condición (`split_token_borrowed`) es estricta a propósito: todas las
+apariciones del nombre son esa clave, el mapa es de clave string, la variable no aparece en el
+mapa ni en el delta, y el cuerpo no tiene closures, `match`, `for` ni un `let` homónimo.
+Cualquier otro caso se queda como estaba. El orden de evaluación no cambia (mapa, clave, delta)
+porque la clave es una variable ya ligada; un delta que modifica el mismo mapa se evalúa antes
+de pedir el préstamo, como antes.
+
+**El canal.** `__ray_notify` hace `wake_all` sobre la lista de esperas del canal, y eso toma su
+cerrojo aunque esté vacía. `send` solo lo llama si `rwait > 0` (receptores aparcados, contados
+alrededor de la espera en `recv`) y `recv` solo si `senders > 0` (emisores en curso, que ya se
+contaban). Los dos contadores van bajo el mutex del canal. `try_send`, `try_recv`, `close` y el
+canal de cita siguen despertando siempre: no están en el camino caliente y `select` depende de
+la señal de actividad, que no se toca.
+
+`RAY_EMIT_FIBERS=1` hace que `ray --emit-rust` emita la variante con fibras. Es un gancho del
+arnés de medición, no superficie del lenguaje.
+
+Pruebas: `transpile::tests::borrows_split_token_used_only_as_add_to_key`; el canal lo cubren
+`native_fibers_cli`, `native_scope_cancel_cli` y `concurrency_cli`.
+
+## 560. El nativo: fibras sin pila hasta arrancar, relevo de `join`, y el cerrojo y el giro del canal
+
+Cinco cambios del scheduler de fibras y del canal emitido (mediciones y descartes en
+PERFORMANCE §40). Ninguno cambia lo que un programa observa, salvo el orden en que corren
+tareas concurrentes, que nunca estuvo definido.
+
+**Fibras sin arrancar.** `Task.co` es `None` hasta la primera reanudación; mientras, la fibra es
+su clausura (`Task.start`). `start_or_get` crea la corrutina en el worker que la va a correr,
+así que la pila sale de la caché de ESE hilo y vuelve a ella al terminar. De aquí sale la
+distinción que usa el resto: una fibra sin arrancar no tiene pila ni direcciones de
+thread-locals cacheadas, y por eso se puede cambiar de cola; arrancada, queda fijada como
+siempre.
+
+**Relevo de `join`.** `FiberRef::pull_home` (lo llama `__RayTask::wait` antes de aparcar) mueve
+la fibra esperada a la cola del que espera si: no ha arrancado, no nació fijada (`spawn_local`,
+`main`), está en otro worker, y la cola propia está vacía. La última condición es la que
+preserva el paralelismo: con trabajo propio pendiente, traerse otra tarea la pone en fila y deja
+ocioso al worker que la tenía. La busca entre las primeras 32 entradas de la cola ajena (el
+orden de `join` suele ser el de `spawn`). Si su worker la saca antes, no pasa nada: la espera
+sigue por el camino de siempre.
+
+**Cerrojo del canal.** `__ray_chan_lock`: `try_lock`, luego reintentos con 1, 2, 4… 32 pausas,
+luego `lock`. Solo en `send`, `recv` y el giro; el resto de operaciones no están en el camino
+caliente. El despertar (`__ray_notify`) pasa a hacerse después de soltar el cerrojo: es
+correcto porque el esperador lee la generación de la lista CON el cerrojo del canal tomado, así
+que un despertar posterior o lo encuentra registrado o le cambia la generación.
+
+**Giro del receptor.** `__ray_chan_spin`, gobernado por dos contadores del canal (`nospin`,
+`spins`) bajo su mutex. `fibers::spin_worthwhile` exige estar en una fibra, más de un worker y
+la cola propia vacía: una vecina lista necesita que la fibra suelte el hilo, no que gire. Lee
+solo thread-locals que ya existían (el coste de uno nuevo está medido en `coop`).
+`RAYLANG_CHAN_SPIN=0` lo apaga.
+
+**Listas de espera y celda de fin.** `WlInner.registered` cuenta los esperadores registrados o
+registrándose; `wake_all` avanza la generación y, si es cero, no toma el cerrojo. El que
+registra sube el contador y LUEGO relee la generación (bajo el cerrojo de la lista); el que
+despierta avanza la generación y LUEGO lee el contador: al menos uno ve al otro. `DoneCell`
+guarda el resultado en un `OnceLock` y solo toca `cv_lock`/`cv`/`wl` si `watched` (lo pone
+`JoinHandle::join` antes de mirar el resultado; mismo argumento).
+
+Pruebas: `fibers::tests` (36, con `finished_fibers_recycle_their_stacks` reescrita: observa la
+reutilización por la dirección de una local, porque la caché que recicla es ya la del worker),
+`native_fibers_cli`, `native_scope_cancel_cli`, `concurrency_cli`, `native_differential`.

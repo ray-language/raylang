@@ -516,3 +516,18 @@ camino ocioso del worker local:
 Lo que cruza hilos no cambia: `spawn` a otro worker, el despertar de un canal y el pool
 bloqueante entran por la cola del destino y, si duerme en su poller, por su tubería (Dekker
 sobre `pending`/`polling`, M358/M363).
+
+## Dic 2026 — fibras sin arrancar, relevo de `join` y canal entre workers
+
+Una fibra lanzada y aún no arrancada es solo su clausura: no tiene pila ni worker definitivo.
+Eso permite lo único que la fijación deja mover: quien va a esperarla (`join`, el cierre de un
+`scope`) se la trae a su cola si la suya está vacía, y la hija corre ahí sin despertares entre
+hilos. Arrancada, la fibra sigue fijada para siempre.
+
+En el canal emitido: el cerrojo reintenta con espera creciente antes de bloquear, el despertar
+se hace sin él, y el receptor que encuentra el canal vacío gira ~1 µs antes de aparcar salvo que
+el canal se comporte como un flujo (`RAYLANG_CHAN_SPIN=0` lo apaga). `wake_all` no toma el
+cerrojo de una lista sin esperadores.
+
+Detalle e invariantes en DESIGN §560; mediciones, validación con raykv y raylb, y lo descartado
+(colocación local por defecto) en PERFORMANCE §40.

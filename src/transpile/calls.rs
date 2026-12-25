@@ -2489,7 +2489,7 @@ impl Transpiler {
                     Type::Map(_, v) if matches!(*v, Type::Float) => "0.0",
                     _ => "0i64",
                 };
-                // exp dic 2026: la clave es un trozo prestado de un `split` (`str_slices`): se busca
+                // PERFORMANCE §39: la clave es un trozo prestado de un `split` (`str_slices`): se busca
                 // por `&str` y solo se crea el `Rc<str>` si la clave es nueva.
                 if let ExprKind::Ident(n) = &eff[1].kind
                     && self.str_slices.contains(n)

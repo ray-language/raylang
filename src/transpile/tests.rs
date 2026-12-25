@@ -2084,7 +2084,7 @@ fn an_index_carries_its_source_position_for_the_out_of_range_error() {
     assert!(rust.contains("fn __ray_index_err(i: i64, len: usize, at: &'static str) -> !"), "{rust}");
 }
 
-/// exp dic 2026: la variable de un `for w in s.split(sep)` que solo es clave de `add_to` vive como
+/// PERFORMANCE §39: la variable de un `for w in s.split(sep)` que solo es clave de `add_to` vive como
 /// `&str` (sin `Rc<str>` por vuelta) y el mapa se consulta antes de insertar; cualquier otro uso de
 /// la variable devuelve el bucle al camino de siempre.
 #[test]

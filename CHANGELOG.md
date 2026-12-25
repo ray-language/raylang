@@ -6,6 +6,14 @@ Todas las versiones notables de raylang. El formato sigue el espíritu de
 
 ## Sin publicar
 
+- **Binario nativo: contar palabras con `split` y `add_to` va un 40 % más rápido.** En
+  `for w in s.split(sep) { m.add_to(w, 1); }` cada palabra creaba un string nuevo aunque solo
+  sirviera de clave. Ahora se usa el trozo del string original y solo se crea la clave la primera
+  vez que aparece. El banco `wordcount` pasa de 38 a 23 ms (Rust 21, Go 40).
+- **Binario nativo: canales más baratos cuando nadie espera.** `send` y `recv` ya no recorren la
+  lista de esperas si no hay nadie aparcado en el canal. Un actor por shard gana un 18 %
+  (`actor_shard` 1074 → 880 ms), y 3 M de mensajes en un mismo worker bajan de 80 a 50 ms.
+
 ## 1.27.140 — 2026-12-24
 
 - **`std/update`: `download` ya baja artefactos grandes** (ray-daw #617). Juntaba el cuerpo en

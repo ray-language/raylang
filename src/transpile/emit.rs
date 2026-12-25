@@ -952,7 +952,7 @@ impl Transpiler {
     }
 
     /// N-D4c: si `e` es la variable de un `let f = split(…)` fusionado con su `for`, sus temporales.
-    /// exp dic 2026 (wordcount 38,9 → 22,7 ms medido a mano): ¿puede la variable de un `for w in
+    /// PERFORMANCE §39 (wordcount 38,9 → 22,7 ms medido a mano): ¿puede la variable de un `for w in
     /// s.split(sep)` ser un trozo prestado del string, sin crear un `Rc<str>` por vuelta? Solo si
     /// TODAS sus apariciones en el cuerpo son la clave de un `m.add_to(w, d)` sobre un mapa de
     /// clave string, y nada puede volver a declarar el nombre ni capturarlo (sin closures, `match`,

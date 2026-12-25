@@ -2544,7 +2544,7 @@ pub(super) fn emit_runtime_features(out: &mut String, t: &mut Transpiler) {
             // tomado: gratis), un punto de cesión cooperativo — con fibras listas en el mismo worker,
             // la fibra cede (ver fibers::coop). El acceso TLS de `coop` se amortiza así 64 veces: por
             // operación costaba un 20 % en actor_shard.
-            // exp dic 2026: `send` y `recv` solo despiertan si hay alguien esperando (`rwait` cuenta los
+            // PERFORMANCE §39: `send` y `recv` solo despiertan si hay alguien esperando (`rwait` cuenta los
             // receptores aparcados; `senders`, los emisores en curso). Despertar a ciegas tomaba el
             // cerrojo de la lista de esperas en cada mensaje: 1785 → 1034 M de instrucciones en 3 M de
             // mensajes con un worker. Los contadores van bajo el mutex del canal, que ya se tiene.

@@ -60,7 +60,7 @@ struct FnSig {
 }
 
 struct Transpiler {
-    /// exp dic 2026: variables de un `for w in s.split(sep)` que viven como `&str` (un trozo del
+    /// PERFORMANCE §39: variables de un `for w in s.split(sep)` que viven como `&str` (un trozo del
     /// string partido, sin crear un `Rc<str>` por vuelta). Solo si el cuerpo las usa únicamente
     /// como clave de `add_to` (`split_token_borrowed`).
     str_slices: std::collections::HashSet<String>,

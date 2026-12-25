@@ -2496,10 +2496,37 @@ pub(super) fn emit_runtime_features(out: &mut String, t: &mut Transpiler) {
             // `taken` cuenta los valores CONSUMIDOS (para el handshake rendezvous por generación) y
             // `senders` los emisores bloqueados (para que `close` los detecte, como la VM). Los panics
             // llevan el MISMO texto que el error de ejecución de la VM (exit code ≠ 70: diferido a H6).
-            "struct __ChanState<T> { q: std::collections::VecDeque<T>, closed: bool, cap: Option<usize>, taken: u64, senders: usize, ops: u32, rwait: usize }\n",
+            "struct __ChanState<T> { q: std::collections::VecDeque<T>, closed: bool, cap: Option<usize>, taken: u64, senders: usize, ops: u32, rwait: usize, nospin: u8, spins: u8 }\n",
             // M116: el resultado interno de `try_recv` (repr SEND del payload); el sitio lo mapea al
             // enum del prelude `Received` (repr programa).
             "enum __TryRecv<T> { Got(T), Empty, Closed }\n",
+            // exp dic 2026: antes de aparcar en un canal vacío, el receptor gira un instante soltando
+            // el cerrojo —1, 2, 4… 64 pausas, ~1 µs— por si el dato llega enseguida desde otro
+            // worker (pedir/responder: aparcar y despertar costaba más que la respuesta). En un
+            // FLUJO continuo girar es peor que aparcar: aparcado, el receptor despierta con un lote
+            // acumulado; girando, se lleva los mensajes de uno en uno peleando el cerrojo. El canal
+            // lo aprende solo: un despertar que encuentra más de un mensaje apaga el giro las 63
+            // esperas siguientes (`nospin`), y 1 de cada 16 esperas aparca sin girar para sondearlo
+            // (`spins`). Un giro fallido lo apaga 15 esperas.
+            "fn __ray_chan_spin<'a, T>(inner: &'a __RaySync<__ChanState<T>>, mut st: std::sync::MutexGuard<'a, __ChanState<T>>) -> std::sync::MutexGuard<'a, __ChanState<T>> {\n",
+            "    if st.nospin > 0 { st.nospin -= 1; return st; }\n",
+            "    if st.spins >= 15 { st.spins = 0; return st; }\n",
+            "    if !__ray_spin_worthwhile() { return st; }\n",
+            "    st.spins += 1;\n",
+            "    let mut n = 1u32;\n",
+            "    while n <= 64 { drop(st); for _ in 0..n { std::hint::spin_loop(); } st = __ray_chan_lock(&inner.0); if !st.q.is_empty() || st.closed { return st; } n <<= 1; }\n",
+            "    st.nospin = 15; st\n}\n",
+            // exp dic 2026: el cerrojo del canal se reintenta unas pocas veces, cada vez más
+            // espaciadas (1, 2, 4… 32 pausas), antes de esperar por él. La sección crítica dura
+            // ~20 ns; con las dos puntas en workers distintos, el `Mutex` de std en macOS (pthread)
+            // mandaba al núcleo a quien lo encontraba tomado (`__psynch_mutexwait` + `mutexdrop` =
+            // 40 % del perfil de un productor/consumidor). Espaciado y no seguido: un reintento
+            // continuo le quita la línea de caché a quien tiene el cerrojo.
+            "fn __ray_chan_lock<T>(m: &std::sync::Mutex<T>) -> std::sync::MutexGuard<'_, T> {\n",
+            "    if let Ok(g) = m.try_lock() { return g; }\n",
+            "    let mut n = 1u32;\n",
+            "    while n <= 32 { for _ in 0..n { std::hint::spin_loop(); } if let Ok(g) = m.try_lock() { return g; } n <<= 1; }\n",
+            "    m.lock().unwrap()\n}\n",
             "struct __RayChan<T> { inner: std::sync::Arc<__RaySync<__ChanState<T>>> }\n",
             "impl<T> Clone for __RayChan<T> { fn clone(&self) -> Self { __RayChan { inner: self.inner.clone() } } }\n",
             // Un canal dentro de un struct/enum mostrable se renderiza `<channel>`, como la VM
@@ -2508,9 +2535,9 @@ pub(super) fn emit_runtime_features(out: &mut String, t: &mut Transpiler) {
             // M313: un canal cruza COMPARTIÉNDOSE también por el trait (mismo `Ch` type-erased).
             "impl<T: Send + Sync + 'static> __RaySendConv for __RayChan<T> { fn __to_send(self) -> __RaySend { __RaySend::Ch(std::sync::Arc::new(self) as std::sync::Arc<dyn std::any::Any + Send + Sync>) } fn __from_send(__ss: __RaySend) -> Self { match __ss { __RaySend::Ch(__sc) => __sc.downcast_ref::<__RayChan<T>>().expect(\"channel type mismatch across threads\").clone(), _ => unreachable!() } } }\n",
             "impl<T: Send> __RayChan<T> {\n",
-            "    fn make(cap: Option<usize>) -> Self { __RayChan { inner: std::sync::Arc::new(__ray_sync_new(__ChanState { q: std::collections::VecDeque::new(), closed: false, cap, taken: 0, senders: 0, ops: 0, rwait: 0 })) } }\n",
+            "    fn make(cap: Option<usize>) -> Self { __RayChan { inner: std::sync::Arc::new(__ray_sync_new(__ChanState { q: std::collections::VecDeque::new(), closed: false, cap, taken: 0, senders: 0, ops: 0, rwait: 0, nospin: 0, spins: 0 })) } }\n",
             "    fn send(&self, v: T) {\n",
-            "        let mut st = self.inner.0.lock().unwrap();\n",
+            "        let mut st = __ray_chan_lock(&self.inner.0);\n",
             // `send` sobre un canal cerrado = error de ejecución, como la VM (antes: descarte silencioso).
             // El guard se suelta antes del panic para no envenenar el Mutex (los otros hilos verían
             // PoisonError en vez del mensaje real). Toda espera bloqueante usa `__ray_cv_wait` (timeout
@@ -2538,7 +2565,7 @@ pub(super) fn emit_runtime_features(out: &mut String, t: &mut Transpiler) {
             "        while !st.closed && st.cap.map_or(false, |c| st.q.len() >= c) { st = __ray_cv_wait(&self.inner, st); if __ray_cancelled() { st.senders -= 1; drop(st); __ray_rt_err(__RAY_TASK_CANCELLED); } }\n",
             "        st.senders -= 1;\n",
             "        if st.closed { drop(st); __ray_rt_err(\"send on a closed channel\"); }\n",
-            "        st.q.push_back(v); if st.rwait > 0 { __ray_notify(&self.inner); } st.ops = st.ops.wrapping_add(1); let coop = st.ops & 31 == 0; drop(st); __ray_bump(); if coop { __ray_coop(); }\n",
+            "        st.q.push_back(v); let wake = st.rwait > 0; st.ops = st.ops.wrapping_add(1); let coop = st.ops & 31 == 0; drop(st); if wake { __ray_notify(&self.inner); } __ray_bump(); if coop { __ray_coop(); }\n",
             "    }\n",
             // M372 (raykv #144): cada 64 operaciones listas del canal (el contador va bajo el mutex ya
             // tomado: gratis), un punto de cesión cooperativo — con fibras listas en el mismo worker,
@@ -2549,9 +2576,15 @@ pub(super) fn emit_runtime_features(out: &mut String, t: &mut Transpiler) {
             // cerrojo de la lista de esperas en cada mensaje: 1785 → 1034 M de instrucciones en 3 M de
             // mensajes con un worker. Los contadores van bajo el mutex del canal, que ya se tiene.
             "    fn recv(&self) -> Option<T> {\n",
-            "        let mut st = self.inner.0.lock().unwrap();\n",
-            "        while st.q.is_empty() && !st.closed { st.rwait += 1; st = __ray_cv_wait(&self.inner, st); st.rwait -= 1; if __ray_cancelled() { drop(st); __ray_rt_err(__RAY_TASK_CANCELLED); } }\n",
-            "        let v = st.q.pop_front(); if v.is_some() { st.taken += 1; if st.senders > 0 { __ray_notify(&self.inner); } } st.ops = st.ops.wrapping_add(1); let coop = st.ops & 31 == 0; drop(st); if coop { __ray_coop(); } v\n",
+            "        let mut st = __ray_chan_lock(&self.inner.0);\n",
+            "        if st.q.is_empty() && !st.closed {\n",
+            "            st = __ray_chan_spin(&self.inner, st);\n",
+            "            if st.q.is_empty() && !st.closed {\n",
+            "                while st.q.is_empty() && !st.closed { st.rwait += 1; st = __ray_cv_wait(&self.inner, st); st.rwait -= 1; if __ray_cancelled() { drop(st); __ray_rt_err(__RAY_TASK_CANCELLED); } }\n",
+            "                if st.q.len() > 1 { st.nospin = 63; }\n",
+            "            }\n",
+            "        }\n",
+            "        let v = st.q.pop_front(); let wake = v.is_some() && st.senders > 0; if v.is_some() { st.taken += 1; } st.ops = st.ops.wrapping_add(1); let coop = st.ops & 31 == 0; drop(st); if wake { __ray_notify(&self.inner); } if coop { __ray_coop(); } v\n",
             "    }\n",
             // M116: recepción NO bloqueante. Got(v) drena y despierta a un emisor (como recv); vacío y
             // abierto → Empty; vacío y cerrado → Closed. El sitio de llamada mapea `__TryRecv<sendrepr>`
@@ -2722,6 +2755,7 @@ pub(super) fn emit_runtime_features(out: &mut String, t: &mut Transpiler) {
                 "}\n",
                 // M372: el punto de cesión cooperativo de los canales (fibers::coop).
                 "fn __ray_coop() { ray_runtime::fibers::coop(); }\n",
+                "fn __ray_spin_worthwhile() -> bool { ray_runtime::fibers::spin_worthwhile() }\n",
             ));
         } else {
             out.push_str(concat!(
@@ -2731,6 +2765,7 @@ pub(super) fn emit_runtime_features(out: &mut String, t: &mut Transpiler) {
                 "}\n",
                 // Sin fibras (hilo por tarea) el SO reparte: no hay cesión cooperativa.
                 "fn __ray_coop() {}\n",
+                "fn __ray_spin_worthwhile() -> bool { false }\n",
             ));
         }
         out.push_str(concat!(

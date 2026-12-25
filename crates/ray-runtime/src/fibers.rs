@@ -77,7 +77,12 @@ type FiberCo = Coroutine<bool, Park, ()>;
 
 /// Una fibra en vuelo: la corrutina + la celda donde se publica su resultado.
 struct Task {
-    co: FiberCo,
+    /// exp dic 2026: `None` hasta la PRIMERA vez que la fibra corre. Una fibra lanzada y aún no
+    /// arrancada es solo su clausura (`start`): no ocupa pila, así que mil `spawn` seguidos no
+    /// piden mil pilas a la vez (cada una se toma al arrancar y se recicla al terminar).
+    co: Option<FiberCo>,
+    /// La clausura de una fibra que aún no ha arrancado (ver `co`).
+    start: Option<Box<dyn FnOnce() + Send>>,
     /// M363: bytes de RESERVA de la pila de `co` — solo las del tamaño por defecto se
     /// reciclan en `STACK_CACHE` al terminar (ver `recycle_stack`).
     stack_bytes: usize,
@@ -550,10 +555,11 @@ fn take_stack(stack_bytes: usize) -> DefaultStack {
 /// Recicla la pila de una fibra TERMINADA (del tamaño por defecto): a la caché del hilo, y de ahí
 /// a la global por lotes mientras tenga hueco.
 fn recycle_stack(task: Task) {
-    if task.stack_bytes != fiber_stack_size() || stack_cache_cap() == 0 || !task.co.done() {
+    let Some(co) = task.co else { return };
+    if task.stack_bytes != fiber_stack_size() || stack_cache_cap() == 0 || !co.done() {
         return;
     }
-    let stack = task.co.into_stack();
+    let stack = co.into_stack();
     // Si el hilo ya está cerrando (su caché local destruida), la pila se libera sin más.
     let _ = LOCAL_STACKS.try_with(|l| {
         let mut local = l.borrow_mut();
@@ -568,6 +574,21 @@ fn recycle_stack(task: Task) {
             drop(global);
         }
     });
+}
+
+/// La corrutina de `task`, creándola (pila incluida) si es su primera vez: corre en el worker
+/// que va a reanudarla, así que la pila sale de la caché de ESE hilo.
+fn start_or_get(task: &mut Task) -> &mut FiberCo {
+    if task.co.is_none() {
+        let f = task.start.take().expect("an unstarted fiber keeps its closure");
+        let stack = take_stack(task.stack_bytes);
+        task.co = Some(Coroutine::with_stack(stack, move |y: &Yielder<bool, Park>, _timed_out: bool| {
+            // Prólogo: deja el yielder a mano para la cesión profunda (park desde N marcos más abajo).
+            CURRENT.with(|c| c.set(y as *const Yielder<bool, Park> as *const ()));
+            f();
+        }));
+    }
+    task.co.as_mut().expect("just created")
 }
 
 /// Lanza `f` como fibra. Llamable desde cualquier hilo (incluida otra fibra).
@@ -606,12 +627,6 @@ pub fn spawn_with_stack(stack_bytes: usize, f: impl FnOnce() + Send + 'static) -
 
 fn spawn_with_stack_on(stack_bytes: usize, on: Option<usize>, f: impl FnOnce() + Send + 'static) -> JoinHandle {
     let done = Arc::new(DoneCell { state: Mutex::new(None), cv: Condvar::new(), wl: WaitList::new() });
-    let stack = take_stack(stack_bytes);
-    let co = Coroutine::with_stack(stack, move |y: &Yielder<bool, Park>, _timed_out: bool| {
-        // Prólogo: deja el yielder a mano para la cesión profunda (park desde N marcos más abajo).
-        CURRENT.with(|c| c.set(y as *const Yielder<bool, Park> as *const ()));
-        f();
-    });
     let s = sched();
     let home = match on {
         Some(w) if w < s.queues.len() => {
@@ -621,7 +636,7 @@ fn spawn_with_stack_on(stack_bytes: usize, on: Option<usize>, f: impl FnOnce() +
         _ => s.pick_home(),
     };
     // M296: la fibra nace en el dominio del que la lanza (el `spawn_isolated` lo cambia dentro).
-    let task = Task { co, stack_bytes, done: done.clone(), local: None, timed_out: false, home, depth: 0, domain: DOMAIN.with(|d| d.get()) };
+    let task = Task { co: None, start: Some(Box::new(f)), stack_bytes, done: done.clone(), local: None, timed_out: false, home, depth: 0, domain: DOMAIN.with(|d| d.get()) };
     s.enqueue(task);
     JoinHandle { done }
 }
@@ -1094,7 +1109,7 @@ fn worker_loop(s: &'static Scheduler, me: usize) {
         DOMAIN.with(|d| d.set(task.domain));
         // El catch_unwind delimita el panic de LA FIBRA (corosensei lo propaga a través de resume):
         // se publica como Err en su celda y el worker sigue con la siguiente.
-        let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| task.co.resume(timed_out)));
+        let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| start_or_get(&mut task).resume(timed_out)));
         task.depth = DEPTH.with(|d| d.replace(0));
         task.domain = DOMAIN.with(|d| d.replace(0));
         CURRENT.with(|c| c.set(std::ptr::null()));
@@ -1616,7 +1631,7 @@ fn worker_loop_local(s: &'static Scheduler, me: usize, wake_rd: i32) {
         let timed_out = std::mem::replace(&mut task.timed_out, false);
         DEPTH.with(|d| d.set(task.depth));
         DOMAIN.with(|d| d.set(task.domain));
-        let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| task.co.resume(timed_out)));
+        let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| start_or_get(&mut task).resume(timed_out)));
         task.depth = DEPTH.with(|d| d.replace(0));
         task.domain = DOMAIN.with(|d| d.replace(0));
         CURRENT.with(|c| c.set(std::ptr::null()));

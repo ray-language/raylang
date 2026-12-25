@@ -2489,6 +2489,19 @@ impl Transpiler {
                     Type::Map(_, v) if matches!(*v, Type::Float) => "0.0",
                     _ => "0i64",
                 };
+                // PERFORMANCE §39: la clave es un trozo prestado de un `split` (`str_slices`): se busca
+                // por `&str` y solo se crea el `Rc<str>` si la clave es nueva.
+                if let ExprKind::Ident(n) = &eff[1].kind
+                    && self.str_slices.contains(n)
+                {
+                    out.push_str("{ let __rt_m = ");
+                    self.emit_expr(out, eff[0])?;
+                    out.push_str("; let __rt_d = ");
+                    self.emit_expr(out, eff[2])?;
+                    let k = mangle(n);
+                    write!(out, "; let mut __rt_g = __rt_m.borrow_mut(); if let Some(__rt_v) = __rt_g.get_mut({k}) {{ *__rt_v += __rt_d; }} else {{ __rt_g.insert(Rc::<str>::from({k}), __rt_d); }} }}").unwrap();
+                    return Ok(());
+                }
                 out.push_str("{ let __rt_m = ");
                 self.emit_expr(out, eff[0])?;
                 out.push_str("; let __rt_k = ");

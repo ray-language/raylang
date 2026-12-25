@@ -2756,6 +2756,9 @@ pub(super) fn emit_runtime_features(out: &mut String, t: &mut Transpiler) {
                 // M372: el punto de cesión cooperativo de los canales (fibers::coop).
                 "fn __ray_coop() { ray_runtime::fibers::coop(); }\n",
                 "fn __ray_spin_worthwhile() -> bool { ray_runtime::fibers::spin_worthwhile() }\n",
+                "type __RayFiberSlot = std::sync::Arc<std::sync::OnceLock<ray_runtime::fibers::FiberRef>>;\n",
+                "fn __ray_fiber_slot_new() -> __RayFiberSlot { std::sync::Arc::new(std::sync::OnceLock::new()) }\n",
+                "fn __ray_fiber_pull(s: &__RayFiberSlot) { if let Some(f) = s.get() { f.pull_home(); } }\n",
             ));
         } else {
             out.push_str(concat!(
@@ -2766,6 +2769,9 @@ pub(super) fn emit_runtime_features(out: &mut String, t: &mut Transpiler) {
                 // Sin fibras (hilo por tarea) el SO reparte: no hay cesión cooperativa.
                 "fn __ray_coop() {}\n",
                 "fn __ray_spin_worthwhile() -> bool { false }\n",
+                "type __RayFiberSlot = ();\n",
+                "fn __ray_fiber_slot_new() -> __RayFiberSlot {}\n",
+                "fn __ray_fiber_pull(_s: &__RayFiberSlot) {}\n",
             ));
         }
         out.push_str(concat!(
@@ -2842,14 +2848,16 @@ pub(super) fn emit_runtime_features(out: &mut String, t: &mut Transpiler) {
             // consume a sus hijas al cerrar). Un segundo join → error TASK_CONSUMED (byte-idéntico a
             // la VM, que libera el slot y detecta el handle stale). Un `Failed` consumido cuenta como
             // MANEJADO: `failed()` (el escaneo del scope) lo salta — semántica M97.1.
-            "struct __RayTask<T> { inner: std::sync::Arc<__RaySync<__TaskState<T>>>, cancel: std::sync::Arc<std::sync::atomic::AtomicBool>, consumed: std::sync::Arc<std::sync::atomic::AtomicBool>, parked: __RayParked }\n",
-            "impl<T> Clone for __RayTask<T> { fn clone(&self) -> Self { __RayTask { inner: self.inner.clone(), cancel: self.cancel.clone(), consumed: self.consumed.clone(), parked: self.parked.clone() } } }\n",
+            "struct __RayTask<T> { inner: std::sync::Arc<__RaySync<__TaskState<T>>>, cancel: std::sync::Arc<std::sync::atomic::AtomicBool>, consumed: std::sync::Arc<std::sync::atomic::AtomicBool>, parked: __RayParked, fiber: __RayFiberSlot }\n",
+            "impl<T> Clone for __RayTask<T> { fn clone(&self) -> Self { __RayTask { inner: self.inner.clone(), cancel: self.cancel.clone(), consumed: self.consumed.clone(), parked: self.parked.clone(), fiber: self.fiber.clone() } } }\n",
             "impl<T> RayShow for __RayTask<T> { fn ray_show(&self) -> String { \"<task>\".to_string() } }\n",
             "impl<T: Send + Sync + 'static> __RaySendConv for __RayTask<T> { fn __to_send(self) -> __RaySend { __RaySend::Ch(std::sync::Arc::new(self) as std::sync::Arc<dyn std::any::Any + Send + Sync>) } fn __from_send(__ss: __RaySend) -> Self { match __ss { __RaySend::Ch(__sc) => __sc.downcast_ref::<__RayTask<T>>().expect(\"task type mismatch across threads\").clone(), _ => unreachable!() } } }\n",
             "const __RAY_TASK_CONSUMED: &str = \"task already consumed (join/try_join takes the task)\";\n",
             "impl<T: Send + Clone + 'static> __RayTask<T> {\n",
             "    fn wait(&self) -> Result<T, String> {\n",
             "        let mut st = self.inner.0.lock().unwrap();\n",
+            // exp dic 2026: quien va a esperar a una fibra que aún no arrancó se la trae a su worker.
+            "        if st.result.is_none() { __ray_fiber_pull(&self.fiber); }\n",
             "        while st.result.is_none() { st = __ray_cv_wait(&self.inner, st); if __ray_cancelled() { drop(st); __ray_rt_err(__RAY_TASK_CANCELLED); } }\n",
             "        st.result.clone().unwrap()\n",
             "    }\n",
@@ -2906,7 +2914,7 @@ pub(super) fn emit_runtime_features(out: &mut String, t: &mut Transpiler) {
                 "fn __ray_worker_id() -> i64 { ray_runtime::fibers::current_worker().map(|w| w as i64).unwrap_or(0) }\n",
                 "fn __ray_worker_count() -> i64 { ray_runtime::fibers::worker_count() as i64 }\n",
                 "fn __ray_spawn_in<T: Send + Clone + 'static, F: FnOnce() -> T + Send + 'static>(f: F, domain: u64, anywhere: bool) -> __RayTask<T> {\n",
-                "    let task = __RayTask { inner: std::sync::Arc::new(__ray_sync_new(__TaskState { result: None })), cancel: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)), consumed: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)), parked: __ray_parked_new() };\n",
+                "    let task = __RayTask { inner: std::sync::Arc::new(__ray_sync_new(__TaskState { result: None })), cancel: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)), consumed: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)), parked: __ray_parked_new(), fiber: __ray_fiber_slot_new() };\n",
                 "    let t = task.clone();\n",
                 "    let body = move || {\n",
                 "        __ray_set_domain(domain);\n",
@@ -2915,7 +2923,8 @@ pub(super) fn emit_runtime_features(out: &mut String, t: &mut Transpiler) {
                 "        if r.is_err() { let frames = __ray_ctx(|c| std::mem::take(&mut c.scopes)); for fr in frames { for c in fr { c.cancel_task(); } } }\n",
                 "        let mut st = t.inner.0.lock().unwrap(); st.result = Some(r); drop(st); __ray_notify(&t.inner); __ray_bump();\n",
                 "    };\n",
-                "    let _ = if anywhere { ray_runtime::fibers::spawn(body) } else { ray_runtime::fibers::spawn_local(body) };\n",
+                "    let __h = if anywhere { ray_runtime::fibers::spawn(body) } else { ray_runtime::fibers::spawn_local(body) };\n",
+                "    let _ = task.fiber.set(__h.fiber());\n",
                 "    let t2 = task.clone();\n",
                 "    __ray_ctx(|c| { if let Some(frame) = c.scopes.last_mut() { frame.push(std::boxed::Box::new(t2)); } });\n",
                 "    task\n}\n",
@@ -3000,7 +3009,7 @@ pub(super) fn emit_runtime_features(out: &mut String, t: &mut Transpiler) {
                 "fn __ray_worker_id() -> i64 { 0 }\n",
                 "fn __ray_worker_count() -> i64 { std::thread::available_parallelism().map(|c| c.get() as i64).unwrap_or(1) }\n",
                 "fn __ray_spawn_in<T: Send + Clone + 'static, F: FnOnce() -> T + Send + 'static>(f: F, domain: u64) -> __RayTask<T> {\n",
-                "    let task = __RayTask { inner: std::sync::Arc::new(__ray_sync_new(__TaskState { result: None })), cancel: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)), consumed: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)), parked: __ray_parked_new() };\n",
+                "    let task = __RayTask { inner: std::sync::Arc::new(__ray_sync_new(__TaskState { result: None })), cancel: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)), consumed: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)), parked: __ray_parked_new(), fiber: __ray_fiber_slot_new() };\n",
                 "    let t = task.clone();\n",
                 "    __ray_pool_exec(std::boxed::Box::new(move || {\n",
                 "        __ray_set_domain(domain);\n",

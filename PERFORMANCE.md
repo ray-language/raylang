@@ -3748,6 +3748,15 @@ quedamos a 2,7× y ~2,5×.
   anotado como coste conocido; el reparto p2c entre backends también cambia (uno recibe menos),
   lo que apunta a competencia por CPU en la misma máquina más que a un camino más lento.
 
+- **raylb a ritmo fijo** (misma máquina, por debajo de la saturación; CPU de raylb en 12 s de
+  carga, mediana de 3 rondas): a 20 k req/s 22,6 → 23,0 s; a 50 k, 32,2 → 33,1 s; a 80 k,
+  52,4 → 52,0 s. El coste por petición es el mismo dentro de ±3 %, y p50/p90 no cambian. El p99
+  a 50 k oscila entre 3 y 7,5 ms en las dos versiones (cuatro rondas más, también con
+  `RAYLANG_CHAN_SPIN=0`): sin diferencia medible. La pérdida de caudal solo aparece con la
+  máquina saturada en bucle cerrado.
+- Con el generador en otra máquina no se pudo medir: el enlace disponible era Wi-Fi y satura a
+  3–4 k req/s. Queda pendiente repetirlo con el enlace Thunderbolt.
+
 **Descartado.**
 
 - Colocar por defecto la hija en el worker de la madre. Tubería de dos etapas con trabajo W por

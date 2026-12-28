@@ -25950,3 +25950,31 @@ tope de memoria durante 10 s, no una barrera que protegiera el disco.
 
 Pruebas: `tests/mcp_cli.rs::native_mode_runs_the_compiled_binary` y el unitario de
 `tools/list`.
+
+## 559. El nativo: el trozo de `split` prestado y el canal que solo despierta a quien espera
+
+Dos cambios del arco de rendimiento de diciembre (mediciones en PERFORMANCE §39).
+
+**El trozo de `split`.** `for w in s.split(sep)` ya iteraba el `split` de Rust directo, pero
+ligaba cada trozo a un `Rc<str>` nuevo porque la variable es un `string` del programa. Cuando el
+cuerpo solo la usa como clave de `m.add_to(w, d)` no hace falta: la variable se emite como
+`&str` (`Transpiler::str_slices`) y `add_to` busca por `&str`, creando el `Rc<str>` solo si la
+clave es nueva. La condición (`split_token_borrowed`) es estricta a propósito: todas las
+apariciones del nombre son esa clave, el mapa es de clave string, la variable no aparece en el
+mapa ni en el delta, y el cuerpo no tiene closures, `match`, `for` ni un `let` homónimo.
+Cualquier otro caso se queda como estaba. El orden de evaluación no cambia (mapa, clave, delta)
+porque la clave es una variable ya ligada; un delta que modifica el mismo mapa se evalúa antes
+de pedir el préstamo, como antes.
+
+**El canal.** `__ray_notify` hace `wake_all` sobre la lista de esperas del canal, y eso toma su
+cerrojo aunque esté vacía. `send` solo lo llama si `rwait > 0` (receptores aparcados, contados
+alrededor de la espera en `recv`) y `recv` solo si `senders > 0` (emisores en curso, que ya se
+contaban). Los dos contadores van bajo el mutex del canal. `try_send`, `try_recv`, `close` y el
+canal de cita siguen despertando siempre: no están en el camino caliente y `select` depende de
+la señal de actividad, que no se toca.
+
+`RAY_EMIT_FIBERS=1` hace que `ray --emit-rust` emita la variante con fibras. Es un gancho del
+arnés de medición, no superficie del lenguaje.
+
+Pruebas: `transpile::tests::borrows_split_token_used_only_as_add_to_key`; el canal lo cubren
+`native_fibers_cli`, `native_scope_cancel_cli` y `concurrency_cli`.

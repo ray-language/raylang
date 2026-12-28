@@ -3622,3 +3622,57 @@ que queda es la recursión (el contador de profundidad) y un préstamo por lectu
 `strscan` 178 → 85 (121), `structs` 145 → 85 (84), `enums` 167 → 151 (92); el resto, igual. El
 banco políglota no cambia.
 
+
+## 39. El nativo, medido de nuevo contra Rust y Go: el trozo de `split` prestado y el canal que solo despierta a quien espera (dic 2026)
+
+Medición nueva del banco políglota (`benchmarks/poly`) y del sondeo, con la 1.27.140, en un Mac
+cargado (por eso mandan las instrucciones retiradas). Tiempos en ms, mediana:
+
+| Programa | raylang | Rust | Go |
+|---|---|---|---|
+| loopsum | 34,9 | 44,2 | 36,4 |
+| matrixmul | 10,3 | 9,6 | 12,4 |
+| sortnums | 24,9 | 22,1 | 71,8 |
+| jsonserialize | 20,2 | 16,7 | 23,3 |
+| wordcount | 40,4 | 21,2 | 40,9 |
+| regex | 58,2 | 27,6 | 67,3 |
+| logparse | 18,9 | 10,1 | 15,2 |
+| treealloc | 28,4 | 17,8 | 21,3 |
+| fibrec | 45,9 | 19,5 | 21,2 |
+| jsondeserialize | 49,7 | 33,5 | 24,5 |
+
+**Método.** Antes de tocar el transpilador, cada idea se midió a mano sobre el Rust emitido
+(`ray --emit-rust`, compilado con el perfil de release contra `crates/ray-runtime`): si el techo
+no compensa, no se implementa. `RAY_EMIT_FIBERS=1` hace que `--emit-rust` emita la variante con
+fibras, la del build por defecto; sin ella emitía la de hilos y el arnés no reproducía los
+binarios reales en los programas concurrentes.
+
+**Implementado.**
+
+- **El trozo de un `split` que solo es clave de `add_to` se presta.** `for w in s.split(sep)`
+  creaba un `Rc<str>` por vuelta aunque el cuerpo solo usara `w` como clave de `m.add_to(w, d)`.
+  Ahora la variable es un `&str` del string partido y el mapa se consulta antes de insertar: el
+  `Rc<str>` solo se crea para una clave nueva. La condición es estricta (todas las apariciones de
+  la variable son la clave de un `add_to` sobre un mapa de clave string; sin closures, `match`,
+  `for` anidados ni `let` homónimos): cualquier otro uso se queda en el camino de siempre.
+  `wordcount` 38,0 → 22,8 ms, 677 → 401 M de instrucciones (Rust 20,9; Go 40,2).
+- **El canal solo despierta si hay alguien esperando.** `send` y `recv` llamaban a `wake_all` en
+  cada mensaje, y eso toma el cerrojo de la lista de esperas aunque esté vacía. `rwait` cuenta
+  los receptores aparcados y `senders` los emisores en curso, bajo el mutex del canal que ya se
+  tiene. 3 M de mensajes en un worker: 1785 → 1034 M de instrucciones, 80 → 50 ms.
+  `actor_shard` 1074 → 880 ms; `actor_ask` 136 → 132.
+
+Los 25 programas (políglota y sondeo) dan la misma salida que con la 1.27.140 y ninguno empeora.
+
+**Medido a mano y sin implementar** (el techo de cada vía, para decidir después):
+
+| Vía | Resultado | Coste |
+|---|---|---|
+| Profundidad de llamada como parámetro, no como contador en memoria | `fibrec` 33,9 → 22,7 ms (708 → 367 M); `treealloc` 26,9 → 22,9 | Solo para funciones cuyas llamadas son todas directas a otras del mismo conjunto; el resto conserva el contador, así la cuenta de marcos sigue siendo exacta (§27, §34) |
+| Sin clonar el escrutinio de `match` ni el `Rc` de un parámetro que solo se lee | `treealloc` → 22,6 ms; con la anterior, 19,1 (Go 19,6) | Análisis de escape |
+| Celda sin bandera de préstamo (`UnsafeCell` en vez de `RefCell`) | `queens` −10 %, `enums` −9 %, `traits` −10 %, `sortst` −5 % | `unsafe` y se pierde el pánico «already borrowed»: no se recomienda |
+| Strings ASCII conocidos (atajo en el acceso por índice de carácter) | `jsondeserialize` 45,8 → 34,1 ms, las instrucciones de Rust | Inferencia estática, o una bandera en la cabecera del string |
+| Trozos prestados con más usos que `add_to` (comparar, `parse_int`) | `logparse` 17,7 → 12,5 ms (Go 14,0) | Ampliar el análisis de arriba |
+
+No se miró `regex` (2× Rust; va por la librería del runtime), ni lo que queda de `traits` y del
+comparador de `sortst`.

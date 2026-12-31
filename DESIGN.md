@@ -26031,3 +26031,24 @@ cual; puede repetirse en la misma firma, igual que en raylang. El checker no cam
 ya era válido y la VM y el intérprete lo aceptaban.
 
 Prueba: `tests/native_gaps_cli.rs::a_parameter_named_underscore_builds_natively`.
+
+## 562. El permiso de ejecución en `ray release` y `std/update` (ray-daw #622)
+
+El zip de un bundle decidía qué entradas eran ejecutables por su RUTA (`Contents/MacOS/*`, la
+raíz del bundle en Linux, `.exe`, `.sh`), y `update` hacía lo mismo al extraer. Un programa
+auxiliar en `Contents/Frameworks` (0755 en el proyecto y en el `.app`) salía 0644 del zip y,
+aunque el zip lo trajera 0755 (hecho con `ditto`), se instalaba 0644.
+
+- **`ray release`**: manda el archivo en disco (`fs.stat`, bit de ejecución del dueño). La
+  regla por ruta queda como respaldo donde no hay modos (Windows, `mode` 0).
+- **`std/zip`**: `Entry.mode`, los 12 bits de permiso de los atributos externos cuando el
+  «hecho por» es unix; 0 si el archivo no registra modos.
+- **`std/update`**: al extraer, ejecutable si el zip lo dice, o por la regla de ruta. La regla
+  se conserva porque un zip sin modos (hecho en Windows, o por una herramienta que no los
+  guarda) dejaría la app sin poder arrancar.
+
+Solo se lleva el bit de ejecución, no el modo entero: lo demás (setuid, escritura de grupo) no
+es algo que un paquete de actualización deba poder fijar.
+
+Pruebas: `release_cli::release_keeps_the_executable_bit_of_a_helper_in_frameworks`,
+`update_cli::apply_keeps_the_executable_bit_the_zip_records`.

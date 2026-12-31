@@ -151,6 +151,32 @@ fn zip_entry_modes(zip: &[u8]) -> Vec<(String, u32)> {
     out
 }
 
+/// ray-daw #622: un programa auxiliar en `Contents/Frameworks` (0755 en el proyecto y en el
+/// `.app`) salía 0644 en el zip, porque el permiso se deducía de la ruta. Ahora lo decide el
+/// archivo en disco; una librería 0644 a su lado sigue siendo 0644.
+#[cfg(target_os = "macos")]
+#[test]
+fn release_keeps_the_executable_bit_of_a_helper_in_frameworks() {
+    use std::os::unix::fs::PermissionsExt;
+    let (app, keys) = project("helper_mode");
+    std::fs::create_dir_all(app.join("tools")).unwrap();
+    // Un ejecutable real (un script no se puede firmar dentro de Frameworks).
+    std::fs::copy("/usr/bin/true", app.join("tools/helper")).unwrap();
+    std::fs::set_permissions(app.join("tools/helper"), std::fs::Permissions::from_mode(0o755)).unwrap();
+    std::fs::write(app.join("tools/table.dat"), "plain").unwrap();
+    std::fs::set_permissions(app.join("tools/table.dat"), std::fs::Permissions::from_mode(0o644)).unwrap();
+    let toml = std::fs::read_to_string(app.join("ray.toml")).unwrap();
+    std::fs::write(app.join("ray.toml"), format!("{toml}\n[app.macos]\nframeworks = [\"tools/helper\", \"tools/table.dat\"]\n")).unwrap();
+    let (out, err, ok) = ray(&app, &keys, &["release", "-o", "dist", "--no-sign"]);
+    assert!(ok, "release: {out}{err}");
+    let key = format!("{}-{}", std::env::consts::OS, std::env::consts::ARCH);
+    let modes = zip_entry_modes(&std::fs::read(app.join("dist").join(format!("hello-1.2.3-{key}.zip"))).unwrap());
+    let mode = |name: &str| modes.iter().find(|(n, _)| n == name).map(|(_, m)| *m & 0o777).unwrap_or_else(|| panic!("{name} not in the zip: {modes:?}"));
+    assert_eq!(mode("hello.app/Contents/Frameworks/helper"), 0o755);
+    assert_eq!(mode("hello.app/Contents/Frameworks/table.dat"), 0o644);
+    assert_eq!(mode("hello.app/Contents/MacOS/hello"), 0o755);
+}
+
 /// #118 (ray-sublime): un CI sin la clave privada empaqueta con `--no-sign` (zip + update.json sin
 /// `.sig`), y quien publica firma después con `ray release seal <dist>`, que antes comprueba que cada
 /// artefacto nombrado está en `dist/` con su sha256 y tamaño. `--publish --no-sign` se niega.

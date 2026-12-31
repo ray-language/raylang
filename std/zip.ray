@@ -7,7 +7,9 @@ import std/inflate;
 
 /// One entry of the archive as listed in the central directory: `name` as stored (with `/`
 /// separators; a directory ends in `/`), `size` uncompressed, `compressed_size`, `method`
-/// (0 = stored, 8 = deflate), `crc32` and the local header `offset`.
+/// (0 = stored, 8 = deflate), `crc32`, the local header `offset`, and `mode`: the Unix
+/// permission bits the archive recorded for the entry (0o755 is 493), or 0 when it recorded
+/// none (an archive made on Windows, or by a tool that does not store them).
 pub struct Entry {
     name: string,
     size: int,
@@ -15,6 +17,7 @@ pub struct Entry {
     method: int,
     crc32: int,
     offset: int,
+    mode: int,
 }
 
 /// A ZIP archive held in memory, with its entries in central-directory order.
@@ -78,6 +81,9 @@ pub fn open(data: bytes) -> Result<Archive, string> {
         let elen = le16(data, p + 30);
         let clen = le16(data, p + 32);
         let off = le32(data, p + 42);
+        // El modo POSIX va en los 16 bits altos de los atributos externos, y solo cuando el
+        // «hecho por» (byte alto de la versión) es unix (3). Se guardan los 12 bits de permiso.
+        let mode = if (data[p + 5] == 3) { le16(data, p + 40) % 4096 } else { 0 };
         if (p + 46 + nlen > n) {
             return Result.Err("zip: bad central directory entry");
         }
@@ -94,7 +100,8 @@ pub fn open(data: bytes) -> Result<Archive, string> {
                 compressed_size: csize,
                 method: method,
                 crc32: crc,
-                offset: off
+                offset: off,
+                mode: mode
             }
         );
         p = p + 46 + nlen + elen + clen;

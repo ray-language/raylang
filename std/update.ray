@@ -867,10 +867,12 @@ fn extract(zip_path: string, dest: string) -> Result<string, string> {
             let _ = fs.mkdir(parent_of(target));
             let content = zip.read_entry(a, e)?;
             fs.write_file_bytes(target, content)?;
-            // Los ejecutables de un bundle: el zip no conserva modos; `Contents/MacOS/*` y el
-            // binario de la raíz del directorio (Linux) vuelven a ser ejecutables.
+            // Los ejecutables de un bundle. El zip que trae el permiso de ejecución lo conserva
+            // (ray-daw #622: un programa auxiliar en `Contents/Frameworks` quedaba 0644); para
+            // el que no trae modos, `Contents/MacOS/*` y el binario de la raíz del directorio
+            // (Linux) vuelven a ser ejecutables.
             if (platform() != "windows"
-                && (name.contains("/Contents/MacOS/") || parent_of(name) == top)) {
+                && (e.mode / 64 % 2 == 1 || name.contains("/Contents/MacOS/") || parent_of(name) == top)) {
                 let _ = fs.chmod(target, 493);
             }
         }

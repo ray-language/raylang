@@ -6,6 +6,13 @@ Todas las versiones notables de raylang. El formato sigue el espíritu de
 
 ## Sin publicar
 
+- **`ray release` y `std/update` conservan el permiso de ejecución de los programas auxiliares**
+  (ray-daw #622). Un ejecutable fuera de `Contents/MacOS` —por ejemplo en
+  `Contents/Frameworks`— salía sin permiso de ejecución en el zip, y `update.apply` lo
+  instalaba sin él aunque el zip lo trajera. Ahora el zip lleva el permiso que el archivo tiene
+  en el bundle y la instalación respeta el que el zip registra. `zip.Entry` tiene un campo
+  nuevo, `mode`.
+
 - **Binario nativo: un parámetro llamado `_` ya compila** (ray-daw #636). `fn quiet(_: int)`
   pasaba `ray check` y corría en la VM, pero `ray build --native` terminaba en un error de
   cargo.

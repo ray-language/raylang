@@ -6,6 +6,10 @@ Todas las versiones notables de raylang. El formato sigue el espíritu de
 
 ## Sin publicar
 
+- **`std/json` escapa los textos largos por tramos** (ray-sublime #635). Serializar un texto de
+  23 MB tardaba ~900 ms y ocupaba 2,3 GB; ahora ~100 ms y 0,4 GB, con los mismos bytes de
+  salida. En la VM, un texto de 4,6 MB pasa de 1,2 s a 65 ms. Los textos cortos no cambian.
+
 - **`ray release` y `std/update` conservan el permiso de ejecución de los programas auxiliares**
   (ray-daw #622). Un ejecutable fuera de `Contents/MacOS` —por ejemplo en
   `Contents/Frameworks`— salía sin permiso de ejecución en el zip, y `update.apply` lo

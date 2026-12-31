@@ -26052,3 +26052,27 @@ es algo que un paquete de actualización deba poder fijar.
 
 Pruebas: `release_cli::release_keeps_the_executable_bit_of_a_helper_in_frameworks`,
 `update_cli::apply_keeps_the_executable_bit_the_zip_records`.
+
+## 563. `std/json`: el escape de un texto largo (ray-sublime #635)
+
+`quote` recorría el texto carácter a carácter: un `[char]` (4 bytes por carácter) y un string
+por carácter empujado al acumulador. Para un archivo entero dentro de un JSON (23 MB) eran
+~900 ms y 2,3 GB de pico; en la app bloqueaba el hilo que atiende la página.
+
+A partir de 256 caracteres, `quote_bulk` usa las primitivas de string: por cada escape posible
+(`\`, `"` y los 32 controles), una búsqueda y, solo si aparece, un reemplazo del texto entero.
+La barra va primero porque los demás escapes introducen barras. La salida es byte a byte la
+del bucle.
+
+El umbral existe porque casi todos los textos de un JSON son cortos (claves, nombres), y para
+ellos 34 búsquedas cuestan más que el bucle. La longitud se mira DESPUÉS de `s.chars()`:
+mirarla antes con `s.len()` costaba un 2,6 % en los cortos; así los cortos no pagan nada y el
+largo paga un `[char]` transitorio (98 ms frente a 75; 0,4 GB frente a 0,2).
+
+| caso (nativo, M3 Pro) | antes | ahora |
+|---|---|---|
+| un texto de 23 MB (36 MB escapado) | ~900 ms, 2,3 GB | ~98 ms, 0,4 GB |
+| 2 M de textos cortos | 496 ms | 496 ms |
+| VM, un texto de 4,6 MB | 1202 ms | 65 ms |
+
+Prueba: `json_cli::long_strings_escape_like_short_ones`.

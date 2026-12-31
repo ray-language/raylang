@@ -119,6 +119,48 @@ fn main() -> int {
     check("control", driver, expected);
 }
 
+/// ray-sublime #635: un texto largo (≥ 256 caracteres) se escapa por tramos enteros en vez de
+/// carácter a carácter. Tiene que dar exactamente los mismos bytes: aquí, un texto con TODOS los
+/// controles, comillas, barras y no-ASCII, corto y largo, cuyo escape largo es el del corto más
+/// el relleno; y el largo vuelve a leerse igual.
+#[test]
+fn long_strings_escape_like_short_ones() {
+    let driver = r#"
+from json import parse, stringify, Json;
+fn main() -> int {
+    var every = "";
+    var code = 0;
+    while (code < 32) {
+        match (char_from_code(code)) {
+            Option.Some(c) => { every = every + to_string(c); },
+            Option.None => { },
+        }
+        code = code + 1;
+    }
+    let tricky = every + "\"quoted\" back\\slash \\n ñ é 😀 \u{7f}";
+    let short = stringify(Json.JStr(tricky));
+    let pad = "p".repeat(300);
+    let long = stringify(Json.JStr(tricky + pad));
+    print(short);
+    print(long == short.substring(0, short.len() - 1) + pad + "\"");
+    match (parse(long)) {
+        Result.Ok(Json.JStr(back)) => { print(back == tricky + pad); },
+        _ => { print("parse failed"); },
+    }
+    // Sin nada que escapar: solo las comillas.
+    print(stringify(Json.JStr(pad)) == "\"" + pad + "\"");
+    0
+}
+"#;
+    let expected = concat!(
+        r#""\u0000\u0001\u0002\u0003\u0004\u0005\u0006\u0007\b\t\n\u000b\f\r\u000e\u000f"#,
+        r#"\u0010\u0011\u0012\u0013\u0014\u0015\u0016\u0017\u0018\u0019\u001a\u001b\u001c\u001d\u001e\u001f"#,
+        r#"\"quoted\" back\\slash \\n ñ é 😀 "#,
+        "\u{7f}\"\ntrue\ntrue\ntrue"
+    );
+    check("long_escape", driver, expected);
+}
+
 #[test]
 fn vacios_y_nesting() {
     let driver = r#"

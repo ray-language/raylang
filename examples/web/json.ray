@@ -644,11 +644,19 @@ fn escape_de(c: char) -> string {
 // escapar `"`, `\` y todo control < 0x20: los que tienen escape corto salen como \b \f \n
 // \r \t; el resto de controles, como \u00XX (si no, la salida sería JSON inválido).
 // M59.5: acumula en un StringBuilder (O(n); ver la nota de parse_str_raw sobre substring).
+//
+// ray-sublime #635: un texto largo (un archivo entero dentro de un JSON) no se recorre carácter
+// a carácter —540 ms y ~1,8 GB para 23 MB, entre el `[char]` y un string por carácter—: va
+// por `quote_bulk`. Los cortos (claves, nombres: casi todos) siguen por el bucle, que para
+// ellos cuesta menos que una búsqueda por cada carácter de control.
 fn quote(s: string) -> string {
-    let b = sb.new();
-    sb.push(b, "\"");
     let cs: [char] = s.chars();
     let n = cs.len();
+    if (n >= 256) {
+        return quote_bulk(s);
+    }
+    let b = sb.new();
+    sb.push(b, "\"");
     var i: int = 0;
     while (i < n) {
         let c: char = cs[i];
@@ -661,6 +669,33 @@ fn quote(s: string) -> string {
     }
     sb.push(b, "\"");
     sb.build(b)
+}
+
+// El mismo resultado que el bucle de `quote`, con las primitivas de string (búsqueda y
+// reemplazo de un tramo entero): cada escape que el texto no contiene cuesta una búsqueda y
+// ninguna copia. La barra va primero: los demás escapes introducen barras.
+fn quote_bulk(s: string) -> string {
+    var t = s;
+    if (t.contains("\\")) {
+        t = t.replace("\\", "\\\\");
+    }
+    if (t.contains("\"")) {
+        t = t.replace("\"", "\\\"");
+    }
+    var code: int = 0;
+    while (code < 32) {
+        match (char_from_code(code)) {
+            Option.Some(c) => {
+                let raw = to_string(c);
+                if (t.contains(raw)) {
+                    t = t.replace(raw, escape_de(c));
+                }
+            },
+            Option.None => { },
+        }
+        code = code + 1;
+    }
+    "\"" + t + "\""
 }
 
 fn stringify_array(items: [Json]) -> string {

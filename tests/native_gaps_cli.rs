@@ -385,3 +385,26 @@ fn main() {
         "2\n",
     );
 }
+
+/// ray-daw #636: un parámetro llamado `_` pasaba `ray check` y corría en la VM, pero el nativo
+/// emitía `fn f(mut _: T)`, que no es Rust. También con dos `_`, en recursión y en una closure.
+#[test]
+fn a_parameter_named_underscore_builds_natively() {
+    same_everywhere(
+        "underscore_param",
+        r#"fn quiet(_: int) -> int { 1 }
+fn two(_: int, _: string) -> int { 2 }
+fn rec(_: int, n: int) -> int { if (n == 0) { 0 } else { rec(0, n - 1) + 1 } }
+fn main() {
+    print(quiet(3));
+    print(two(1, "x"));
+    print(rec(9, 4));
+    let f = fn(_: int) -> int { 7 };
+    print(f(1));
+    print([1, 2, 3].map(fn(_: int) -> int { 0 }));
+}
+"#,
+        true,
+        "1\n2\n4\n7\n[0, 0, 0]\n",
+    );
+}

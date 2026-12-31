@@ -71,7 +71,15 @@ fn collect(root: string, rel: string, top: string, out: [ZipEntry]) -> Result<in
             // #119 (ray-sublime): en la raíz del bundle `rel` es "" (la entrada ya lleva `top/`);
             // la comparación con `top` nunca casaba y el binario de Linux salía sin bit de ejecución.
             // M393 (#119 medido en la VM de Linux): `install.sh` salía con 644 — un `.sh` también.
-            let exe = entry_name.contains("/Contents/MacOS/")
+            // ray-daw #622: y lo que en el bundle YA es ejecutable (un programa auxiliar en
+            // `Contents/Frameworks`): el permiso del disco manda, la ruta es solo el respaldo
+            // donde no hay modos (Windows, `mode` 0).
+            let on_disk = match (fs.stat(path)) {
+                Result.Ok(st) => st.mode / 64 % 2 == 1,
+                Result.Err(_) => false,
+            };
+            let exe = on_disk
+                || entry_name.contains("/Contents/MacOS/")
                 || (rel == "" && !name.contains("."))
                 || name.ends_with(".exe")
                 || name.ends_with(".sh");

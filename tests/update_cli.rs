@@ -23,9 +23,16 @@ fn crc32(data: &[u8]) -> u32 {
 
 /// Un `.zip` sin compresión (método 0) con las entradas dadas: lo que std/zip lee.
 fn stored_zip(entries: &[(&str, &[u8])]) -> Vec<u8> {
+    let with_modes: Vec<(&str, &[u8], u32)> = entries.iter().map(|(n, d)| (*n, *d, 0)).collect();
+    stored_zip_with_modes(&with_modes)
+}
+
+/// Como `stored_zip`, con el modo unix de cada entrada: distinto de 0 → «hecho por» unix (3) y
+/// el modo en los 16 bits altos de los atributos externos; 0 → una entrada sin modos (DOS).
+fn stored_zip_with_modes(entries: &[(&str, &[u8], u32)]) -> Vec<u8> {
     let mut out = Vec::new();
     let mut central = Vec::new();
-    for (name, data) in entries {
+    for (name, data, mode) in entries {
         let offset = out.len() as u32;
         let crc = crc32(data);
         let n = data.len() as u32;
@@ -38,12 +45,14 @@ fn stored_zip(entries: &[(&str, &[u8])]) -> Vec<u8> {
         local.extend_from_slice(name.as_bytes());
         out.extend_from_slice(&local);
         out.extend_from_slice(data);
-        let mut c = vec![0x50, 0x4b, 0x01, 0x02, 20, 0, 20, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+        let made_by = if *mode != 0 { 3 } else { 0 };
+        let mut c = vec![0x50, 0x4b, 0x01, 0x02, 20, made_by, 20, 0, 0, 0, 0, 0, 0, 0, 0, 0];
         c.extend_from_slice(&crc.to_le_bytes());
         c.extend_from_slice(&n.to_le_bytes());
         c.extend_from_slice(&n.to_le_bytes());
         c.extend_from_slice(&(name.len() as u16).to_le_bytes());
-        c.extend_from_slice(&[0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
+        c.extend_from_slice(&[0, 0, 0, 0, 0, 0, 0, 0]);
+        c.extend_from_slice(&((0o100000 | *mode) << 16).to_le_bytes());
         c.extend_from_slice(&offset.to_le_bytes());
         c.extend_from_slice(name.as_bytes());
         central.extend_from_slice(&c);
@@ -418,6 +427,48 @@ fn cleanup_never_leaves_the_install_root() {
         assert!(root.join("sub/lib.dll.old").exists(), "fuera de Windows no se buscan *.old");
         assert_eq!(stdout.trim(), "removed=1");
     }
+}
+
+/// ray-daw #622: un programa auxiliar fuera de `Contents/MacOS` (p. ej. en `Contents/Frameworks`)
+/// quedaba 0644 tras `apply_at` aunque el zip lo trajera 0755: el modo del zip no se leía. Ahora
+/// el permiso de ejecución que el zip registra se conserva; sin modos, sigue la regla por ruta.
+#[cfg(unix)]
+#[test]
+fn apply_keeps_the_executable_bit_the_zip_records() {
+    use std::os::unix::fs::PermissionsExt;
+    let base = std::env::temp_dir().join(format!("ray_update_modes_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base);
+    std::fs::create_dir_all(base.join("Demo.app/Contents/MacOS")).unwrap();
+    std::fs::write(base.join("Demo.app/Contents/MacOS/demo"), "old").unwrap();
+    let zip = stored_zip_with_modes(&[
+        ("Demo.app/Contents/MacOS/demo", b"new", 0),
+        ("Demo.app/Contents/Frameworks/helper", b"#!/bin/sh\n", 0o755),
+        ("Demo.app/Contents/Frameworks/libdata.dylib", b"lib", 0o644),
+        ("Demo.app/Contents/Resources/notes.txt", b"plain", 0),
+    ]);
+    std::fs::write(base.join("pkg.zip"), zip).unwrap();
+    std::fs::write(
+        base.join("main.ray"),
+        r#"import std/update;
+fn main() -> int {
+    let r = update.Release { version: "2.0.0", notes: "", min_version: "", url: "", sha256: "", size: 0 };
+    match (update.apply_at(update.Package { release: r, path: "pkg.zip" }, "Demo.app")) {
+        Result.Ok(root) => { print(root); 0 },
+        Result.Err(e) => { print(e); 1 },
+    }
+}
+"#,
+    )
+    .unwrap();
+    let (out, err, ok) = ray(&base, &["run", "main.ray"]);
+    assert!(ok, "{out}{err}");
+    let mode = |rel: &str| std::fs::metadata(base.join("Demo.app").join(rel)).unwrap().permissions().mode() & 0o111;
+    assert_eq!(std::fs::read_to_string(base.join("Demo.app/Contents/MacOS/demo")).unwrap(), "new");
+    assert_ne!(mode("Contents/MacOS/demo"), 0, "el ejecutable del bundle, por ruta (el zip no trae modos)");
+    assert_ne!(mode("Contents/Frameworks/helper"), 0, "el auxiliar que el zip trae como 0755");
+    assert_eq!(mode("Contents/Frameworks/libdata.dylib"), 0, "una librería 0644 sigue sin ejecución");
+    assert_eq!(mode("Contents/Resources/notes.txt"), 0, "un archivo sin modo sigue sin ejecución");
+    let _ = std::fs::remove_dir_all(&base);
 }
 
 /// Servidor para los cuerpos difíciles: `/chunked` trocea el cuerpo (y parte las escrituras en

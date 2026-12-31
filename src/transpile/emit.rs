@@ -124,7 +124,7 @@ impl Transpiler {
         self.scopes.push(HashMap::new());
         let mut params = Vec::new();
         for (p, pty) in f.params.iter().zip(&ptys) {
-            params.push(format!("mut {}: {}", mangle(&p.name), pty));
+            params.push(format!("{}: {}", param_binding(&p.name), pty));
             self.declare(&p.name, p.ty.clone());
         }
         // M295: `{ let _f = __ray_enter(); <cuerpo> }` — el prólogo de profundidad envuelve el
@@ -181,7 +181,7 @@ impl Transpiler {
         self.dict_params.clear();
         let mut params = Vec::new();
         for (p, pty) in f.params.iter().zip(&ptys) {
-            params.push(format!("mut {}: {}", mangle(&p.name), pty));
+            params.push(format!("{}: {}", param_binding(&p.name), pty));
         }
         let ret = rust_ty(&f.return_type, &self.enums, &self.tparams)?;
         let message = format!("'{}' is not supported in the native binary (Rust transpilation): {}", f.name, reason);
@@ -3607,6 +3607,13 @@ pub(super) fn struct_guard_mode(var: &str, body: &crate::ast::Block) -> Option<b
     });
     // (`visit_exprs_block` no visita el destino de una asignación: una escritura también cuenta.)
     if block(var, body, &mut writes) && (uses_field || writes) { Some(writes) } else { None }
+}
+
+/// El patrón de un parámetro de función en el Rust emitido. Los parámetros se emiten `mut`
+/// (el cuerpo puede reasignar su copia local), pero uno llamado `_` no es una ligadura: `mut _`
+/// no es Rust (ray-daw #636). Va tal cual, y puede repetirse (`fn f(_: int, _: string)`).
+pub(super) fn param_binding(name: &str) -> String {
+    if name == "_" { "_".to_string() } else { format!("mut {}", mangle(name)) }
 }
 
 pub(super) fn has_inline_block(e: &Expr) -> bool {

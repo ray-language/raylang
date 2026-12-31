@@ -26022,3 +26022,12 @@ guarda el resultado en un `OnceLock` y solo toca `cv_lock`/`cv`/`wl` si `watched
 Pruebas: `fibers::tests` (36, con `finished_fibers_recycle_their_stacks` reescrita: observa la
 reutilización por la dirección de una local, porque la caché que recicla es ya la del worker),
 `native_fibers_cli`, `native_scope_cancel_cli`, `concurrency_cli`, `native_differential`.
+
+## 561. El nativo: un parámetro llamado `_` (ray-daw #636)
+
+Los parámetros se emiten `mut nombre: T` porque el cuerpo puede reasignar su copia local. Con
+`_` eso da `mut _: T`, que Rust rechaza: `_` no es una ligadura. `param_binding` emite `_` tal
+cual; puede repetirse en la misma firma, igual que en raylang. El checker no cambia: el nombre
+ya era válido y la VM y el intérprete lo aceptaban.
+
+Prueba: `tests/native_gaps_cli.rs::a_parameter_named_underscore_builds_natively`.

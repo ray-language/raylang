@@ -6,6 +6,10 @@ Todas las versiones notables de raylang. El formato sigue el espíritu de
 
 ## Sin publicar
 
+- **Binario nativo: un parámetro llamado `_` ya compila** (ray-daw #636). `fn quiet(_: int)`
+  pasaba `ray check` y corría en la VM, pero `ray build --native` terminaba en un error de
+  cargo.
+
 - **Binario nativo: canales y actores entre hilos, más rápidos.** El cerrojo de un canal ya no
   manda al núcleo a quien lo encuentra tomado (reintenta unos nanosegundos antes), y quien
   espera una respuesta gira un instante antes de dormirse. Un productor y un consumidor en
